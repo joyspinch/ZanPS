@@ -1,0 +1,587 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+// 128x128 瓦片像素缓冲区：采用显式引用计数实现 Copy-On-Write (COW) 与确定性 NativeMemory 释放。
+public class PsTileBuffer {
+    public nint ptr;
+    public int sizeBytes;
+    public int shareCount;
+
+    public PsTileBuffer(int tileSize) {
+        this.sizeBytes = tileSize * tileSize * 4;
+        this.ptr = NativeMemory.Alloc(this.sizeBytes);
+        NativeMemory.Fill(this.ptr, 0, this.sizeBytes);
+        this.shareCount = 1;
+    }
+
+    public void Retain() {
+        if (this.ptr != 0) {
+            this.shareCount = this.shareCount + 1;
+        }
+    }
+
+    public void Release() {
+        if (this.ptr == 0) { return; }
+        this.shareCount = this.shareCount - 1;
+        if (this.shareCount <= 0) {
+            NativeMemory.Free(this.ptr);
+            this.ptr = 0;
+            this.shareCount = 0;
+        }
+    }
+
+    public PsTileBuffer CloneCopy(int tileSize) {
+        PsTileBuffer copy = new PsTileBuffer(tileSize);
+        if (this.ptr != 0 && copy.ptr != 0) {
+            NativeMemory.Copy(copy.ptr, this.ptr, this.sizeBytes);
+        }
+        return copy;
+    }
+}
+
+// 单图层瓦片网格（稀疏存储：全透明 128x128 瓦片保持 null 零内存占用）。
+public class PsTileLayer {
+    public string id;
+    public string name;
+    public bool visible;
+    public int opacity;    // 0..100
+    public int blendMode;  // PsBlendMode.*
+    public int tileSize;
+    public int cols;
+    public int rows;
+    public List<PsTileBuffer> tiles;
+
+    public PsTileLayer(string id, string name, int tileSize, int cols, int rows) {
+        this.id = id;
+        this.name = name;
+        this.visible = true;
+        this.opacity = 100;
+        this.blendMode = PsBlendMode.Normal();
+        this.tileSize = tileSize;
+        this.cols = cols;
+        this.rows = rows;
+        this.tiles = new List<PsTileBuffer>();
+        int total = cols * rows;
+        for (int i = 0; i < total; i = i + 1) {
+            this.tiles.Add(null);
+        }
+    }
+
+    public PsTileBuffer GetTile(int tx, int ty) {
+        if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) { return null; }
+        return this.tiles[ty * this.cols + tx];
+    }
+
+    // 写入前确保独占可写（COW 分叉）。
+    public PsTileBuffer EnsureWritableTile(int tx, int ty) {
+        if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) { return null; }
+        int idx = ty * this.cols + tx;
+        PsTileBuffer cur = this.tiles[idx];
+        if (cur == null) {
+            cur = new PsTileBuffer(this.tileSize);
+            this.tiles[idx] = cur;
+            return cur;
+        }
+        if (cur.shareCount > 1) {
+            PsTileBuffer forked = cur.CloneCopy(this.tileSize);
+            cur.Release();
+            this.tiles[idx] = forked;
+            return forked;
+        }
+        return cur;
+    }
+
+    public void ClearTile(int tx, int ty) {
+        if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) { return; }
+        int idx = ty * this.cols + tx;
+        PsTileBuffer cur = this.tiles[idx];
+        if (cur != null) {
+            cur.Release();
+            this.tiles[idx] = null;
+        }
+    }
+
+    // O(瓦片数) 浅克隆：仅增加共享计数，零像素内存拷贝。
+    public PsTileLayer CloneShallow() {
+        PsTileLayer snap = new PsTileLayer(this.id, this.name, this.tileSize, this.cols, this.rows);
+        snap.visible = this.visible;
+        snap.opacity = this.opacity;
+        snap.blendMode = this.blendMode;
+        int total = this.tiles.Count;
+        for (int i = 0; i < total; i = i + 1) {
+            PsTileBuffer t = this.tiles[i];
+            if (t != null) {
+                t.Retain();
+                snap.tiles[i] = t;
+            }
+        }
+        return snap;
+    }
+
+    public void FillAll(int argb) {
+        if (argb == 0) {
+            for (int ty = 0; ty < this.rows; ty = ty + 1) {
+                for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                    this.ClearTile(tx, ty);
+                }
+            }
+            return;
+        }
+        int pixCount = this.tileSize * this.tileSize;
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                PsTileBuffer buf = this.EnsureWritableTile(tx, ty);
+                if (buf == null) { continue; }
+                Span<int> sp = new Span<int>(buf.ptr, pixCount);
+                for (int i = 0; i < pixCount; i = i + 1) {
+                    sp[i] = argb;
+                }
+            }
+        }
+    }
+
+    public void Dispose() {
+        if (this.tiles == null) { return; }
+        for (int i = 0; i < this.tiles.Count; i = i + 1) {
+            PsTileBuffer t = this.tiles[i];
+            if (t != null) {
+                t.Release();
+                this.tiles[i] = null;
+            }
+        }
+        this.tiles.Clear();
+    }
+}
+
+// 历史快照：保存整套图层的 COW 引用与选区/活动层状态。
+public class PsDocSnapshot {
+    public string actionName;
+    public bool isAi;
+    public int activeLayerIndex;
+    public List<PsTileLayer> layers;
+
+    public PsDocSnapshot(string actionName, bool isAi, int activeLayerIndex, List<PsTileLayer> srcLayers) {
+        this.actionName = actionName;
+        this.isAi = isAi;
+        this.activeLayerIndex = activeLayerIndex;
+        this.layers = new List<PsTileLayer>();
+        for (int i = 0; i < srcLayers.Count; i = i + 1) {
+            this.layers.Add(srcLayers[i].CloneShallow());
+        }
+    }
+
+    public void Dispose() {
+        if (this.layers == null) { return; }
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            this.layers[i].Dispose();
+        }
+        this.layers.Clear();
+    }
+}
+
+// 多图层 COW 瓦片画布文档引擎：支持笔刷/橡皮/填充/魔棒/羽化/高斯模糊/调色与多步 Undo/Redo。
+public class PsTileDocument {
+    public int width;
+    public int height;
+    public int tileSize;
+    public int cols;
+    public int rows;
+    public List<PsTileLayer> layers;
+    public int activeLayerIndex;
+    public nint selectionMask; // width * height 字节掩码（0 = 未选，255 = 全选），0 表示无选区
+    public bool hasSelection;
+    public List<PsDocSnapshot> history;
+    public int historyIndex;
+    public int maxHistorySteps;
+
+    public PsTileDocument(int width, int height, int tileSize = 128, int maxHistorySteps = 50) {
+        this.width = width;
+        this.height = height;
+        this.tileSize = tileSize > 0 ? tileSize : 128;
+        this.cols = (width + this.tileSize - 1) / this.tileSize;
+        this.rows = (height + this.tileSize - 1) / this.tileSize;
+        this.layers = new List<PsTileLayer>();
+        this.activeLayerIndex = 0;
+        this.selectionMask = 0;
+        this.hasSelection = false;
+        this.history = new List<PsDocSnapshot>();
+        this.historyIndex = -1;
+        this.maxHistorySteps = maxHistorySteps > 1 ? maxHistorySteps : 50;
+
+        PsTileLayer bg = new PsTileLayer("layer-bg", "背景", this.tileSize, this.cols, this.rows);
+        bg.FillAll(unchecked((int)0xFF1E293B));
+        this.layers.Add(bg);
+        this.CommitHistory("新建文档", false);
+    }
+
+    public PsTileLayer ActiveLayer() {
+        if (this.activeLayerIndex < 0 || this.activeLayerIndex >= this.layers.Count) { return null; }
+        return this.layers[this.activeLayerIndex];
+    }
+
+    public int AddLayer(string name) {
+        string id = "layer-" + Convert.ToString(this.layers.Count + 1);
+        PsTileLayer nl = new PsTileLayer(id, name, this.tileSize, this.cols, this.rows);
+        this.layers.Insert(0, nl);
+        this.activeLayerIndex = 0;
+        this.CommitHistory("新建图层 " + name, false);
+        return 0;
+    }
+
+    public bool DuplicateActiveLayer() {
+        PsTileLayer src = this.ActiveLayer();
+        if (src == null) { return false; }
+        PsTileLayer copy = src.CloneShallow();
+        copy.id = "layer-dup-" + Convert.ToString(this.layers.Count + 1);
+        copy.name = src.name + " 拷贝";
+        this.layers.Insert(this.activeLayerIndex, copy);
+        this.CommitHistory("复制图层 " + src.name, false);
+        return true;
+    }
+
+    public bool DeleteActiveLayer() {
+        if (this.layers.Count <= 1) { return false; }
+        PsTileLayer target = this.ActiveLayer();
+        if (target == null) { return false; }
+        string nm = target.name;
+        target.Dispose();
+        this.layers.RemoveAt(this.activeLayerIndex);
+        if (this.activeLayerIndex >= this.layers.Count) {
+            this.activeLayerIndex = this.layers.Count - 1;
+        }
+        this.CommitHistory("删除图层 " + nm, false);
+        return true;
+    }
+
+    public void CommitHistory(string actionName, bool isAi) {
+        // 截断 Redo 分支
+        while (this.history.Count - 1 > this.historyIndex) {
+            int last = this.history.Count - 1;
+            this.history[last].Dispose();
+            this.history.RemoveAt(last);
+        }
+        PsDocSnapshot snap = new PsDocSnapshot(actionName, isAi, this.activeLayerIndex, this.layers);
+        this.history.Add(snap);
+        if (this.history.Count > this.maxHistorySteps) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+        }
+        this.historyIndex = this.history.Count - 1;
+    }
+
+    public bool CanUndo() { return this.historyIndex > 0; }
+    public bool CanRedo() { return this.historyIndex >= 0 && this.historyIndex < this.history.Count - 1; }
+
+    public bool Undo() {
+        if (!this.CanUndo()) { return false; }
+        this.historyIndex = this.historyIndex - 1;
+        this.RestoreFromSnapshot(this.history[this.historyIndex]);
+        return true;
+    }
+
+    public bool Redo() {
+        if (!this.CanRedo()) { return false; }
+        this.historyIndex = this.historyIndex + 1;
+        this.RestoreFromSnapshot(this.history[this.historyIndex]);
+        return true;
+    }
+
+    void RestoreFromSnapshot(PsDocSnapshot snap) {
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            this.layers[i].Dispose();
+        }
+        this.layers.Clear();
+        for (int i = 0; i < snap.layers.Count; i = i + 1) {
+            this.layers.Add(snap.layers[i].CloneShallow());
+        }
+        this.activeLayerIndex = snap.activeLayerIndex;
+    }
+
+    void EnsureSelectionMask() {
+        if (this.selectionMask == 0) {
+            int total = this.width * this.height;
+            this.selectionMask = NativeMemory.Alloc(total);
+            NativeMemory.Fill(this.selectionMask, 0, total);
+        }
+    }
+
+    public void ClearSelection() {
+        this.hasSelection = false;
+        if (this.selectionMask != 0) {
+            NativeMemory.Free(this.selectionMask);
+            this.selectionMask = 0;
+        }
+    }
+
+    public void SelectRect(int rx, int ry, int rw, int rh) {
+        this.EnsureSelectionMask();
+        int total = this.width * this.height;
+        NativeMemory.Fill(this.selectionMask, 0, total);
+        int x0 = Math.Max(0, rx);
+        int y0 = Math.Max(0, ry);
+        int x1 = Math.Min(this.width, rx + rw);
+        int y1 = Math.Min(this.height, ry + rh);
+        if (x1 <= x0 || y1 <= y0) {
+            this.ClearSelection();
+            return;
+        }
+        Span<byte> m = new Span<byte>(this.selectionMask, total);
+        for (int y = y0; y < y1; y = y + 1) {
+            int row = y * this.width;
+            for (int x = x0; x < x1; x = x + 1) {
+                m[row + x] = 255;
+            }
+        }
+        this.hasSelection = true;
+    }
+
+    // 仅在必要时切片抽取某个 128x128 瓦片的选区掩码（调用方负责 Free）。
+    nint AllocTileMaskSlice(int tx, int ty) {
+        if (!this.hasSelection || this.selectionMask == 0) { return 0; }
+        int ts = this.tileSize;
+        nint slice = NativeMemory.Alloc(ts * ts);
+        NativeMemory.Fill(slice, 0, ts * ts);
+        int gx0 = tx * ts;
+        int gy0 = ty * ts;
+        int copyW = Math.Min(ts, this.width - gx0);
+        int copyH = Math.Min(ts, this.height - gy0);
+        if (copyW > 0 && copyH > 0) {
+            nint srcPtr = this.selectionMask + (nint)(gy0 * this.width + gx0);
+            NativeMemory.Copy2D(slice, ts, srcPtr, this.width, copyW, copyH);
+        }
+        return slice;
+    }
+
+    public void PaintBrushDab(int cx, int cy, int radius, int hardness, int argb, int flow, bool isEraser) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || radius <= 0) { return; }
+        int ts = this.tileSize;
+        int x0 = Math.Max(0, cx - radius - 1);
+        int y0 = Math.Max(0, cy - radius - 1);
+        int x1 = Math.Min(this.width - 1, cx + radius + 1);
+        int y1 = Math.Min(this.height - 1, cy + radius + 1);
+        if (x1 < x0 || y1 < y0) { return; }
+
+        int tx0 = x0 / ts;
+        int ty0 = y0 / ts;
+        int tx1 = x1 / ts;
+        int ty1 = y1 / ts;
+
+        for (int ty = ty0; ty <= ty1; ty = ty + 1) {
+            for (int tx = tx0; tx <= tx1; tx = tx + 1) {
+                if (isEraser && layer.GetTile(tx, ty) == null) { continue; }
+                PsTileBuffer tile = layer.EnsureWritableTile(tx, ty);
+                if (tile == null) { continue; }
+                int localCxQ8 = (cx - tx * ts) * 256;
+                int localCyQ8 = (cy - ty * ts) * 256;
+                nint tileMask = this.AllocTileMaskSlice(tx, ty);
+                PsNativeKernel.StampBrush(
+                    tile.ptr, ts, ts, localCxQ8, localCyQ8, radius * 256,
+                    hardness, argb, flow, isEraser ? 1 : 0, tileMask);
+                if (tileMask != 0) {
+                    NativeMemory.Free(tileMask);
+                }
+            }
+        }
+    }
+
+    public void PaintBrushStroke(int x0, int y0, int x1, int y1, int radius, int hardness, int argb, int flow, bool isEraser) {
+        int dx = x1 - x0;
+        int dy = y1 - y0;
+        int ax = dx < 0 ? 0 - dx : dx;
+        int ay = dy < 0 ? 0 - dy : dy;
+        int dist = ax > ay ? ax : ay;
+        int step = Math.Max(1, radius / 2);
+        if (dist <= step) {
+            this.PaintBrushDab(x1, y1, radius, hardness, argb, flow, isEraser);
+            return;
+        }
+        int steps = dist / step + 1;
+        for (int i = 0; i <= steps; i = i + 1) {
+            int px = x0 + dx * i / steps;
+            int py = y0 + dy * i / steps;
+            this.PaintBrushDab(px, py, radius, hardness, argb, flow, isEraser);
+        }
+    }
+
+    public void ApplyColorAdjustActiveLayer(int brightness, int contrast, int saturation, int warmth) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null) { return; }
+        int ts = this.tileSize;
+        int pixCount = ts * ts;
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                if (layer.GetTile(tx, ty) == null) { continue; }
+                PsTileBuffer tile = layer.EnsureWritableTile(tx, ty);
+                if (tile == null) { continue; }
+                nint tileMask = this.AllocTileMaskSlice(tx, ty);
+                PsNativeKernel.AdjustColor(tile.ptr, pixCount, brightness, contrast, saturation, warmth, tileMask);
+                if (tileMask != 0) {
+                    NativeMemory.Free(tileMask);
+                }
+            }
+        }
+        this.CommitHistory("AI/色彩微调", false);
+    }
+
+    public void MaterializeLayer(PsTileLayer layer, nint dstArgb) {
+        int totalBytes = this.width * this.height * 4;
+        NativeMemory.Fill(dstArgb, 0, totalBytes);
+        if (layer == null) { return; }
+        int ts = this.tileSize;
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            int gy = ty * ts;
+            int copyH = Math.Min(ts, this.height - gy);
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                PsTileBuffer tile = layer.GetTile(tx, ty);
+                if (tile == null || tile.ptr == 0) { continue; }
+                int gx = tx * ts;
+                int copyW = Math.Min(ts, this.width - gx);
+                nint dstPtr = dstArgb + (nint)((gy * this.width + gx) * 4);
+                NativeMemory.Copy2D(dstPtr, this.width * 4, tile.ptr, ts * 4, copyW * 4, copyH);
+            }
+        }
+    }
+
+    public void CommitLayerFromBuffer(PsTileLayer layer, nint srcArgb) {
+        if (layer == null || srcArgb == 0) { return; }
+        int ts = this.tileSize;
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            int gy = ty * ts;
+            int copyH = Math.Min(ts, this.height - gy);
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                int gx = tx * ts;
+                int copyW = Math.Min(ts, this.width - gx);
+                nint srcPtr = srcArgb + (nint)((gy * this.width + gx) * 4);
+                // 检查瓦片是否全透明（稀疏优化）
+                bool anyNonZero = false;
+                for (int r = 0; r < copyH && !anyNonZero; r = r + 1) {
+                    Span<int> rowSpan = new Span<int>(srcPtr + (nint)(r * this.width * 4), copyW);
+                    for (int c = 0; c < copyW; c = c + 1) {
+                        if (rowSpan[c] != 0) { anyNonZero = true; break; }
+                    }
+                }
+                if (!anyNonZero) {
+                    layer.ClearTile(tx, ty);
+                    continue;
+                }
+                PsTileBuffer tile = layer.EnsureWritableTile(tx, ty);
+                if (tile == null) { continue; }
+                NativeMemory.Fill(tile.ptr, 0, tile.sizeBytes);
+                NativeMemory.Copy2D(tile.ptr, ts * 4, srcPtr, this.width * 4, copyW * 4, copyH);
+            }
+        }
+    }
+
+    public int FloodFillActiveLayer(int seedX, int seedY, int fillArgb, int tolerance) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null) { return -1; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = this.hasSelection ? this.selectionMask : 0;
+        int changed = PsNativeKernel.FloodFill(flat, this.width, this.height, seedX, seedY, fillArgb, tolerance, maskPtr);
+        if (changed > 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("油漆桶填充", false);
+        }
+        NativeMemory.Free(flat);
+        return changed;
+    }
+
+    public int SelectMagicWandActiveLayer(int seedX, int seedY, int tolerance, bool contiguous) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null) { return -1; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        this.MaterializeLayer(layer, flat);
+        this.EnsureSelectionMask();
+        int selected = PsNativeKernel.MagicWandMask(
+            flat, this.width, this.height, seedX, seedY, tolerance, contiguous ? 1 : 0, this.selectionMask);
+        NativeMemory.Free(flat);
+        this.hasSelection = selected > 0;
+        if (!this.hasSelection) {
+            this.ClearSelection();
+        }
+        return selected;
+    }
+
+    public void FeatherSelection(int radius) {
+        if (!this.hasSelection || this.selectionMask == 0 || radius <= 0) { return; }
+        PsNativeKernel.FeatherMask(this.selectionMask, this.width, this.height, radius);
+    }
+
+    public void ApplyGaussianBlurActiveLayer(int radius) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || radius <= 0) { return; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        this.MaterializeLayer(layer, flat);
+        PsNativeKernel.GaussianBlur(flat, flat, this.width, this.height, radius);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("高斯模糊 (" + Convert.ToString(radius) + "px)", false);
+    }
+
+    // 合成整幅文档（自底向上逐瓦片混合，跳过隐藏图层与空透明瓦片）。
+    public void CompositeToBuffer(nint dstArgb) {
+        if (dstArgb == 0) { return; }
+        int totalBytes = this.width * this.height * 4;
+        NativeMemory.Fill(dstArgb, 0, totalBytes);
+
+        int ts = this.tileSize;
+        nint tileOut = NativeMemory.Alloc(ts * ts * 4);
+
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            int gy = ty * ts;
+            int copyH = Math.Min(ts, this.height - gy);
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                int gx = tx * ts;
+                int copyW = Math.Min(ts, this.width - gx);
+                bool tileHasContent = false;
+                NativeMemory.Fill(tileOut, 0, ts * ts * 4);
+
+                for (int li = this.layers.Count - 1; li >= 0; li = li - 1) {
+                    PsTileLayer layer = this.layers[li];
+                    if (!layer.visible || layer.opacity <= 0) { continue; }
+                    PsTileBuffer srcTile = layer.GetTile(tx, ty);
+                    if (srcTile == null || srcTile.ptr == 0) { continue; }
+                    int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                    PsNativeKernel.TileBlend(tileOut, srcTile.ptr, ts, ts, layer.blendMode, op255, 0);
+                    tileHasContent = true;
+                }
+
+                if (tileHasContent) {
+                    nint dstPtr = dstArgb + (nint)((gy * this.width + gx) * 4);
+                    NativeMemory.Copy2D(dstPtr, this.width * 4, tileOut, ts * 4, copyW * 4, copyH);
+                }
+            }
+        }
+
+        NativeMemory.Free(tileOut);
+    }
+
+    public int ReadCompositePixel(int x, int y, nint compositeBuf) {
+        if (x < 0 || y < 0 || x >= this.width || y >= this.height || compositeBuf == 0) { return 0; }
+        Span<int> sp = new Span<int>(compositeBuf, this.width * this.height);
+        return sp[y * this.width + x];
+    }
+
+    public void Dispose() {
+        this.ClearSelection();
+        if (this.layers != null) {
+            for (int i = 0; i < this.layers.Count; i = i + 1) {
+                this.layers[i].Dispose();
+            }
+            this.layers.Clear();
+        }
+        if (this.history != null) {
+            for (int i = 0; i < this.history.Count; i = i + 1) {
+                this.history[i].Dispose();
+            }
+            this.history.Clear();
+        }
+    }
+}

@@ -1,0 +1,100 @@
+using System;
+
+namespace ZanPS.Engine;
+
+// C11 原生像素内核 (native/zanps_core.c) 的 Zan FFI 绑定。
+// 所有函数均在纯 nint 像素缓冲上无状态执行，可安全在后台工作线程并行调度。
+public class PsBlendMode {
+    public static int Normal() { return 0; }
+    public static int Multiply() { return 1; }
+    public static int Screen() { return 2; }
+    public static int Overlay() { return 3; }
+    public static int SoftLight() { return 4; }
+    public static int Darken() { return 5; }
+    public static int Lighten() { return 6; }
+
+    public static int FromLabel(string label) {
+        if (label == null) { return 0; }
+        if (label.Contains("Multiply") || label.Contains("正片叠底")) { return 1; }
+        if (label.Contains("Screen") || label.Contains("滤色")) { return 2; }
+        if (label.Contains("Overlay") || label.Contains("叠加")) { return 3; }
+        if (label.Contains("Soft Light") || label.Contains("柔光")) { return 4; }
+        if (label.Contains("Darken") || label.Contains("变暗")) { return 5; }
+        if (label.Contains("Lighten") || label.Contains("变亮")) { return 6; }
+        return 0;
+    }
+}
+
+public class PsNativeKernel {
+    public static void TileBlend(nint dst, nint src, int w, int h, int mode, int opacity, nint mask) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return; }
+        PsNativeKernel.zanps_tile_blend(dst, src, w, h, mode, opacity, mask);
+    }
+
+    public static void StampBrush(nint dst, int w, int h, int cxQ8, int cyQ8, int radiusQ8,
+                                  int hardness, int argb, int flow, int isEraser, nint mask) {
+        if (dst == 0 || w <= 0 || h <= 0 || radiusQ8 <= 0) { return; }
+        PsNativeKernel.zanps_stamp_brush(dst, w, h, cxQ8, cyQ8, radiusQ8, hardness, argb, flow, isEraser, mask);
+    }
+
+    public static int GaussianBlur(nint dst, nint src, int w, int h, int radius) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_gaussian_blur(dst, src, w, h, radius);
+    }
+
+    public static void AdjustColor(nint pixels, int count, int brightness, int contrast,
+                                   int saturation, int warmth, nint mask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_adjust_color(pixels, count, brightness, contrast, saturation, warmth, mask);
+    }
+
+    public static int FloodFill(nint pixels, int w, int h, int seedX, int seedY,
+                                int fillArgb, int tolerance, nint mask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_flood_fill(pixels, w, h, seedX, seedY, fillArgb, tolerance, mask);
+    }
+
+    public static int MagicWandMask(nint pixels, int w, int h, int seedX, int seedY,
+                                    int tolerance, int contiguous, nint outMask) {
+        if (pixels == 0 || outMask == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_magic_wand_mask(pixels, w, h, seedX, seedY, tolerance, contiguous, outMask);
+    }
+
+    public static int FeatherMask(nint mask, int w, int h, int radius) {
+        if (mask == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_feather_mask(mask, w, h, radius);
+    }
+
+    public static void ResizeBilinear(nint dst, int dstW, int dstH, nint src, int srcW, int srcH) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return; }
+        PsNativeKernel.zanps_resize_bilinear(dst, dstW, dstH, src, srcW, srcH);
+    }
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_tile_blend(nint dst, nint src, int w, int h, int mode, int opacity, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_stamp_brush(nint dst, int bufW, int bufH, int cxQ8, int cyQ8, int radiusQ8,
+                                                 int hardness, int argb, int flow, int isEraser, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_gaussian_blur(nint dst, nint src, int w, int h, int radius);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_adjust_color(nint pixels, int count, int brightness, int contrast,
+                                                  int saturation, int warmth, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_flood_fill(nint pixels, int w, int h, int seedX, int seedY,
+                                               int fillArgb, int tolerance, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_magic_wand_mask(nint pixels, int w, int h, int seedX, int seedY,
+                                                    int tolerance, int contiguous, nint outMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_feather_mask(nint mask, int w, int h, int radius);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_resize_bilinear(nint dst, int dstW, int dstH, nint src, int srcW, int srcH);
+}

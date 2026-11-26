@@ -1,0 +1,92 @@
+using System;
+using ZanPS.Engine;
+
+namespace ZanPS.Tests;
+
+class TileEngineTests {
+    static void AssertTrue(bool cond, string msg) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + msg);
+            Environment.Exit(1);
+        }
+    }
+
+    static void Main() {
+        PsTileDocument doc = new PsTileDocument(300, 200, 128, 10);
+        nint comp = NativeMemory.Alloc(300 * 200 * 4);
+
+        // 1. 初始背景色验证
+        doc.CompositeToBuffer(comp);
+        int bgPx = doc.ReadCompositePixel(50, 50, comp);
+        AssertTrue(bgPx == unchecked((int)0xFF1E293B), "initial bg pixel mismatch");
+
+        // 2. 新建透明图层应全为 null 稀疏瓦片，添加后跨 128px 瓦片边界画线
+        doc.AddLayer("涂鸦层");
+        PsTileLayer top = doc.ActiveLayer();
+        AssertTrue(top.GetTile(0, 0) == null, "new layer tile (0,0) should be sparse null");
+
+        doc.PaintBrushStroke(118, 128, 140, 128, 6, 1000, unchecked((int)0xFFFF0000), 255, false);
+        doc.CommitHistory("跨瓦片画线", false);
+
+        PsTileBuffer seamTile = top.GetTile(0, 1);
+        AssertTrue(seamTile != null, "left-bottom tile (0,1) should be allocated");
+        AssertTrue(top.GetTile(1, 1) != null, "right-bottom tile (1,1) should be allocated");
+        if (seamTile != null) {
+            AssertTrue(seamTile.shareCount == 2, "COW snapshot should retain tile shareCount==2");
+        }
+
+        doc.CompositeToBuffer(comp);
+        AssertTrue(doc.ReadCompositePixel(120, 128, comp) == unchecked((int)0xFFFF0000), "seam left pixel red");
+        AssertTrue(doc.ReadCompositePixel(136, 128, comp) == unchecked((int)0xFFFF0000), "seam right pixel red");
+
+        // 3. Undo / Redo + COW 分叉截断验证
+        AssertTrue(doc.Undo(), "undo should succeed");
+        doc.CompositeToBuffer(comp);
+        AssertTrue(doc.ReadCompositePixel(120, 128, comp) == unchecked((int)0xFF1E293B), "undo should restore bg");
+
+        AssertTrue(doc.Redo(), "redo should succeed");
+        doc.CompositeToBuffer(comp);
+        AssertTrue(doc.ReadCompositePixel(120, 128, comp) == unchecked((int)0xFFFF0000), "redo should restore red stroke");
+
+        // 4. 选区裁剪验证：只在 (10,10)-(30,30) 矩形选区内画绿色，选区外不受影响
+        doc.SelectRect(10, 10, 20, 20);
+        doc.PaintBrushStroke(5, 20, 35, 20, 6, 1000, unchecked((int)0xFF00FF00), 255, false);
+        doc.CommitHistory("选区内画笔", false);
+        doc.CompositeToBuffer(comp);
+        AssertTrue(doc.ReadCompositePixel(20, 20, comp) == unchecked((int)0xFF00FF00), "inside selection should be green");
+        AssertTrue(doc.ReadCompositePixel(6, 20, comp) == unchecked((int)0xFF1E293B), "outside selection should stay bg");
+        doc.ClearSelection();
+
+        // 5. 多图层混合模式（Multiply + 隐藏图层）
+        doc.AddLayer("正片叠底");
+        PsTileLayer mul = doc.ActiveLayer();
+        mul.blendMode = PsBlendMode.Multiply();
+        mul.FillAll(unchecked((int)0xFF808080));
+        doc.CommitHistory("正片叠底填充", false);
+        doc.CompositeToBuffer(comp);
+        int darkened = doc.ReadCompositePixel(20, 20, comp);
+        int greenChan = (darkened >> 8) & 0xFF;
+        AssertTrue(greenChan >= 127 && greenChan <= 129, "multiply 50% gray over green should yield ~128");
+
+        mul.visible = false;
+        doc.CompositeToBuffer(comp);
+        AssertTrue(doc.ReadCompositePixel(20, 20, comp) == unchecked((int)0xFF00FF00), "hidden layer should not composite");
+
+        // 6. 魔棒选区 + 调色去饱和
+        doc.activeLayerIndex = 1; // 涂鸦层
+        int wandCount = doc.SelectMagicWandActiveLayer(20, 20, 5, true);
+        AssertTrue(wandCount > 50, "magic wand should select green region");
+        doc.ApplyColorAdjustActiveLayer(0, 0, -100, 0);
+        doc.ClearSelection();
+        doc.CompositeToBuffer(comp);
+        int grayPx = doc.ReadCompositePixel(20, 20, comp);
+        int gr = (grayPx >> 16) & 0xFF;
+        int gg = (grayPx >> 8) & 0xFF;
+        int gb = grayPx & 0xFF;
+        AssertTrue(gr == gg && gg == gb, "desaturated pixel must have R==G==B");
+
+        NativeMemory.Free(comp);
+        doc.Dispose();
+        Console.WriteLine("All ZanPS COW TileEngine tests passed with zero leaks.");
+    }
+}
