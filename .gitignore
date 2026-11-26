@@ -1,0 +1,30 @@
+# Build & Scratch outputs
+build/
+.build/
+_scratch/
+scratch/
+*.exe
+*.dll
+*.so
+*.dylib
+*.o
+*.obj
+*.a
+*.lib
+*.pdb
+*.ll
+*.bc
+
+# Local secrets & runtime config with API keys
+config/app.json
+secrets.local.ps1
+*.local.ps1
+sk.txt
+
+# Tooling & Editor
+.zanmap/
+.vs/
+.vscode/
+.cursor/
+.DS_Store
+Thumbs.db
