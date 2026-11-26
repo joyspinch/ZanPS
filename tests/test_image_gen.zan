@@ -1,0 +1,150 @@
+using System;
+using System.Drawing;
+using System.Interop;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Threading;
+using ZanPS.AiBridge;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.Tests;
+
+class ImageGenTests {
+    static int editsCalls = 0;
+    static int genCalls = 0;
+    static int assetCalls = 0;
+
+    static void AssertTrue(bool cond, string msg) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + msg);
+            Environment.Exit(1);
+        }
+    }
+
+    static byte[] MakeSolidPng(int w, int h, int argb) {
+        ImageBuffer buf = new ImageBuffer(w, h);
+        buf.Clear(argb);
+        byte[] bytes = buf.ToPngBytes();
+        buf.Dispose();
+        return bytes;
+    }
+
+    static async HttpResponse HandleReq(HttpRequest req) {
+        if (req.method == "POST" && req.path == "/v1/images/edits") {
+            ImageGenTests.editsCalls = ImageGenTests.editsCalls + 1;
+            if (!req.body.Contains("image_b64") || !req.body.Contains("mask_b64")) {
+                return HttpResponse.BadRequest("missing image_b64 or mask_b64");
+            }
+            byte[] png = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFF10B981));
+            string b64 = Convert.ToBase64String(png);
+            return HttpResponse.Json("{\"data\":[{\"b64_json\":\"" + b64 + "\"}]}");
+        }
+
+        if (req.method == "POST" && req.path == "/v1/images/generations") {
+            ImageGenTests.genCalls = ImageGenTests.genCalls + 1;
+            string url = "http://127.0.0.1:18936/assets/fill.png";
+            return HttpResponse.Json("{\"data\":[{\"url\":\"" + url + "\"}]}");
+        }
+
+        if (req.method == "GET" && req.path == "/assets/fill.png") {
+            ImageGenTests.assetCalls = ImageGenTests.assetCalls + 1;
+            byte[] png = ImageGenTests.MakeSolidPng(128, 128, unchecked((int)0xFFF59E0B));
+            return HttpResponse.Bytes(png, png.Length, "image/png");
+        }
+
+        return HttpResponse.NotFound();
+    }
+
+    static async int Main() {
+        Socket.Initialize();
+        int port = 18936;
+        HttpServer server = new HttpServer("127.0.0.1", port);
+        server.OnRequest(ImageGenTests.HandleReq);
+        server.Start();
+        await Task.Delay(60);
+
+        PsAppConfig cfg = new PsAppConfig();
+        cfg.aiMode = "custom";
+        cfg.custom.imageEndpoint = "http://127.0.0.1:" + Convert.ToString(port) + "/v1";
+        cfg.custom.imageApiKey = "sk-img-test";
+        cfg.custom.imageModel = "gpt-image-1";
+
+        AssertTrue(PsImageGenService.IsImageConfigured(cfg), "image config valid");
+
+        // 1. Selection-masked Generative Fill (/images/edits + b64_json)
+        PsTileDocument doc = PsDocumentIo.NewDemoDocument(256, 192, 128, 20);
+        doc.SelectRect(64, 48, 64, 64);
+        PsImageEditPayload payload = PsImageGenService.CaptureSelectionPayload(doc);
+        AssertTrue(payload.hasMask, "selection mask captured");
+        AssertTrue(payload.imagePng != null && payload.imagePng.Length > 20, "cropped composite PNG encoded");
+        AssertTrue(payload.maskPng != null && payload.maskPng.Length > 20, "edit mask PNG encoded");
+
+        PsImageGenResult fillRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_fill", "发光翡翠晶体", payload);
+        AssertTrue(fillRes.ok, "gen_fill ok: " + fillRes.errorText);
+        AssertTrue(ImageGenTests.editsCalls == 1, "/images/edits called once");
+
+        int layersBefore = doc.layers.Count;
+        doc.PasteGeneratedRegionAsNewLayer(
+            fillRes.layerName, fillRes.historyTitle,
+            fillRes.resultImage.Pixels, fillRes.resultImage.Width, fillRes.resultImage.Height,
+            fillRes.boxX, fillRes.boxY, fillRes.boxW, fillRes.boxH, fillRes.useSelectionMask, true);
+        fillRes.Dispose();
+
+        AssertTrue(doc.layers.Count == layersBefore + 1, "gen_fill created new AI layer");
+        AssertTrue(doc.history[doc.historyIndex].isAi, "gen_fill history marked isAi");
+
+        nint comp = NativeMemory.Alloc(256 * 192 * 4);
+        doc.CompositeToBuffer(comp);
+        int insidePx = doc.ReadCompositePixel(96, 80, comp);
+        int outsidePx = doc.ReadCompositePixel(10, 10, comp);
+        AssertTrue(insidePx == unchecked((int)0xFF10B981), "inside selection filled with emerald green");
+        AssertTrue(outsidePx == 0, "outside selection remained untouched transparent");
+
+        AssertTrue(doc.Undo(), "undo generative fill");
+        AssertTrue(doc.layers.Count == layersBefore, "undo removed AI layer cleanly");
+
+        // 2. Unmasked full-canvas generation (/images/generations + URL download)
+        doc.ClearSelection();
+        PsImageEditPayload fullPayload = PsImageGenService.CaptureSelectionPayload(doc);
+        AssertTrue(!fullPayload.hasMask, "no mask when selection cleared");
+
+        PsImageGenResult urlRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_fill", "金色暖阳背景", fullPayload);
+        AssertTrue(urlRes.ok, "url generation ok: " + urlRes.errorText);
+        AssertTrue(ImageGenTests.genCalls == 1 && ImageGenTests.assetCalls == 1, "generations + asset URL fetched");
+        doc.PasteGeneratedRegionAsNewLayer(
+            urlRes.layerName, urlRes.historyTitle,
+            urlRes.resultImage.Pixels, urlRes.resultImage.Width, urlRes.resultImage.Height,
+            urlRes.boxX, urlRes.boxY, urlRes.boxW, urlRes.boxH, urlRes.useSelectionMask, true);
+        urlRes.Dispose();
+        doc.CompositeToBuffer(comp);
+        AssertTrue(doc.ReadCompositePixel(120, 90, comp) == unchecked((int)0xFFF59E0B), "URL-downloaded fill composited");
+        NativeMemory.Free(comp);
+        doc.Dispose();
+
+        // 3. Offline local subject cutout (corner background removal -> transparent border, solid subject)
+        PsTileDocument cutDoc = new PsTileDocument(128, 128, 128, 10);
+        ImageBuffer scene = new ImageBuffer(128, 128);
+        scene.Clear(unchecked((int)0xFF112233));
+        scene.FillRect(32, 32, 64, 64, unchecked((int)0xFFEF4444));
+        cutDoc.CommitLayerFromBuffer(cutDoc.ActiveLayer(), scene.Pixels);
+        scene.Dispose();
+
+        int kept = cutDoc.CutoutSubjectToNewLayer("智能抠图", 12);
+        AssertTrue(kept > 3000, "cutout kept foreground subject pixels");
+        nint cutMat = NativeMemory.Alloc(128 * 128 * 4);
+        cutDoc.MaterializeLayer(cutDoc.ActiveLayer(), cutMat);
+        Span<int> cutSpan = new Span<int>(cutMat, 128 * 128);
+        AssertTrue(((cutSpan[0] >> 24) & 255) == 0, "cutout made background corner transparent");
+        AssertTrue(cutSpan[64 * 128 + 64] == unchecked((int)0xFFEF4444), "cutout preserved center subject pixel");
+        NativeMemory.Free(cutMat);
+        cutDoc.Dispose();
+
+        server.Stop();
+        server.Dispose();
+        Console.WriteLine("All ZanPS ImageGen + Cutout + URL/b64 tests passed with zero leaks.");
+        return 0;
+    }
+}

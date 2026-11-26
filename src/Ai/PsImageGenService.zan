@@ -1,0 +1,338 @@
+using System;
+using System.Drawing;
+using System.Interop;
+using System.Json;
+using System.Net.External;
+using System.Net.Http;
+using System.Net.Http.Client;
+using System.Net.Sockets;
+using Ai;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.AiBridge;
+
+// 图像生成/局部重绘请求负载（从当前合成画布与选区掩码编码得到）。
+public class PsImageEditPayload {
+    public byte[] imagePng;
+    public byte[] maskPng;
+    public int boxX;
+    public int boxY;
+    public int boxW;
+    public int boxH;
+    public bool hasMask;
+
+    public PsImageEditPayload() {
+        this.imagePng = null;
+        this.maskPng = null;
+        this.boxX = 0;
+        this.boxY = 0;
+        this.boxW = 0;
+        this.boxH = 0;
+        this.hasMask = false;
+    }
+}
+
+public class PsImageGenResult : IDisposable {
+    public bool ok;
+    public string errorText;
+    public string actionKind; // "gen_fill" | "ai_erase" | "ai_cutout"
+    public string layerName;
+    public string historyTitle;
+    public ImageBuffer resultImage;
+    public int boxX;
+    public int boxY;
+    public int boxW;
+    public int boxH;
+    public bool useSelectionMask;
+
+    public PsImageGenResult() {
+        this.ok = false;
+        this.errorText = "";
+        this.actionKind = "gen_fill";
+        this.layerName = "AI 生成填充";
+        this.historyTitle = "✦ AI 生成式填充";
+        this.resultImage = null;
+        this.boxX = 0;
+        this.boxY = 0;
+        this.boxW = 0;
+        this.boxH = 0;
+        this.useSelectionMask = false;
+    }
+
+    public void Dispose() {
+        if (this.resultImage != null) {
+            this.resultImage.Dispose();
+            this.resultImage = null;
+        }
+    }
+}
+
+public class PsImageGenService {
+    public static AiConfig BuildImageConfig(PsAppConfig cfg) {
+        if (cfg == null) { return new AiConfig("", "", ""); }
+        if (cfg.aiMode == "official") {
+            return new AiConfig(cfg.official.authEndpoint, cfg.official.accessToken, cfg.official.imageModel);
+        }
+        string ep = (cfg.custom.imageEndpoint != null && cfg.custom.imageEndpoint != "")
+            ? cfg.custom.imageEndpoint
+            : cfg.custom.chatEndpoint;
+        string key = (cfg.custom.imageApiKey != null && cfg.custom.imageApiKey != "")
+            ? cfg.custom.imageApiKey
+            : cfg.custom.chatApiKey;
+        string mdl = (cfg.custom.imageModel != null && cfg.custom.imageModel != "")
+            ? cfg.custom.imageModel
+            : "gpt-image-1";
+        return new AiConfig(ep, key, mdl);
+    }
+
+    public static bool IsImageConfigured(PsAppConfig cfg) {
+        if (cfg == null) { return false; }
+        if (cfg.aiMode == "official") {
+            return cfg.official.IsLoggedIn();
+        }
+        AiConfig ic = PsImageGenService.BuildImageConfig(cfg);
+        if (ic.apiKey != null && ic.apiKey != "") { return true; }
+        AiEndpoint ep = AiEndpoint.Parse(ic.baseUrl);
+        return ep != null && ep.Local();
+    }
+
+    // 将当前画布选区包围盒像素与选区掩码编码为内存 PNG 字节数组（用于 /images/edits）。
+    public static PsImageEditPayload CaptureSelectionPayload(PsTileDocument doc) {
+        PsImageEditPayload p = new PsImageEditPayload();
+        if (doc == null || doc.width <= 0 || doc.height <= 0) { return p; }
+
+        int bx = 0;
+        int by = 0;
+        int bw = doc.width;
+        int bh = doc.height;
+        bool hasMask = false;
+        if (doc.hasSelection && doc.selectionMask != 0) {
+            var box = doc.SelectionBounds();
+            if (box[2] > 0 && box[3] > 0) {
+                bx = box[0];
+                by = box[1];
+                bw = box[2];
+                bh = box[3];
+                hasMask = true;
+            }
+        }
+        p.boxX = bx;
+        p.boxY = by;
+        p.boxW = bw;
+        p.boxH = bh;
+        p.hasMask = hasMask;
+
+        ImageBuffer fullComp = new ImageBuffer(doc.width, doc.height);
+        if (fullComp.IsEmpty) {
+            fullComp.Dispose();
+            return p;
+        }
+        doc.CompositeToBuffer(fullComp.Pixels);
+
+        ImageBuffer cropImg = new ImageBuffer(bw, bh);
+        if (!cropImg.IsEmpty) {
+            NativeMemory.Copy2D(
+                cropImg.Pixels, cropImg.Stride,
+                fullComp.Pixels + (nint)((by * doc.width + bx) * 4), fullComp.Stride,
+                bw * 4, bh);
+            p.imagePng = cropImg.ToPngBytes();
+        }
+        cropImg.Dispose();
+        fullComp.Dispose();
+
+        if (hasMask) {
+            ImageBuffer maskBuf = new ImageBuffer(bw, bh);
+            if (!maskBuf.IsEmpty) {
+                Span<byte> docMask = new Span<byte>(doc.selectionMask, doc.width * doc.height);
+                Span<int> mOut = new Span<int>(maskBuf.Pixels, bw * bh);
+                for (int ry = 0; ry < bh; ry = ry + 1) {
+                    int gy = by + ry;
+                    int srcRow = gy * doc.width;
+                    int dstRow = ry * bw;
+                    for (int rx = 0; rx < bw; rx = rx + 1) {
+                        int mv = docMask[srcRow + bx + rx] & 255;
+                        // OpenAI /images/edits 约定：alpha=0 为可重绘区域，alpha=255 为保留区域
+                        int outAlpha = 255 - mv;
+                        mOut[dstRow + rx] = (outAlpha << 24) | 0x00FFFFFF;
+                    }
+                }
+                p.maskPng = maskBuf.ToPngBytes();
+            }
+            maskBuf.Dispose();
+        }
+        return p;
+    }
+
+    public static async PsImageGenResult RunImageActionAsync(
+        PsAppConfig cfg, string actionKind, string prompt, PsImageEditPayload payload) {
+        PsImageGenResult res = new PsImageGenResult();
+        res.actionKind = actionKind;
+        if (payload != null) {
+            res.boxX = payload.boxX;
+            res.boxY = payload.boxY;
+            res.boxW = payload.boxW;
+            res.boxH = payload.boxH;
+            res.useSelectionMask = payload.hasMask;
+        }
+        if (actionKind == "ai_erase") {
+            res.layerName = "AI 消除";
+            res.historyTitle = "✦ AI 智能消除";
+        } else if (actionKind == "ai_cutout") {
+            res.layerName = "智能抠图";
+            res.historyTitle = "✦ AI 智能抠图";
+        } else {
+            res.layerName = "AI 生成填充";
+            res.historyTitle = "✦ AI 生成式填充";
+        }
+
+        AiConfig aiCfg = PsImageGenService.BuildImageConfig(cfg);
+        AiEndpoint ep = AiEndpoint.Parse(aiCfg.baseUrl);
+        if (ep == null) {
+            res.errorText = "生图/重绘服务地址不合法: " + aiCfg.baseUrl;
+            return res;
+        }
+        if (aiCfg.model == null || aiCfg.model == "") {
+            res.errorText = "未配置图像模型名称";
+            return res;
+        }
+
+        string effectivePrompt = prompt != null ? prompt.Trim() : "";
+        if (actionKind == "ai_erase" && effectivePrompt == "") {
+            effectivePrompt = "Remove the masked object seamlessly and reconstruct matching surrounding background texture and lighting.";
+        } else if (actionKind == "ai_cutout" && effectivePrompt == "") {
+            effectivePrompt = "Isolate the main subject with clean transparent background alpha channel.";
+        } else if (effectivePrompt == "") {
+            res.errorText = "请输入选区生成提示词";
+            return res;
+        }
+
+        bool useEdits = payload != null && payload.imagePng != null && (payload.hasMask || actionKind == "ai_cutout");
+        string reqPath = ep.Path() + (useEdits ? "/images/edits" : "/images/generations");
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("model", aiCfg.model);
+        w.WriteProperty("prompt", effectivePrompt);
+        w.WriteProperty("n", 1);
+        w.WriteProperty("response_format", "b64_json");
+        if (payload != null && payload.boxW > 0 && payload.boxH > 0) {
+            w.WriteProperty("size", Convert.ToString(payload.boxW) + "x" + Convert.ToString(payload.boxH));
+        } else {
+            w.WriteProperty("size", "1024x1024");
+        }
+        if (useEdits) {
+            w.WriteProperty("image_b64", Convert.ToBase64String(payload.imagePng));
+            if (payload.maskPng != null) {
+                w.WriteProperty("mask_b64", Convert.ToBase64String(payload.maskPng));
+            }
+        }
+        w.WriteEndObject();
+        string bodyJson = w.ToJson();
+
+        Socket.Initialize();
+        HttpClient http = PsImageGenService.CreateConfiguredClient(ep, aiCfg.apiKey);
+        try {
+            HttpResponse resp = await http.SendAsync("POST", reqPath, bodyJson);
+            http.Close();
+            if (resp.statusCode < 200 || resp.statusCode >= 300) {
+                res.errorText = "生图接口返回 HTTP " + Convert.ToString(resp.statusCode);
+                return res;
+            }
+            JsonValue root = JsonValue.Parse(resp.body);
+            if (root == null || !root.IsObject()) {
+                res.errorText = "生图响应 JSON 无效";
+                return res;
+            }
+            JsonValue dataArr = root.Get("data");
+            if (dataArr == null || !dataArr.IsArray() || dataArr.Count() <= 0) {
+                res.errorText = "生图响应缺少 data 结果";
+                return res;
+            }
+            JsonValue item0 = dataArr.At(0);
+            if (item0 == null || !item0.IsObject()) {
+                res.errorText = "生图结果项格式无效";
+                return res;
+            }
+
+            string b64 = PsImageGenService.ReadStr(item0, "b64_json", "");
+            if (b64 != "") {
+                byte[] imgBytes = Convert.FromBase64String(b64);
+                ImageBuffer buf = ImageBuffer.FromBytes(imgBytes);
+                if (buf == null || buf.IsEmpty) {
+                    if (buf != null) { buf.Dispose(); }
+                    res.errorText = "无法解码返回的 b64_json 图像";
+                    return res;
+                }
+                res.ok = true;
+                res.resultImage = buf;
+                return res;
+            }
+
+            string imgUrl = PsImageGenService.ReadStr(item0, "url", "");
+            if (imgUrl != "") {
+                ImageBuffer dlBuf = await PsImageGenService.DownloadImageAsync(imgUrl, aiCfg.apiKey);
+                if (dlBuf == null || dlBuf.IsEmpty) {
+                    if (dlBuf != null) { dlBuf.Dispose(); }
+                    res.errorText = "下载生成的图像 URL 失败";
+                    return res;
+                }
+                res.ok = true;
+                res.resultImage = dlBuf;
+                return res;
+            }
+
+            res.errorText = "生图响应既无 b64_json 也无 url";
+            return res;
+        } catch (Exception ex) {
+            http.Close();
+            res.errorText = "请求图像生成服务失败: " + ex.Message;
+            return res;
+        }
+    }
+
+    static async ImageBuffer DownloadImageAsync(string imgUrl, string apiKey) {
+        AiEndpoint ep = AiEndpoint.Parse(imgUrl);
+        if (ep == null) { return null; }
+        HttpClient dl = PsImageGenService.CreateConfiguredClient(ep, apiKey);
+        try {
+            string path = ep.Path() == "" ? "/" : ep.Path();
+            HttpResponse resp = await dl.SendBytesAsync("GET", path, "");
+            dl.Close();
+            if (resp.statusCode < 200 || resp.statusCode >= 300 || resp.bodyBytes == null) {
+                return null;
+            }
+            return ImageBuffer.FromBytes(resp.bodyBytes);
+        } catch (Exception ex) {
+            dl.Close();
+            return null;
+        }
+    }
+
+    static HttpClient CreateConfiguredClient(AiEndpoint ep, string apiKey) {
+        HttpClient http = ep.Tls()
+            ? HttpClient.CreateHttps(ep.Host(), ep.Port())
+            : new HttpClient(ep.Host(), ep.Port());
+        ExternalCallPolicy policy = ExternalCallPolicy.Default()
+            .ConnectTimeout(10000)
+            .ReadTimeout(60000)
+            .TotalTimeout(90000)
+            .ResponseLimit(32 * 1024 * 1024)
+            .Redirects(0)
+            .RetryNetwork(false);
+        if (ep.Local()) { policy.AllowLocalHttp(); }
+        http.SetCallPolicy(policy);
+        http.SetHeader("Content-Type", "application/json");
+        http.SetHeader("Accept", "application/json");
+        if (apiKey != null && apiKey != "") {
+            http.SetHeader("Authorization", "Bearer " + apiKey.Trim());
+        }
+        return http;
+    }
+
+    static string ReadStr(JsonValue obj, string key, string fallback) {
+        JsonValue v = obj.Get(key);
+        if (v == null || !v.IsString()) { return fallback; }
+        return v.strVal != null ? v.strVal : fallback;
+    }
+}

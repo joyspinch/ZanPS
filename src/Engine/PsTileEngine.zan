@@ -611,6 +611,168 @@ public class PsTileDocument {
         return sp[y * this.width + x];
     }
 
+    // 将 AI 生成/重绘出的像素块缩放并按当前选区掩码羽化贴入新图层，记入 AI 历史栈。
+    public void PasteGeneratedRegionAsNewLayer(
+        string layerName, string historyAction, nint srcArgb, int srcW, int srcH,
+        int boxX, int boxY, int boxW, int boxH, bool useSelectionMask, bool isAi) {
+        if (srcArgb == 0 || srcW <= 0 || srcH <= 0 || boxW <= 0 || boxH <= 0) { return; }
+
+        int x0 = Math.Max(0, boxX);
+        int y0 = Math.Max(0, boxY);
+        int x1 = Math.Min(this.width, boxX + boxW);
+        int y1 = Math.Min(this.height, boxY + boxH);
+        int dstW = x1 - x0;
+        int dstH = y1 - y0;
+        if (dstW <= 0 || dstH <= 0) { return; }
+
+        nint scaled = NativeMemory.Alloc(dstW * dstH * 4);
+        if (srcW == dstW && srcH == dstH) {
+            NativeMemory.Copy(scaled, srcArgb, dstW * dstH * 4);
+        } else {
+            PsNativeKernel.ResizeBilinear(scaled, dstW, dstH, srcArgb, srcW, srcH);
+        }
+
+        int fullBytes = this.width * this.height * 4;
+        nint fullBuf = NativeMemory.Alloc(fullBytes);
+        NativeMemory.Fill(fullBuf, 0, fullBytes);
+
+        bool applyMask = useSelectionMask && this.hasSelection && this.selectionMask != 0;
+        Span<int> srcSpan = new Span<int>(scaled, dstW * dstH);
+        Span<int> dstSpan = new Span<int>(fullBuf, this.width * this.height);
+
+        if (applyMask) {
+            Span<byte> mSpan = new Span<byte>(this.selectionMask, this.width * this.height);
+            for (int ry = 0; ry < dstH; ry = ry + 1) {
+                int gy = y0 + ry;
+                int dstRow = gy * this.width;
+                int srcRow = ry * dstW;
+                for (int rx = 0; rx < dstW; rx = rx + 1) {
+                    int gx = x0 + rx;
+                    int mv = mSpan[dstRow + gx] & 255;
+                    if (mv == 0) { continue; }
+                    int px = srcSpan[srcRow + rx];
+                    int pa = (px >> 24) & 255;
+                    int outA = (pa * mv + 127) / 255;
+                    dstSpan[dstRow + gx] = (outA << 24) | (px & 0x00FFFFFF);
+                }
+            }
+        } else {
+            for (int ry = 0; ry < dstH; ry = ry + 1) {
+                int gy = y0 + ry;
+                int dstRow = gy * this.width;
+                int srcRow = ry * dstW;
+                for (int rx = 0; rx < dstW; rx = rx + 1) {
+                    dstSpan[dstRow + x0 + rx] = srcSpan[srcRow + rx];
+                }
+            }
+        }
+
+        NativeMemory.Free(scaled);
+
+        this.AddLayer(layerName);
+        PsTileLayer created = this.ActiveLayer();
+        if (created != null) {
+            this.CommitLayerFromBuffer(created, fullBuf);
+        }
+        NativeMemory.Free(fullBuf);
+
+        // 将刚才 AddLayer 写入的最新历史条目合并为一条语义明确的 AI 图层记录
+        if (this.historyIndex >= 0 && this.historyIndex < this.history.Count) {
+            this.history[this.historyIndex].Dispose();
+            this.history.RemoveAt(this.historyIndex);
+            this.historyIndex = this.history.Count - 1;
+        }
+        this.CommitHistory(historyAction, isAi);
+    }
+
+    // 本地主体抠图兜底：若有选区则按选区（带轻度羽化）剥离主体到新图层；
+    // 若无选区则从画布四角采样背景色并剔除边缘背景，保留主体到新图层。
+    public int CutoutSubjectToNewLayer(string layerName, int tolerance) {
+        PsTileLayer srcLayer = this.ActiveLayer();
+        if (srcLayer == null) { return 0; }
+        int pixCount = this.width * this.height;
+        int totalBytes = pixCount * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        this.MaterializeLayer(srcLayer, flat);
+
+        nint mask = NativeMemory.Alloc(pixCount);
+        NativeMemory.Fill(mask, 0, pixCount);
+
+        if (this.hasSelection && this.selectionMask != 0) {
+            NativeMemory.Copy(mask, this.selectionMask, pixCount);
+        } else {
+            // 四角泛洪标出背景，再反转掩码得到前景主体
+            nint bgMask = NativeMemory.Alloc(pixCount);
+            NativeMemory.Fill(bgMask, 0, pixCount);
+            nint cornerMask = NativeMemory.Alloc(pixCount);
+
+            int[] sx = new int[4];
+            int[] sy = new int[4];
+            sx[0] = 0; sy[0] = 0;
+            sx[1] = this.width - 1; sy[1] = 0;
+            sx[2] = 0; sy[2] = this.height - 1;
+            sx[3] = this.width - 1; sy[3] = this.height - 1;
+
+            Span<byte> bgSpan = new Span<byte>(bgMask, pixCount);
+            for (int c = 0; c < 4; c = c + 1) {
+                NativeMemory.Fill(cornerMask, 0, pixCount);
+                PsNativeKernel.MagicWandMask(flat, this.width, this.height, sx[c], sy[c], tolerance, 1, cornerMask);
+                Span<byte> cSpan = new Span<byte>(cornerMask, pixCount);
+                for (int i = 0; i < pixCount; i = i + 1) {
+                    if ((cSpan[i] & 255) > (bgSpan[i] & 255)) {
+                        bgSpan[i] = cSpan[i];
+                    }
+                }
+            }
+            NativeMemory.Free(cornerMask);
+
+            Span<byte> fgSpan = new Span<byte>(mask, pixCount);
+            for (int i = 0; i < pixCount; i = i + 1) {
+                fgSpan[i] = (byte)(255 - (bgSpan[i] & 255));
+            }
+            NativeMemory.Free(bgMask);
+            PsNativeKernel.FeatherMask(mask, this.width, this.height, 1);
+        }
+
+        Span<int> pxSpan = new Span<int>(flat, pixCount);
+        Span<byte> mSpan = new Span<byte>(mask, pixCount);
+        int kept = 0;
+        for (int i = 0; i < pixCount; i = i + 1) {
+            int mv = mSpan[i] & 255;
+            if (mv == 0) {
+                pxSpan[i] = 0;
+                continue;
+            }
+            int p = pxSpan[i];
+            int pa = (p >> 24) & 255;
+            if (pa == 0) {
+                pxSpan[i] = 0;
+                continue;
+            }
+            int outA = (pa * mv + 127) / 255;
+            pxSpan[i] = (outA << 24) | (p & 0x00FFFFFF);
+            if (outA > 0) { kept = kept + 1; }
+        }
+        NativeMemory.Free(mask);
+
+        if (kept > 0) {
+            this.AddLayer(layerName);
+            PsTileLayer dst = this.ActiveLayer();
+            if (dst != null) {
+                this.CommitLayerFromBuffer(dst, flat);
+            }
+            if (this.historyIndex >= 0 && this.historyIndex < this.history.Count) {
+                this.history[this.historyIndex].Dispose();
+                this.history.RemoveAt(this.historyIndex);
+                this.historyIndex = this.history.Count - 1;
+            }
+            this.CommitHistory("✦ 智能抠图", true);
+        }
+
+        NativeMemory.Free(flat);
+        return kept;
+    }
+
     public void Dispose() {
         this.ClearSelection();
         if (this.layers != null) {

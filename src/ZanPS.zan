@@ -31,6 +31,8 @@ partial class ZanPS : Form {
     static Button optClearSelBtn;
     static Control fgSwatch;
     static Control bgSwatch;
+    static Panel contextualBar;
+    static Input ctxPromptInput;
     static FilePicker openPicker;
     static FilePicker savePicker;
 
@@ -71,6 +73,8 @@ partial class ZanPS : Form {
         optClearSelBtn = null;
         fgSwatch = null;
         bgSwatch = null;
+        contextualBar = null;
+        ctxPromptInput = null;
         appConfig = null;
         editorState = null;
         openPicker = null;
@@ -238,6 +242,13 @@ partial class ZanPS : Form {
         canvasView.onStatusChanged = RefreshStatusAndUi;
         canvasView.onDocumentMutated = OnDocumentMutated;
 
+        Panel canvasHost = new Panel();
+        canvasHost.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;");
+        canvasHost.Add(canvasView);
+        contextualBar = BuildContextualTaskBar();
+        contextualBar.SetShown(false);
+        canvasHost.Add(contextualBar);
+
         rightPanels = new PsRightPanels(editorState, appConfig, canvasView, RefreshStatusAndUi);
         Panel layersPanel = rightPanels.BuildLayersPanel();
         Panel aiPanel = rightPanels.BuildAiPanel();
@@ -248,7 +259,7 @@ partial class ZanPS : Form {
         dockHost.Register("layers", "图层", DockSide.Right(), true, true);
         dockHost.Register("color", "颜色与历史", DockSide.Right(), true, false);
 
-        dockHost.SetContent("canvas", canvasView);
+        dockHost.SetContent("canvas", canvasHost);
         dockHost.SetContent("ai", aiPanel);
         dockHost.SetContent("layers", layersPanel);
         dockHost.SetContent("color", colorPanel);
@@ -265,6 +276,76 @@ partial class ZanPS : Form {
             form.docRoot.Add(modal);
         } else {
             form.Add(modal);
+        }
+    }
+
+    static Panel BuildContextualTaskBar() {
+        Panel bar = new Panel();
+        bar.SetProp("style", "position:absolute;left:24px;right:24px;bottom:16px;display:flex;flex-direction:row;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;background:#1f2430;border:1px solid #3b4252;");
+        bar.NoOverlapCheck();
+
+        Label badge = new Label { Text = "选区 AI:", Class = "small secondary" };
+        badge.SetProp("style", "flex-shrink:0;");
+        bar.Add(badge);
+
+        ctxPromptInput = new Input("描述选区生成内容 (Generative Fill)...");
+        ctxPromptInput.SetProp("style", "flex:1;min-width:140px;");
+        ctxPromptInput.Submit.Add(OnCtxGenFill);
+        bar.Add(ctxPromptInput);
+
+        Button genBtn = new Button("✦ 生成填充") { Class = "tiny primary" };
+        genBtn.SetProp("style", "flex-shrink:0;");
+        genBtn.Click.Add(OnCtxGenFill);
+        Button eraseBtn = new Button("AI 消除") { Class = "tiny secondary" };
+        eraseBtn.SetProp("style", "flex-shrink:0;");
+        eraseBtn.Click.Add(OnCtxErase);
+        Button cutoutBtn = new Button("智能抠图") { Class = "tiny secondary" };
+        cutoutBtn.SetProp("style", "flex-shrink:0;");
+        cutoutBtn.Click.Add(OnCtxCutout);
+        Button featherBtn = new Button("羽化 4px") { Class = "tiny ghost" };
+        featherBtn.SetProp("style", "flex-shrink:0;");
+        featherBtn.Click.Add(OnCtxFeather);
+        Button clearBtn = new Button("取消") { Class = "tiny ghost" };
+        clearBtn.SetProp("style", "flex-shrink:0;");
+        clearBtn.Click.Add(OnClearSelection);
+
+        bar.Add(genBtn);
+        bar.Add(eraseBtn);
+        bar.Add(cutoutBtn);
+        bar.Add(featherBtn);
+        bar.Add(clearBtn);
+        return bar;
+    }
+
+    static void OnCtxGenFill() {
+        if (rightPanels == null) { return; }
+        string prompt = ctxPromptInput != null ? ctxPromptInput.Text.Get() : "";
+        if (prompt == null || prompt.Trim() == "") {
+            prompt = "自然补全选区内容，保持周围光影与材质一致";
+        } else if (ctxPromptInput != null) {
+            ctxPromptInput.Text = "";
+        }
+        if (dockHost != null) { dockHost.Focus("ai"); }
+        rightPanels.RunContextualImageAction("gen_fill", prompt);
+    }
+
+    static void OnCtxErase() {
+        if (rightPanels == null) { return; }
+        if (dockHost != null) { dockHost.Focus("ai"); }
+        rightPanels.RunContextualImageAction("ai_erase", "");
+    }
+
+    static void OnCtxCutout() {
+        if (rightPanels == null) { return; }
+        if (dockHost != null) { dockHost.Focus("ai"); }
+        rightPanels.RunContextualImageAction("ai_cutout", "");
+    }
+
+    static void OnCtxFeather() {
+        if (canvasView != null && canvasView.doc != null && editorState != null && editorState.hasSelection) {
+            canvasView.doc.FeatherSelection(4);
+            canvasView.CompositeRefresh();
+            Bar()?.SetText(4, "选区已羽化 +4px");
         }
     }
 
@@ -285,8 +366,7 @@ partial class ZanPS : Form {
         } else if (idx == 5) {
             OnZoomFit();
         } else if (idx == 7) {
-            dockHost.Focus("ai");
-            rightPanels.SendAiCommand("打开 AI 创作助手：请描述修图或生成填充需求");
+            OnQuickAiBar();
         } else if (idx == 8) {
             rightPanels.OpenSettings();
         }
@@ -334,8 +414,12 @@ partial class ZanPS : Form {
 
     static void OnQuickAiBar() {
         if (dockHost != null) { dockHost.Focus("ai"); }
-        if (rightPanels != null) {
-            rightPanels.SendAiCommand("快速执行：对当前选中区域/图层应用 AI 润色");
+        if (rightPanels != null && editorState != null) {
+            if (editorState.hasSelection) {
+                OnCtxGenFill();
+            } else {
+                rightPanels.SendAiCommand("请对当前画布整体应用柔和胶片质感润色");
+            }
         }
     }
 
@@ -369,6 +453,9 @@ partial class ZanPS : Form {
         }
         if (optBrushValLabel != null) {
             optBrushValLabel.Text = Convert.ToString(editorState.brushSize) + " px";
+        }
+        if (contextualBar != null) {
+            contextualBar.SetShown(editorState.hasSelection);
         }
         StatusBar sb = Bar();
         if (sb != null) {
