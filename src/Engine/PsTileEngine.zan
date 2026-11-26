@@ -288,6 +288,14 @@ public class PsTileDocument {
         return true;
     }
 
+    public bool JumpToHistory(int targetIndex) {
+        if (targetIndex < 0 || targetIndex >= this.history.Count) { return false; }
+        if (targetIndex == this.historyIndex) { return true; }
+        this.historyIndex = targetIndex;
+        this.RestoreFromSnapshot(this.history[this.historyIndex]);
+        return true;
+    }
+
     void RestoreFromSnapshot(PsDocSnapshot snap) {
         for (int i = 0; i < this.layers.Count; i = i + 1) {
             this.layers[i].Dispose();
@@ -511,6 +519,40 @@ public class PsTileDocument {
     public void FeatherSelection(int radius) {
         if (!this.hasSelection || this.selectionMask == 0 || radius <= 0) { return; }
         PsNativeKernel.FeatherMask(this.selectionMask, this.width, this.height, radius);
+    }
+
+    // 计算当前选区掩码的外接矩形 [x, y, w, h]（用于界面蚂蚁线框与 AI 局部裁切）。
+    public List<int> SelectionBounds() {
+        List<int> box = new List<int>();
+        if (!this.hasSelection || this.selectionMask == 0) {
+            box.Add(0); box.Add(0); box.Add(0); box.Add(0);
+            return box;
+        }
+        int minX = this.width;
+        int minY = this.height;
+        int maxX = -1;
+        int maxY = -1;
+        Span<byte> m = new Span<byte>(this.selectionMask, this.width * this.height);
+        for (int y = 0; y < this.height; y = y + 1) {
+            int row = y * this.width;
+            for (int x = 0; x < this.width; x = x + 1) {
+                if (m[row + x] > 0) {
+                    if (x < minX) { minX = x; }
+                    if (x > maxX) { maxX = x; }
+                    if (y < minY) { minY = y; }
+                    if (y > maxY) { maxY = y; }
+                }
+            }
+        }
+        if (maxX < minX || maxY < minY) {
+            box.Add(0); box.Add(0); box.Add(0); box.Add(0);
+            return box;
+        }
+        box.Add(minX);
+        box.Add(minY);
+        box.Add(maxX - minX + 1);
+        box.Add(maxY - minY + 1);
+        return box;
     }
 
     public void ApplyGaussianBlurActiveLayer(int radius) {

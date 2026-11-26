@@ -23,6 +23,16 @@ public class PsBlendMode {
         if (label.Contains("Lighten") || label.Contains("变亮")) { return 6; }
         return 0;
     }
+
+    public static string LabelForMode(int mode) {
+        if (mode == 1) { return "正片叠底 (Multiply)"; }
+        if (mode == 2) { return "滤色 (Screen)"; }
+        if (mode == 3) { return "叠加 (Overlay)"; }
+        if (mode == 4) { return "柔光 (Soft Light)"; }
+        if (mode == 5) { return "变暗 (Darken)"; }
+        if (mode == 6) { return "变亮 (Lighten)"; }
+        return "正常 (Normal)";
+    }
 }
 
 public class PsNativeKernel {

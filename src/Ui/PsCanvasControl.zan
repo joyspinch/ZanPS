@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using Gui;
 using Gui.Backend;
@@ -8,15 +9,18 @@ namespace ZanPS.Ui;
 
 public delegate void PsCanvasStatusCb();
 
-// 中央画布视口控件：暗色工作台底板、透明棋盘格、ImageBuffer 零拷贝键渲染、
-// 选区虚线框预览、实时画笔圆圈光标、滚轮缩放与抓手拖拽。
+// 中央画布视口控件：驱动 128x128 COW 瓦片引擎 (PsTileDocument)、实时合成到 ImageBuffer、
+// 选区蚂蚁线预览、画笔圆圈光标、滚轮缩放与抓手拖拽、Ctrl+Z / Ctrl+Shift+Z 历史栈。
 public class PsCanvasControl : Control {
     public PsEditorState state;
+    public PsTileDocument doc;
     public PsCanvasStatusCb onStatusChanged;
+    public PsCanvasStatusCb onDocumentMutated;
 
-    private ImageBuffer docBuffer;
+    private ImageBuffer compositeBuffer;
     private string memKey;
     private bool bufferDirty;
+    private int marchPhase;
 
     private int panX;
     private int panY;
@@ -36,6 +40,7 @@ public class PsCanvasControl : Control {
         this.state = state;
         this.memKey = "mem:zanps_doc";
         this.bufferDirty = true;
+        this.marchPhase = 0;
         this.panX = 0;
         this.panY = 0;
         this.draggingPan = false;
@@ -71,36 +76,83 @@ public class PsCanvasControl : Control {
     }
 
     public void InitDemoDocument(int w, int h) {
-        if (this.docBuffer != null) {
-            this.docBuffer.Dispose();
-        }
-        this.docBuffer = new ImageBuffer(w, h);
-        // 透明底 + 精致渐变演示画面（后续 M1 由 Tile 合成引擎接管）
-        this.docBuffer.Clear(0x00000000);
-        int margin = 48;
-        int cardW = Math.Max(120, w - margin * 2);
-        int cardH = Math.Max(120, h - margin * 2);
-        this.docBuffer.FillRect(margin, margin, cardW, cardH, 0xFF202531);
-        this.docBuffer.FillRect(margin + 36, margin + 36, cardW - 72, cardH - 72, 0xFF2A3244);
-        int accentW = Math.Min(360, cardW / 2);
-        int accentH = Math.Min(220, cardH / 2);
-        this.docBuffer.FillRect(w / 2 - accentW / 2, h / 2 - accentH / 2, accentW, accentH, 0xFF3B82F6);
-        this.docBuffer.FillRect(w / 2 - accentW / 3, h / 2 - accentH / 3, accentW * 2 / 3, accentH * 2 / 3, 0xFF1E293B);
-        this.bufferDirty = true;
+        PsTileDocument demo = PsDocumentIo.NewDemoDocument(w, h, 128, 50);
+        this.SetDocument(demo, "未命名-1.zps");
     }
 
-    public void MarkDirty() {
+    public void SetDocument(PsTileDocument newDoc, string docName) {
+        if (newDoc == null) { return; }
+        if (this.doc != null) {
+            this.doc.Dispose();
+        }
+        this.doc = newDoc;
+        this.state.docName = docName;
+        this.state.docWidth = newDoc.width;
+        this.state.docHeight = newDoc.height;
+        this.state.hasSelection = newDoc.hasSelection;
+        this.panX = 0;
+        this.panY = 0;
+
+        if (this.compositeBuffer != null) {
+            this.compositeBuffer.Dispose();
+        }
+        this.compositeBuffer = new ImageBuffer(newDoc.width, newDoc.height);
+        this.CompositeRefresh();
+        this.FitToViewport();
+        this.NotifyMutated();
+    }
+
+    public void CompositeRefresh() {
+        if (this.doc == null || this.compositeBuffer == null || this.compositeBuffer.IsEmpty) { return; }
+        this.doc.CompositeToBuffer(this.compositeBuffer.Pixels);
         this.bufferDirty = true;
         App a = this.FindApp();
         if (a != null) { a.RequestRedraw(); }
     }
 
+    public bool PerformUndo() {
+        if (this.doc == null || !this.doc.Undo()) { return false; }
+        this.CompositeRefresh();
+        this.NotifyMutated();
+        return true;
+    }
+
+    public bool PerformRedo() {
+        if (this.doc == null || !this.doc.Redo()) { return false; }
+        this.CompositeRefresh();
+        this.NotifyMutated();
+        return true;
+    }
+
+    public void JumpToHistory(int idx) {
+        if (this.doc == null || !this.doc.JumpToHistory(idx)) { return; }
+        this.CompositeRefresh();
+        this.NotifyMutated();
+    }
+
+    public void ClearSelection() {
+        if (this.doc != null) { this.doc.ClearSelection(); }
+        this.state.hasSelection = false;
+        this.state.selX = 0;
+        this.state.selY = 0;
+        this.state.selW = 0;
+        this.state.selH = 0;
+        this.NotifyStatus();
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
     public void DisposeResources() {
-        if (this.docBuffer != null) {
-            this.docBuffer.Dispose();
-            this.docBuffer = null;
+        if (this.doc != null) {
+            this.doc.Dispose();
+            this.doc = null;
+        }
+        if (this.compositeBuffer != null) {
+            this.compositeBuffer.Dispose();
+            this.compositeBuffer = null;
         }
         this.onStatusChanged = null;
+        this.onDocumentMutated = null;
         this.state = null;
     }
 
@@ -137,6 +189,13 @@ public class PsCanvasControl : Control {
         }
     }
 
+    void NotifyMutated() {
+        if (this.onDocumentMutated != null) {
+            this.onDocumentMutated();
+        }
+        this.NotifyStatus();
+    }
+
     int DocRenderW() {
         return Math.Max(1, this.state.docWidth * this.state.zoomPercent / 100);
     }
@@ -161,45 +220,6 @@ public class PsCanvasControl : Control {
         return (sy - this.DocOriginY()) * 100 / Math.Max(1, this.state.zoomPercent);
     }
 
-    void PaintBrushStamp(int cx, int cy, int size, int color) {
-        if (this.docBuffer == null || this.docBuffer.IsEmpty) { return; }
-        int r = Math.Max(1, size / 2);
-        int x0 = Math.Max(0, cx - r);
-        int y0 = Math.Max(0, cy - r);
-        int x1 = Math.Min(this.docBuffer.Width - 1, cx + r);
-        int y1 = Math.Min(this.docBuffer.Height - 1, cy + r);
-        int r2 = r * r;
-        for (int py = y0; py <= y1; py = py + 1) {
-            int dy = py - cy;
-            for (int px = x0; px <= x1; px = px + 1) {
-                int dx = px - cx;
-                if (dx * dx + dy * dy <= r2) {
-                    this.docBuffer.SetPixel(px, py, color);
-                }
-            }
-        }
-        this.bufferDirty = true;
-    }
-
-    void PaintStrokeLine(int x0, int y0, int x1, int y1, int size, int color) {
-        int dx = x1 - x0;
-        int dy = y1 - y0;
-        int ax = dx < 0 ? 0 - dx : dx;
-        int ay = dy < 0 ? 0 - dy : dy;
-        int dist = ax > ay ? ax : ay;
-        int step = Math.Max(1, size / 4);
-        if (dist <= step) {
-            this.PaintBrushStamp(x1, y1, size, color);
-            return;
-        }
-        int steps = dist / step + 1;
-        for (int i = 0; i <= steps; i = i + 1) {
-            int px = x0 + dx * i / steps;
-            int py = y0 + dy * i / steps;
-            this.PaintBrushStamp(px, py, size, color);
-        }
-    }
-
     public override void OnPointerDown(RoutedEventArgs e) {
         base.OnPointerDown(e);
         App a = this.FindApp();
@@ -221,12 +241,34 @@ public class PsCanvasControl : Control {
         this.state.cursorDocX = dx;
         this.state.cursorDocY = dy;
 
+        if (this.doc == null) { return; }
+
         if (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser()) {
             this.draggingStroke = true;
             this.strokePrevDocX = dx;
             this.strokePrevDocY = dy;
-            int col = this.state.activeTool == PsToolId.Eraser() ? 0x00000000 : this.state.fgColor;
-            this.PaintBrushStamp(dx, dy, this.state.brushSize, col);
+            bool isEraser = this.state.activeTool == PsToolId.Eraser();
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            this.doc.PaintBrushDab(dx, dy, radius, this.state.brushHardness * 10, this.state.fgColor, 255, isEraser);
+            this.CompositeRefresh();
+        } else if (this.state.activeTool == PsToolId.Fill()) {
+            int filled = this.doc.FloodFillActiveLayer(dx, dy, this.state.fgColor, 24);
+            if (filled > 0) {
+                this.CompositeRefresh();
+                this.NotifyMutated();
+            }
+        } else if (this.state.activeTool == PsToolId.Wand()) {
+            int count = this.doc.SelectMagicWandActiveLayer(dx, dy, 28, true);
+            if (count > 0) {
+                List<int> box = this.doc.SelectionBounds();
+                this.state.hasSelection = true;
+                this.state.selX = box[0];
+                this.state.selY = box[1];
+                this.state.selW = box[2];
+                this.state.selH = box[3];
+            } else {
+                this.ClearSelection();
+            }
             if (a != null) { a.RequestRedraw(); }
         } else if (this.state.activeTool == PsToolId.Marquee()) {
             this.draggingMarquee = true;
@@ -239,14 +281,13 @@ public class PsCanvasControl : Control {
             this.dragStartMouseY = dy;
             if (a != null) { a.RequestRedraw(); }
         } else if (this.state.activeTool == PsToolId.Eyedropper()) {
-            if (this.docBuffer != null && dx >= 0 && dy >= 0 && dx < this.docBuffer.Width && dy < this.docBuffer.Height) {
-                int picked = this.docBuffer.GetPixel(dx, dy);
+            if (this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
+                int picked = this.doc.ReadCompositePixel(dx, dy, this.compositeBuffer.Pixels);
                 if ((picked & 0xFF000000) != 0) {
                     this.state.fgColor = picked;
+                    this.NotifyMutated();
                 }
             }
-            this.NotifyStatus();
-            if (a != null) { a.RequestRedraw(); }
         } else if (this.state.activeTool == PsToolId.Zoom()) {
             this.SetZoomPercent(this.state.zoomPercent + 25);
         }
@@ -268,12 +309,15 @@ public class PsCanvasControl : Control {
             if (a != null) { a.RequestRedraw(); }
             return;
         }
-        if (this.draggingStroke) {
-            int col = this.state.activeTool == PsToolId.Eraser() ? 0x00000000 : this.state.fgColor;
-            this.PaintStrokeLine(this.strokePrevDocX, this.strokePrevDocY, dx, dy, this.state.brushSize, col);
+        if (this.draggingStroke && this.doc != null) {
+            bool isEraser = this.state.activeTool == PsToolId.Eraser();
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            this.doc.PaintBrushStroke(
+                this.strokePrevDocX, this.strokePrevDocY, dx, dy,
+                radius, this.state.brushHardness * 10, this.state.fgColor, 255, isEraser);
             this.strokePrevDocX = dx;
             this.strokePrevDocY = dy;
-            if (a != null) { a.RequestRedraw(); }
+            this.CompositeRefresh();
         } else if (this.draggingMarquee) {
             int x0 = Math.Min(this.dragStartMouseX, dx);
             int y0 = Math.Min(this.dragStartMouseY, dy);
@@ -292,10 +336,17 @@ public class PsCanvasControl : Control {
 
     public override void OnPointerUp(RoutedEventArgs e) {
         base.OnPointerUp(e);
-        if (this.draggingStroke) {
+        if (this.draggingStroke && this.doc != null) {
             string label = this.state.activeTool == PsToolId.Eraser() ? "橡皮擦" : "画笔描边";
-            this.state.history.Add(new PsHistoryEntry(label, "刚刚", false));
-            this.state.historyIndex = this.state.history.Count - 1;
+            this.doc.CommitHistory(label, false);
+            this.NotifyMutated();
+        } else if (this.draggingMarquee && this.doc != null) {
+            if (this.state.selW >= 2 && this.state.selH >= 2) {
+                this.doc.SelectRect(this.state.selX, this.state.selY, this.state.selW, this.state.selH);
+                this.state.hasSelection = true;
+            } else {
+                this.ClearSelection();
+            }
         }
         this.draggingPan = false;
         this.draggingStroke = false;
@@ -324,7 +375,23 @@ public class PsCanvasControl : Control {
     public override void OnKeyDown(RoutedEventArgs e) {
         base.OnKeyDown(e);
         int k = e.keyCode;
-        if (k == 32) { this.spaceHeld = true; return; } // Space
+        bool ctrl = (e.modifiers & 2) != 0;
+        bool shift = (e.modifiers & 1) != 0;
+
+        if (ctrl && (k == 90 || k == 122)) {
+            if (shift) { this.PerformRedo(); }
+            else { this.PerformUndo(); }
+            return;
+        }
+        if (ctrl && (k == 89 || k == 121)) {
+            this.PerformRedo();
+            return;
+        }
+        if (ctrl && (k == 48 || k == 96)) {
+            this.FitToViewport();
+            return;
+        }
+        if (k == 32) { this.spaceHeld = true; return; }
         if (k == 86 || k == 118) { this.state.activeTool = PsToolId.Move(); }
         else if (k == 77 || k == 109) { this.state.activeTool = PsToolId.Marquee(); }
         else if (k == 76 || k == 108) { this.state.activeTool = PsToolId.Lasso(); }
@@ -337,10 +404,10 @@ public class PsCanvasControl : Control {
         else if (k == 84 || k == 116) { this.state.activeTool = PsToolId.Text(); }
         else if (k == 72 || k == 104) { this.state.activeTool = PsToolId.Hand(); }
         else if (k == 90 || k == 122) { this.state.activeTool = PsToolId.Zoom(); }
-        else if (k == 88 || k == 120) { this.state.SwapColors(); }
+        else if (k == 88 || k == 120) { this.state.SwapColors(); this.NotifyMutated(); }
         else if (k == 68 || k == 100) {
-            if ((e.modifiers & 2) != 0) { this.state.hasSelection = false; } // Ctrl+D
-            else { this.state.ResetColors(); }
+            if (ctrl) { this.ClearSelection(); }
+            else { this.state.ResetColors(); this.NotifyMutated(); }
         }
         else if (k == 91 || k == 219) { this.state.brushSize = Math.Max(2, this.state.brushSize - 4); }
         else if (k == 93 || k == 221) { this.state.brushSize = Math.Min(256, this.state.brushSize + 4); }
@@ -356,13 +423,30 @@ public class PsCanvasControl : Control {
         }
     }
 
+    void DrawMarchingAnts(Canvas c, int x, int y, int w, int h, int phase) {
+        int seg = 5;
+        for (int ox = 0; ox < w; ox = ox + seg) {
+            int sw = Math.Min(seg, w - ox);
+            bool white = (((ox / seg) + phase) & 1) == 0;
+            int col = white ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF111827);
+            c.FillRect(x + ox, y, sw, 1, col);
+            c.FillRect(x + ox, y + h - 1, sw, 1, col);
+        }
+        for (int oy = 0; oy < h; oy = oy + seg) {
+            int sh = Math.Min(seg, h - oy);
+            bool white = (((oy / seg) + phase) & 1) == 0;
+            int col = white ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF111827);
+            c.FillRect(x, y + oy, 1, sh, col);
+            c.FillRect(x + w - 1, y + oy, 1, sh, col);
+        }
+    }
+
     public override void OnPaint(App app) {
         if (app == null || app.canvas == null) { return; }
         Canvas c = app.canvas;
         if (this.bw <= 0 || this.bh <= 0) { return; }
 
         c.PushClip(this.bx, this.by, this.bw, this.bh);
-        // 1. PS 深灰工作台背景
         c.FillRect(this.bx, this.by, this.bw, this.bh, 0xFF1E1E1E);
 
         int dx = this.DocOriginX();
@@ -370,7 +454,7 @@ public class PsCanvasControl : Control {
         int dw = this.DocRenderW();
         int dh = this.DocRenderH();
 
-        // 2. 画布投影与透明棋盘格底纹
+        // 画布投影与透明棋盘格底纹
         c.FillRect(dx + 4, dy + 4, dw, dh, 0x66000000);
         c.FillRect(dx, dy, dw, dh, 0xFF2C2C2C);
         int cell = 12;
@@ -386,29 +470,27 @@ public class PsCanvasControl : Control {
             }
         }
 
-        // 3. 合成图像缓冲显示
-        if (this.docBuffer != null && !this.docBuffer.IsEmpty) {
+        // COW 瓦片合成结果
+        if (this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
             if (this.bufferDirty) {
-                this.docBuffer.RegisterAsImageKey(this.memKey);
+                this.compositeBuffer.RegisterAsImageKey(this.memKey);
                 this.bufferDirty = false;
             }
-            c.BlitImage(this.memKey, dx, dy, dw, dh, 0, 0, this.docBuffer.Width, this.docBuffer.Height);
+            c.BlitImage(this.memKey, dx, dy, dw, dh, 0, 0, this.compositeBuffer.Width, this.compositeBuffer.Height);
         }
 
-        // 画布细边框
         c.DrawRect(dx - 1, dy - 1, dw + 2, dh + 2, 0xFF4B5563, 1);
 
-        // 4. 选区框预览
+        // 选区蚂蚁线框
         if (this.state.hasSelection && this.state.selW > 0 && this.state.selH > 0) {
             int sx = dx + this.state.selX * this.state.zoomPercent / 100;
             int sy = dy + this.state.selY * this.state.zoomPercent / 100;
-            int sw = Math.Max(2, this.state.selW * this.state.zoomPercent / 100);
-            int sh = Math.Max(2, this.state.selH * this.state.zoomPercent / 100);
-            c.DrawRect(sx, sy, sw, sh, 0xFFFFFFFF, 1);
-            c.DrawRect(sx + 1, sy + 1, Math.Max(1, sw - 2), Math.Max(1, sh - 2), 0xFF38BDF8, 1);
+            int sw = Math.Max(4, this.state.selW * this.state.zoomPercent / 100);
+            int sh = Math.Max(4, this.state.selH * this.state.zoomPercent / 100);
+            this.DrawMarchingAnts(c, sx, sy, sw, sh, this.marchPhase);
         }
 
-        // 5. 画笔/橡皮擦实时圆圈光标
+        // 画笔/橡皮擦实时圆圈光标
         if (this.state.cursorInside && (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser())) {
             int mx = dx + this.state.cursorDocX * this.state.zoomPercent / 100;
             int my = dy + this.state.cursorDocY * this.state.zoomPercent / 100;
@@ -416,9 +498,9 @@ public class PsCanvasControl : Control {
             c.DrawCircle(mx, my, rad, 0xE6FFFFFF, 1);
         }
 
-        // 6. 左上角文档信息角标
+        // 左上角文档信息角标
         string hud = this.state.docName + "  |  " + Convert.ToString(this.state.zoomPercent) + "%";
-        c.FillRect(this.bx + 12, this.by + 10, 210, 22, 0xB8111827);
+        c.FillRect(this.bx + 12, this.by + 10, 220, 22, 0xB8111827);
         c.DrawText(this.bx + 20, this.by + 14, hud, 0xFFE5E7EB, 12);
 
         c.PopClip();

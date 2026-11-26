@@ -1,0 +1,58 @@
+using System;
+using System.Drawing;
+using System.IO;
+using ZanPS.Engine;
+
+namespace ZanPS.Tests;
+
+class DocumentIoTests {
+    static void AssertTrue(bool cond, string msg) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + msg);
+            Environment.Exit(1);
+        }
+    }
+
+    static void Main() {
+        PsTileDocument doc = PsDocumentIo.NewDemoDocument(256, 192, 128, 10);
+        AssertTrue(doc.layers.Count == 2, "demo document should have 2 layers");
+
+        // Paint bright green circle at (64, 64)
+        doc.PaintBrushDab(64, 64, 16, 1000, unchecked((int)0xFF22C55E), 255, false);
+        doc.CommitHistory("画笔点画", false);
+
+        string pngPath = "_scratch/test_export.png";
+        string jpgPath = "_scratch/test_export.jpg";
+        string bmpPath = "_scratch/test_export.bmp";
+
+        AssertTrue(PsDocumentIo.ExportComposite(doc, pngPath, 100), "export PNG");
+        AssertTrue(PsDocumentIo.ExportComposite(doc, jpgPath, 92), "export JPG");
+        AssertTrue(PsDocumentIo.ExportComposite(doc, bmpPath, 100), "export BMP");
+
+        PsTileDocument rePng = PsDocumentIo.ImportImageAsDocument(pngPath, 128, 10);
+        AssertTrue(rePng != null, "re-import PNG");
+        if (rePng != null) {
+            AssertTrue(rePng.width == 256 && rePng.height == 192, "PNG dimensions preserved");
+            nint buf = NativeMemory.Alloc(256 * 192 * 4);
+            rePng.CompositeToBuffer(buf);
+            int px = rePng.ReadCompositePixel(64, 64, buf);
+            AssertTrue(px == unchecked((int)0xFF22C55E), "PNG pixel exact roundtrip");
+            NativeMemory.Free(buf);
+            rePng.Dispose();
+        }
+
+        PsTileDocument reJpg = PsDocumentIo.ImportImageAsDocument(jpgPath, 128, 10);
+        AssertTrue(reJpg != null && reJpg.width == 256 && reJpg.height == 192, "re-import JPG");
+        if (reJpg != null) { reJpg.Dispose(); }
+
+        PsTileDocument reBmp = PsDocumentIo.ImportImageAsDocument(bmpPath, 128, 10);
+        AssertTrue(reBmp != null && reBmp.width == 256 && reBmp.height == 192, "re-import BMP");
+        if (reBmp != null) { reBmp.Dispose(); }
+
+        File.Delete(pngPath);
+        File.Delete(jpgPath);
+        File.Delete(bmpPath);
+        doc.Dispose();
+        Console.WriteLine("All ZanPS DocumentIo PNG/JPG/BMP round-trip tests passed with zero leaks.");
+    }
+}

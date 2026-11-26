@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using Gui;
 using Gui.Component;
 using Gui.Widget;
@@ -30,6 +31,8 @@ partial class ZanPS : Form {
     static Button optClearSelBtn;
     static Control fgSwatch;
     static Control bgSwatch;
+    static FilePicker openPicker;
+    static FilePicker savePicker;
 
     static void OnLoad(Form form) {
         ui = form;
@@ -70,7 +73,71 @@ partial class ZanPS : Form {
         bgSwatch = null;
         appConfig = null;
         editorState = null;
+        openPicker = null;
+        savePicker = null;
         ui = null;
+    }
+
+    static void OnDocumentMutated() {
+        if (rightPanels != null) {
+            rightPanels.RefreshLayers();
+            rightPanels.RefreshHistory();
+            if (rightPanels.colorPicker != null && editorState != null) {
+                rightPanels.colorPicker.SetColor(editorState.fgColor);
+            }
+        }
+        RefreshStatusAndUi();
+    }
+
+    static void OpenImageDialog() {
+        if (openPicker == null) {
+            openPicker = new FilePicker();
+            openPicker.Accepted.Add(OnOpenImagePicked);
+        }
+        ChildWindows.RegisterComponentPicker(openPicker);
+        App app = ui.GetApp();
+        if (app != null) { openPicker.ApplySkin(app.ThemeMenuIndex()); }
+        List<FileFilter> filters = new List<FileFilter>();
+        filters.Add(new FileFilter("支持的图片 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.psd)", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.psd"));
+        filters.Add(new FileFilter("所有文件 (*.*)", "*.*"));
+        openPicker.BeginOpenFileFilters("", filters, "打开图片");
+        if (app != null) { app.RequestRedraw(); }
+    }
+
+    static void OnOpenImagePicked() {
+        if (openPicker == null || canvasView == null) { return; }
+        string path = openPicker.SelectedPath();
+        if (path == null || path == "") { return; }
+        PsTileDocument loaded = PsDocumentIo.ImportImageAsDocument(
+            path, appConfig.workspace.tileSize, appConfig.workspace.maxHistorySteps);
+        if (loaded == null) {
+            Bar()?.SetText(0, "无法解码图片: " + Path.GetFileName(path));
+            return;
+        }
+        canvasView.SetDocument(loaded, Path.GetFileName(path));
+    }
+
+    static void SaveImageDialog() {
+        if (savePicker == null) {
+            savePicker = new FilePicker();
+            savePicker.Accepted.Add(OnSaveImagePicked);
+        }
+        ChildWindows.RegisterComponentPicker(savePicker);
+        App app = ui.GetApp();
+        if (app != null) { savePicker.ApplySkin(app.ThemeMenuIndex()); }
+        savePicker.BeginSaveFile("", ".png", "export.png", "导出图片 (PNG / JPG / BMP)");
+        if (app != null) { app.RequestRedraw(); }
+    }
+
+    static void OnSaveImagePicked() {
+        if (savePicker == null || canvasView == null || canvasView.doc == null) { return; }
+        string path = savePicker.SelectedPath();
+        if (path == null || path == "") { return; }
+        bool ok = PsDocumentIo.ExportComposite(canvasView.doc, path, 92);
+        StatusBar sb = Bar();
+        if (sb != null) {
+            sb.SetText(4, ok ? ("已导出: " + Path.GetFileName(path)) : "导出失败");
+        }
     }
 
     static void BuildOptionsBar() {
@@ -169,8 +236,9 @@ partial class ZanPS : Form {
 
         canvasView = new PsCanvasControl(editorState);
         canvasView.onStatusChanged = RefreshStatusAndUi;
+        canvasView.onDocumentMutated = OnDocumentMutated;
 
-        rightPanels = new PsRightPanels(editorState, appConfig, RefreshStatusAndUi);
+        rightPanels = new PsRightPanels(editorState, appConfig, canvasView, RefreshStatusAndUi);
         Panel layersPanel = rightPanels.BuildLayersPanel();
         Panel aiPanel = rightPanels.BuildAiPanel();
         Panel colorPanel = rightPanels.BuildColorAndHistoryPanel();
@@ -205,18 +273,15 @@ partial class ZanPS : Form {
         if (header == null) { return; }
         int idx = header.LastIndex();
         if (idx == 0) {
-            canvasView.InitDemoDocument(editorState.docWidth, editorState.docHeight);
-            editorState.hasSelection = false;
-            editorState.history.Add(new PsHistoryEntry("重置画布", "刚刚", false));
-            editorState.historyIndex = editorState.history.Count - 1;
-            rightPanels.RefreshHistory();
-            RefreshStatusAndUi();
+            canvasView.InitDemoDocument(appConfig.workspace.defaultWidth, appConfig.workspace.defaultHeight);
         } else if (idx == 1) {
-            Bar().SetText(0, "M1 将支持打开 PNG/JPG/BMP/PSD 图片");
+            OpenImageDialog();
         } else if (idx == 2) {
-            Bar().SetText(0, "M1 将支持导出 PNG/JPG/WebP");
+            SaveImageDialog();
         } else if (idx == 4) {
-            Bar().SetText(0, "M1 将接入瓦片级 Undo/Redo");
+            if (!canvasView.PerformUndo()) {
+                Bar()?.SetText(4, "已到达最早历史步骤");
+            }
         } else if (idx == 5) {
             OnZoomFit();
         } else if (idx == 7) {
@@ -256,9 +321,7 @@ partial class ZanPS : Form {
     }
 
     static void OnClearSelection() {
-        editorState.hasSelection = false;
-        RefreshStatusAndUi();
-        ui.GetApp().RequestRedraw();
+        canvasView.ClearSelection();
     }
 
     static void OnSwapColors() {
@@ -276,12 +339,30 @@ partial class ZanPS : Form {
         }
     }
 
+    static string ToHexColor(int argb) {
+        string hex = "0123456789abcdef";
+        int r = (argb >> 16) & 255;
+        int g = (argb >> 8) & 255;
+        int b = argb & 255;
+        return "#"
+            + hex.Substring(r >> 4, 1) + hex.Substring(r & 15, 1)
+            + hex.Substring(g >> 4, 1) + hex.Substring(g & 15, 1)
+            + hex.Substring(b >> 4, 1) + hex.Substring(b & 15, 1);
+    }
+
     static void RefreshStatusAndUi() {
+        if (editorState == null) { return; }
         if (toolButtons != null && toolIds != null) {
             for (int i = 0; i < toolIds.Count; i = i + 1) {
                 bool active = toolIds[i] == editorState.activeTool;
                 toolButtons[i].Class = active ? "tiny primary" : "tiny secondary";
             }
+        }
+        if (fgSwatch != null) {
+            fgSwatch.SetProp("style", "width:28px;height:24px;border-radius:4px;border:1px solid #9ca3af;background:" + ToHexColor(editorState.fgColor) + ";");
+        }
+        if (bgSwatch != null) {
+            bgSwatch.SetProp("style", "width:28px;height:18px;border-radius:4px;border:1px solid #6b7280;background:" + ToHexColor(editorState.bgColor) + ";");
         }
         if (optToolLabel != null) {
             optToolLabel.Text = PsToolInfo.DisplayName(editorState.activeTool);

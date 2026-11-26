@@ -1,0 +1,86 @@
+using System;
+using System.Drawing;
+using System.IO;
+
+namespace ZanPS.Engine;
+
+// 文档导入导出与默认多图层演示文档构建器（桥接 ImageBuffer/ImageCodec 与 PsTileDocument）。
+public class PsDocumentIo {
+    public static PsTileDocument NewDemoDocument(int w, int h, int tileSize, int maxHistory) {
+        PsTileDocument doc = new PsTileDocument(w, h, tileSize, maxHistory);
+        // 用渐变深蓝卡片填充背景层（保留边缘透明棋盘格预览效果）
+        PsTileLayer bg = doc.ActiveLayer();
+        if (bg != null) {
+            ImageBuffer card = new ImageBuffer(w, h);
+            card.Clear(0x00000000);
+            int margin = 48;
+            int cardW = Math.Max(120, w - margin * 2);
+            int cardH = Math.Max(120, h - margin * 2);
+            card.FillRect(margin, margin, cardW, cardH, 0xFF202531);
+            card.FillRect(margin + 36, margin + 36, cardW - 72, cardH - 72, 0xFF2A3244);
+            doc.CommitLayerFromBuffer(bg, card.Pixels);
+            card.Dispose();
+        }
+
+        // 在独立前景图层绘制居中蓝色视口标靶，图层眼睛可实时隐藏/显示
+        doc.AddLayer("图层 1 (AI 润色)");
+        PsTileLayer top = doc.ActiveLayer();
+        if (top != null) {
+            ImageBuffer fg = new ImageBuffer(w, h);
+            fg.Clear(0x00000000);
+            int cardW = Math.Max(120, w - 96);
+            int cardH = Math.Max(120, h - 96);
+            int accentW = Math.Min(360, cardW / 2);
+            int accentH = Math.Min(220, cardH / 2);
+            fg.FillRect(w / 2 - accentW / 2, h / 2 - accentH / 2, accentW, accentH, 0xFF3B82F6);
+            fg.FillRect(w / 2 - accentW / 3, h / 2 - accentH / 3, accentW * 2 / 3, accentH * 2 / 3, 0xFF1E293B);
+            doc.CommitLayerFromBuffer(top, fg.Pixels);
+            fg.Dispose();
+        }
+        // 重置初始历史基线，避免新建文档即出现多余历史条目
+        while (doc.history.Count > 0) {
+            doc.history[0].Dispose();
+            doc.history.RemoveAt(0);
+        }
+        doc.historyIndex = -1;
+        doc.CommitHistory("新建画布 " + Convert.ToString(w) + "×" + Convert.ToString(h), false);
+        return doc;
+    }
+
+    public static PsTileDocument ImportImageAsDocument(string path, int tileSize, int maxHistory) {
+        if (path == null || path == "") { return null; }
+        ImageBuffer img = ImageBuffer.FromFile(path);
+        if (img == null || img.IsEmpty) {
+            if (img != null) { img.Dispose(); }
+            return null;
+        }
+        PsTileDocument doc = new PsTileDocument(img.Width, img.Height, tileSize, maxHistory);
+        PsTileLayer bg = doc.ActiveLayer();
+        if (bg != null) {
+            string fname = Path.GetFileName(path);
+            if (fname != null && fname != "") { bg.name = fname; }
+            doc.CommitLayerFromBuffer(bg, img.Pixels);
+        }
+        img.Dispose();
+        while (doc.history.Count > 0) {
+            doc.history[0].Dispose();
+            doc.history.RemoveAt(0);
+        }
+        doc.historyIndex = -1;
+        doc.CommitHistory("打开图片 " + Path.GetFileName(path), false);
+        return doc;
+    }
+
+    public static bool ExportComposite(PsTileDocument doc, string path, int quality) {
+        if (doc == null || path == null || path == "") { return false; }
+        ImageBuffer buf = new ImageBuffer(doc.width, doc.height);
+        if (buf.IsEmpty) {
+            buf.Dispose();
+            return false;
+        }
+        doc.CompositeToBuffer(buf.Pixels);
+        bool ok = buf.Save(path, quality);
+        buf.Dispose();
+        return ok;
+    }
+}

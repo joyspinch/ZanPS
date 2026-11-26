@@ -14,6 +14,7 @@ public delegate void PsVoidCb();
 public class PsRightPanels {
     public PsEditorState state;
     public PsAppConfig config;
+    public PsCanvasControl canvas;
     public PsVoidCb onRefreshAll;
 
     // 图层面板控件
@@ -22,6 +23,7 @@ public class PsRightPanels {
     public Slider opacitySlider;
     public Label opacityValLabel;
     public ScrollColumn layerListCol;
+    private bool syncingLayerUi;
 
     // AI 助手面板控件
     public Panel aiRoot;
@@ -50,11 +52,13 @@ public class PsRightPanels {
     public Input customImageModelIn;
     public Label settingsFeedback;
 
-    public PsRightPanels(PsEditorState state, PsAppConfig config, PsVoidCb onRefreshAll) {
+    public PsRightPanels(PsEditorState state, PsAppConfig config, PsCanvasControl canvas, PsVoidCb onRefreshAll) {
         this.state = state;
         this.config = config;
+        this.canvas = canvas;
         this.onRefreshAll = onRefreshAll;
         this.chatMsgs = new List<ChatMessage>();
+        this.syncingLayerUi = false;
     }
 
     public Panel BuildLayersPanel() {
@@ -114,11 +118,12 @@ public class PsRightPanels {
     }
 
     public void RefreshLayers() {
-        if (this.layerListCol == null) { return; }
+        if (this.layerListCol == null || this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileDocument doc = this.canvas.doc;
         this.layerListCol.RemoveAll();
-        for (int i = 0; i < this.state.layers.Count; i = i + 1) {
-            PsLayerMeta layer = this.state.layers[i];
-            bool active = i == this.state.activeLayerIndex;
+        for (int i = 0; i < doc.layers.Count; i = i + 1) {
+            PsTileLayer layer = doc.layers[i];
+            bool active = i == doc.activeLayerIndex;
             Control row = new Control("layer-row");
             string bg = active ? "background:var(--primary-subtle,#1e3a5f);" : "background:var(--bg-secondary,#262626);";
             row.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;padding:6px 8px;border-radius:4px;" + bg);
@@ -142,78 +147,78 @@ public class PsRightPanels {
             row.Add(opBadge);
             this.layerListCol.Add(row);
         }
-        if (this.state.activeLayerIndex >= 0 && this.state.activeLayerIndex < this.state.layers.Count) {
-            PsLayerMeta cur = this.state.layers[this.state.activeLayerIndex];
+        PsTileLayer cur = doc.ActiveLayer();
+        if (cur != null) {
+            this.syncingLayerUi = true;
             if (this.opacitySlider != null) { this.opacitySlider.Value = cur.opacity; }
             if (this.opacityValLabel != null) { this.opacityValLabel.Text = Convert.ToString(cur.opacity) + "%"; }
+            if (this.blendModeBox != null) {
+                this.blendModeBox.SelectedIndex = cur.blendMode;
+            }
+            this.syncingLayerUi = false;
         }
     }
 
     void OnLayerPropsChanged() {
-        if (this.state.activeLayerIndex < 0 || this.state.activeLayerIndex >= this.state.layers.Count) { return; }
-        PsLayerMeta cur = this.state.layers[this.state.activeLayerIndex];
+        if (this.syncingLayerUi || this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
         if (this.opacitySlider != null) {
             cur.opacity = this.opacitySlider.Value.Get();
         }
         if (this.blendModeBox != null && this.blendModeBox.SelectedText() != null && this.blendModeBox.SelectedText() != "") {
-            cur.blendMode = this.blendModeBox.SelectedText();
+            cur.blendMode = PsBlendMode.FromLabel(this.blendModeBox.SelectedText());
         }
+        this.canvas.CompositeRefresh();
         this.RefreshLayers();
         if (this.onRefreshAll != null) { this.onRefreshAll(); }
     }
 
     public void SelectLayer(int idx) {
-        if (idx < 0 || idx >= this.state.layers.Count) { return; }
-        this.state.activeLayerIndex = idx;
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (idx < 0 || idx >= this.canvas.doc.layers.Count) { return; }
+        this.canvas.doc.activeLayerIndex = idx;
         this.RefreshLayers();
         if (this.onRefreshAll != null) { this.onRefreshAll(); }
     }
 
     public void ToggleLayerVis(int idx) {
-        if (idx < 0 || idx >= this.state.layers.Count) { return; }
-        this.state.layers[idx].visible = !this.state.layers[idx].visible;
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (idx < 0 || idx >= this.canvas.doc.layers.Count) { return; }
+        this.canvas.doc.layers[idx].visible = !this.canvas.doc.layers[idx].visible;
+        this.canvas.CompositeRefresh();
         this.RefreshLayers();
         if (this.onRefreshAll != null) { this.onRefreshAll(); }
     }
 
     void OnAddLayer() {
-        int n = this.state.layers.Count + 1;
-        PsLayerMeta nl = new PsLayerMeta("layer-" + Convert.ToString(n), "图层 " + Convert.ToString(n));
-        this.state.layers.Insert(0, nl);
-        this.state.activeLayerIndex = 0;
-        this.state.history.Add(new PsHistoryEntry("新建图层 " + nl.name, "刚刚", false));
-        this.state.historyIndex = this.state.history.Count - 1;
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        int n = this.canvas.doc.layers.Count + 1;
+        this.canvas.doc.AddLayer("图层 " + Convert.ToString(n));
+        this.canvas.CompositeRefresh();
         this.RefreshLayers();
         this.RefreshHistory();
         if (this.onRefreshAll != null) { this.onRefreshAll(); }
     }
 
     void OnDupLayer() {
-        if (this.state.activeLayerIndex < 0 || this.state.activeLayerIndex >= this.state.layers.Count) { return; }
-        PsLayerMeta src = this.state.layers[this.state.activeLayerIndex];
-        PsLayerMeta copy = new PsLayerMeta("layer-dup-" + Convert.ToString(this.state.layers.Count + 1), src.name + " 拷贝");
-        copy.opacity = src.opacity;
-        copy.blendMode = src.blendMode;
-        this.state.layers.Insert(this.state.activeLayerIndex, copy);
-        this.state.history.Add(new PsHistoryEntry("复制图层 " + src.name, "刚刚", false));
-        this.state.historyIndex = this.state.history.Count - 1;
-        this.RefreshLayers();
-        this.RefreshHistory();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.DuplicateActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            this.RefreshLayers();
+            this.RefreshHistory();
+            if (this.onRefreshAll != null) { this.onRefreshAll(); }
+        }
     }
 
     void OnDeleteLayer() {
-        if (this.state.layers.Count <= 1) { return; }
-        string removed = this.state.layers[this.state.activeLayerIndex].name;
-        this.state.layers.RemoveAt(this.state.activeLayerIndex);
-        if (this.state.activeLayerIndex >= this.state.layers.Count) {
-            this.state.activeLayerIndex = this.state.layers.Count - 1;
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.DeleteActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            this.RefreshLayers();
+            this.RefreshHistory();
+            if (this.onRefreshAll != null) { this.onRefreshAll(); }
         }
-        this.state.history.Add(new PsHistoryEntry("删除图层 " + removed, "刚刚", false));
-        this.state.historyIndex = this.state.history.Count - 1;
-        this.RefreshLayers();
-        this.RefreshHistory();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
     }
 
     public Panel BuildAiPanel() {
@@ -269,13 +274,25 @@ public class PsRightPanels {
     }
 
     void OnQuickCutout() { this.SendAiCommand("智能识别主体并生成去背景蒙版图层"); }
-    void OnQuickWarm() { this.SendAiCommand("整体微调暖色调并增加柔和对比度"); }
+    void OnQuickWarm() {
+        if (this.canvas != null && this.canvas.doc != null) {
+            this.canvas.doc.ApplyColorAdjustActiveLayer(4, 8, 12, 26);
+            this.canvas.CompositeRefresh();
+            this.RefreshHistory();
+            this.chatMsgs.Add(ChatMessage.Create("user", "暖色调润色"));
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "已通过 zanps_core 像素内核对当前图层（及选区）应用暖色调润色，并记入 Undo 历史。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            if (this.onRefreshAll != null) { this.onRefreshAll(); }
+            return;
+        }
+        this.SendAiCommand("整体微调暖色调并增加柔和对比度");
+    }
     void OnQuickGenFill() {
         if (this.state.hasSelection) {
             this.SendAiCommand("在当前选区 (" + Convert.ToString(this.state.selX) + "," + Convert.ToString(this.state.selY)
                 + " " + Convert.ToString(this.state.selW) + "x" + Convert.ToString(this.state.selH) + ") 执行生成式填充");
         } else {
-            this.SendAiCommand("请先用矩形选框(M)框选区域，或直接描述全图重绘需求");
+            this.SendAiCommand("请先用矩形选框(M)或AI魔棒(W)创建选区，或直接描述全图重绘需求");
         }
     }
 
@@ -292,13 +309,11 @@ public class PsRightPanels {
         string routeDesc = this.config.aiMode == "official"
             ? (this.config.official.IsLoggedIn()
                 ? "已路由至官方模型 [" + this.config.official.chatModel + "]"
-                : "当前处于官方账号模式但尚未登录，请点击「登录 / 配置」登录官方账号。")
+                : "当前处于官方账号模式但尚未登录，请点击「账号/配置」登录官方账号。")
             : (this.config.custom.HasChatKey()
                 ? "已路由至自定义模型 [" + this.config.custom.chatModel + "]"
-                : "当前未配置自定义 API Key，请点击「登录 / 配置」填写或切换到官方账号。");
-        this.chatMsgs.Add(ChatMessage.Create("assistant", routeDesc + "\n(M0 工作台预览：真实工具代理与生图管线将在 M2/M3 接入)"));
-        this.state.history.Add(new PsHistoryEntry("AI: " + prompt, "刚刚", true));
-        this.state.historyIndex = this.state.history.Count - 1;
+                : "当前未配置自定义 API Key，请点击「账号/配置」填写或切换到官方账号。");
+        this.chatMsgs.Add(ChatMessage.Create("assistant", routeDesc + "\n(M2 将接入 Zan.Ai ToolAgent 多步工具调用)"));
         if (this.chatView != null) { this.chatView.Invalidate(); }
         this.RefreshHistory();
         if (this.onRefreshAll != null) { this.onRefreshAll(); }
@@ -356,15 +371,24 @@ public class PsRightPanels {
     }
 
     public void RefreshHistory() {
-        if (this.historyCol == null) { return; }
+        if (this.historyCol == null || this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileDocument doc = this.canvas.doc;
         this.historyCol.RemoveAll();
-        for (int i = this.state.history.Count - 1; i >= 0; i = i - 1) {
-            PsHistoryEntry entry = this.state.history[i];
-            string prefix = entry.isAi ? "✦ " : "• ";
-            string cls = i == this.state.historyIndex ? "small" : "secondary small";
-            Label l = new Label { Text = prefix + entry.actionName, Class = cls };
-            l.SetProp("style", "padding:4px 8px;");
-            this.historyCol.Add(l);
+        for (int i = doc.history.Count - 1; i >= 0; i = i - 1) {
+            PsDocSnapshot snap = doc.history[i];
+            string prefix = snap.isAi ? "✦ " : (i == doc.historyIndex ? "● " : "• ");
+            string cls = i == doc.historyIndex ? "tiny secondary" : "tiny ghost";
+            Button hb = new Button(prefix + snap.actionName) { Class = cls };
+            hb.SetProp("style", "justify-content:flex-start;");
+            PsHistoryRowAction hAct = new PsHistoryRowAction(this, i);
+            hb.Click.Add(hAct.Invoke);
+            this.historyCol.Add(hb);
+        }
+    }
+
+    public void JumpHistory(int idx) {
+        if (this.canvas != null) {
+            this.canvas.JumpToHistory(idx);
         }
     }
 
@@ -497,6 +521,7 @@ public class PsRightPanels {
 
     public void DisposeResources() {
         this.onRefreshAll = null;
+        this.canvas = null;
         this.state = null;
         this.config = null;
         this.chatView = null;
@@ -505,6 +530,22 @@ public class PsRightPanels {
         this.aiRoot = null;
         this.colorRoot = null;
         this.settingsModal = null;
+    }
+}
+
+public class PsHistoryRowAction {
+    weak PsRightPanels owner;
+    int index;
+
+    public PsHistoryRowAction(PsRightPanels owner, int index) {
+        this.owner = owner;
+        this.index = index;
+    }
+
+    public void Invoke() {
+        PsRightPanels p = this.owner;
+        if (p == null) { return; }
+        p.JumpHistory(this.index);
     }
 }
 
