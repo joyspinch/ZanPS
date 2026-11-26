@@ -1,0 +1,528 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+using Gui.Component;
+using Gui.Widget;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+public delegate void PsVoidCb();
+
+// 右侧停靠面板集合（图层面板、AI 创作助手、颜色与历史记录）及账号/模型配置弹窗。
+public class PsRightPanels {
+    public PsEditorState state;
+    public PsAppConfig config;
+    public PsVoidCb onRefreshAll;
+
+    // 图层面板控件
+    public Panel layersRoot;
+    public SelectBox blendModeBox;
+    public Slider opacitySlider;
+    public Label opacityValLabel;
+    public ScrollColumn layerListCol;
+
+    // AI 助手面板控件
+    public Panel aiRoot;
+    public Label aiModeBadge;
+    public ChatView chatView;
+    public List<ChatMessage> chatMsgs;
+    public Input aiPromptInput;
+
+    // 颜色与历史面板控件
+    public Panel colorRoot;
+    public ColorPicker colorPicker;
+    public ScrollColumn historyCol;
+
+    // 设置弹窗
+    public Modal settingsModal;
+    public SelectBox modeSelect;
+    public Input officialEmailIn;
+    public Input officialTokenIn;
+    public Input officialChatModelIn;
+    public Input officialImageModelIn;
+    public Input customChatEndpointIn;
+    public Input customChatKeyIn;
+    public Input customChatModelIn;
+    public Input customImageEndpointIn;
+    public Input customImageKeyIn;
+    public Input customImageModelIn;
+    public Label settingsFeedback;
+
+    public PsRightPanels(PsEditorState state, PsAppConfig config, PsVoidCb onRefreshAll) {
+        this.state = state;
+        this.config = config;
+        this.onRefreshAll = onRefreshAll;
+        this.chatMsgs = new List<ChatMessage>();
+    }
+
+    public Panel BuildLayersPanel() {
+        this.layersRoot = new Panel();
+        this.layersRoot.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;");
+
+        Control topRow = new Control("layer-top-row");
+        topRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
+        this.blendModeBox = new SelectBox("混合模式");
+        this.blendModeBox.AddOption("正常 (Normal)");
+        this.blendModeBox.AddOption("正片叠底 (Multiply)");
+        this.blendModeBox.AddOption("滤色 (Screen)");
+        this.blendModeBox.AddOption("叠加 (Overlay)");
+        this.blendModeBox.AddOption("柔光 (Soft Light)");
+        this.blendModeBox.AddOption("变暗 (Darken)");
+        this.blendModeBox.AddOption("变亮 (Lighten)");
+        this.blendModeBox.SetProp("style", "flex:1;min-width:0;");
+        this.blendModeBox.Change.Add(this.OnLayerPropsChanged);
+        topRow.Add(this.blendModeBox);
+        this.layersRoot.Add(topRow);
+
+        Control opRow = new Control("layer-op-row");
+        opRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
+        Label opLbl = new Label { Text = "不透明度", Class = "secondary small" };
+        this.opacitySlider = new Slider(0, 100);
+        this.opacitySlider.Value = 100;
+        this.opacitySlider.SetProp("style", "flex:1;min-width:0;");
+        this.opacitySlider.Change.Add(this.OnLayerPropsChanged);
+        this.opacityValLabel = new Label { Text = "100%", Class = "small" };
+        opRow.Add(opLbl);
+        opRow.Add(this.opacitySlider);
+        opRow.Add(this.opacityValLabel);
+        this.layersRoot.Add(opRow);
+
+        this.layerListCol = new ScrollColumn();
+        this.layerListCol.SetProp("style", "flex:1;min-height:0;gap:4px;");
+        this.layersRoot.Add(this.layerListCol);
+
+        Control btnRow = new Control("layer-btn-row");
+        btnRow.SetProp("style", "display:flex;flex-direction:row;gap:4px;");
+        Button addBtn = new Button("+ 新建") { Class = "small secondary" };
+        addBtn.SetProp("style", "flex:1;");
+        addBtn.Click.Add(this.OnAddLayer);
+        Button dupBtn = new Button("复制") { Class = "small secondary" };
+        dupBtn.SetProp("style", "flex:1;");
+        dupBtn.Click.Add(this.OnDupLayer);
+        Button delBtn = new Button("删除") { Class = "small ghost" };
+        delBtn.SetProp("style", "flex:1;");
+        delBtn.Click.Add(this.OnDeleteLayer);
+        btnRow.Add(addBtn);
+        btnRow.Add(dupBtn);
+        btnRow.Add(delBtn);
+        this.layersRoot.Add(btnRow);
+
+        this.RefreshLayers();
+        return this.layersRoot;
+    }
+
+    public void RefreshLayers() {
+        if (this.layerListCol == null) { return; }
+        this.layerListCol.RemoveAll();
+        for (int i = 0; i < this.state.layers.Count; i = i + 1) {
+            PsLayerMeta layer = this.state.layers[i];
+            bool active = i == this.state.activeLayerIndex;
+            Control row = new Control("layer-row");
+            string bg = active ? "background:var(--primary-subtle,#1e3a5f);" : "background:var(--bg-secondary,#262626);";
+            row.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;padding:6px 8px;border-radius:4px;" + bg);
+            string visText = layer.visible ? "眼" : "隐";
+            Button eyeBtn = new Button(visText) { Class = "tiny ghost" };
+            eyeBtn.SetProp("style", "flex-shrink:0;min-width:28px;padding:0;");
+            PsLayerRowAction eyeAct = new PsLayerRowAction(this, i, true);
+            eyeBtn.Click.Add(eyeAct.Invoke);
+
+            string tag = active ? "● " : "";
+            Button selBtn = new Button(tag + layer.name) { Class = "tiny ghost" };
+            selBtn.SetProp("style", "flex:1;min-width:0;justify-content:flex-start;");
+            PsLayerRowAction selAct = new PsLayerRowAction(this, i, false);
+            selBtn.Click.Add(selAct.Invoke);
+
+            Label opBadge = new Label { Text = Convert.ToString(layer.opacity) + "%", Class = "secondary small" };
+            opBadge.SetProp("style", "flex-shrink:0;");
+
+            row.Add(eyeBtn);
+            row.Add(selBtn);
+            row.Add(opBadge);
+            this.layerListCol.Add(row);
+        }
+        if (this.state.activeLayerIndex >= 0 && this.state.activeLayerIndex < this.state.layers.Count) {
+            PsLayerMeta cur = this.state.layers[this.state.activeLayerIndex];
+            if (this.opacitySlider != null) { this.opacitySlider.Value = cur.opacity; }
+            if (this.opacityValLabel != null) { this.opacityValLabel.Text = Convert.ToString(cur.opacity) + "%"; }
+        }
+    }
+
+    void OnLayerPropsChanged() {
+        if (this.state.activeLayerIndex < 0 || this.state.activeLayerIndex >= this.state.layers.Count) { return; }
+        PsLayerMeta cur = this.state.layers[this.state.activeLayerIndex];
+        if (this.opacitySlider != null) {
+            cur.opacity = this.opacitySlider.Value.Get();
+        }
+        if (this.blendModeBox != null && this.blendModeBox.SelectedText() != null && this.blendModeBox.SelectedText() != "") {
+            cur.blendMode = this.blendModeBox.SelectedText();
+        }
+        this.RefreshLayers();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public void SelectLayer(int idx) {
+        if (idx < 0 || idx >= this.state.layers.Count) { return; }
+        this.state.activeLayerIndex = idx;
+        this.RefreshLayers();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public void ToggleLayerVis(int idx) {
+        if (idx < 0 || idx >= this.state.layers.Count) { return; }
+        this.state.layers[idx].visible = !this.state.layers[idx].visible;
+        this.RefreshLayers();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    void OnAddLayer() {
+        int n = this.state.layers.Count + 1;
+        PsLayerMeta nl = new PsLayerMeta("layer-" + Convert.ToString(n), "图层 " + Convert.ToString(n));
+        this.state.layers.Insert(0, nl);
+        this.state.activeLayerIndex = 0;
+        this.state.history.Add(new PsHistoryEntry("新建图层 " + nl.name, "刚刚", false));
+        this.state.historyIndex = this.state.history.Count - 1;
+        this.RefreshLayers();
+        this.RefreshHistory();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    void OnDupLayer() {
+        if (this.state.activeLayerIndex < 0 || this.state.activeLayerIndex >= this.state.layers.Count) { return; }
+        PsLayerMeta src = this.state.layers[this.state.activeLayerIndex];
+        PsLayerMeta copy = new PsLayerMeta("layer-dup-" + Convert.ToString(this.state.layers.Count + 1), src.name + " 拷贝");
+        copy.opacity = src.opacity;
+        copy.blendMode = src.blendMode;
+        this.state.layers.Insert(this.state.activeLayerIndex, copy);
+        this.state.history.Add(new PsHistoryEntry("复制图层 " + src.name, "刚刚", false));
+        this.state.historyIndex = this.state.history.Count - 1;
+        this.RefreshLayers();
+        this.RefreshHistory();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    void OnDeleteLayer() {
+        if (this.state.layers.Count <= 1) { return; }
+        string removed = this.state.layers[this.state.activeLayerIndex].name;
+        this.state.layers.RemoveAt(this.state.activeLayerIndex);
+        if (this.state.activeLayerIndex >= this.state.layers.Count) {
+            this.state.activeLayerIndex = this.state.layers.Count - 1;
+        }
+        this.state.history.Add(new PsHistoryEntry("删除图层 " + removed, "刚刚", false));
+        this.state.historyIndex = this.state.history.Count - 1;
+        this.RefreshLayers();
+        this.RefreshHistory();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public Panel BuildAiPanel() {
+        this.aiRoot = new Panel();
+        this.aiRoot.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;");
+
+        Control hdr = new Control("ai-header");
+        hdr.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
+        this.aiModeBadge = new Label { Text = this.config.ActiveStatusLabel(), Class = "secondary small" };
+        this.aiModeBadge.SetProp("style", "flex:1;min-width:0;");
+        Button cfgBtn = new Button("账号/配置") { Class = "tiny secondary" };
+        cfgBtn.SetProp("style", "flex-shrink:0;");
+        cfgBtn.Click.Add(this.OpenSettings);
+        hdr.Add(this.aiModeBadge);
+        hdr.Add(cfgBtn);
+        this.aiRoot.Add(hdr);
+
+        this.chatMsgs.Add(ChatMessage.Create("assistant",
+            "ZanPS AI 就绪：\n1.一键抠图去背景\n2.暖色调质感润色\n3.选区生成式填充"));
+        this.chatView = new ChatView();
+        this.chatView.WithStyle(ChatStyle.Bubble());
+        this.chatView.WithBubbleWidth(920);
+        this.chatView.Bind(this.chatMsgs);
+        this.chatView.SetProp("style", "flex:1;min-height:160px;");
+        this.aiRoot.Add(this.chatView);
+
+        Control quickRow = new Control("ai-quick-row");
+        quickRow.SetProp("style", "display:flex;flex-direction:row;flex-wrap:wrap;gap:4px;");
+        Button q1 = new Button("去背景") { Class = "tiny secondary" };
+        q1.Click.Add(this.OnQuickCutout);
+        Button q2 = new Button("暖色调") { Class = "tiny secondary" };
+        q2.Click.Add(this.OnQuickWarm);
+        Button q3 = new Button("生成填充") { Class = "tiny primary" };
+        q3.Click.Add(this.OnQuickGenFill);
+        quickRow.Add(q1);
+        quickRow.Add(q2);
+        quickRow.Add(q3);
+        this.aiRoot.Add(quickRow);
+
+        Control inputRow = new Control("ai-input-row");
+        inputRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
+        this.aiPromptInput = new Input("描述修改或生成内容...");
+        this.aiPromptInput.SetProp("style", "flex:1;min-width:0;");
+        this.aiPromptInput.Submit.Add(this.OnSendPrompt);
+        Button sendBtn = new Button("执行") { Class = "small primary" };
+        sendBtn.SetProp("style", "flex-shrink:0;min-width:52px;");
+        sendBtn.Click.Add(this.OnSendPrompt);
+        inputRow.Add(this.aiPromptInput);
+        inputRow.Add(sendBtn);
+        this.aiRoot.Add(inputRow);
+
+        return this.aiRoot;
+    }
+
+    void OnQuickCutout() { this.SendAiCommand("智能识别主体并生成去背景蒙版图层"); }
+    void OnQuickWarm() { this.SendAiCommand("整体微调暖色调并增加柔和对比度"); }
+    void OnQuickGenFill() {
+        if (this.state.hasSelection) {
+            this.SendAiCommand("在当前选区 (" + Convert.ToString(this.state.selX) + "," + Convert.ToString(this.state.selY)
+                + " " + Convert.ToString(this.state.selW) + "x" + Convert.ToString(this.state.selH) + ") 执行生成式填充");
+        } else {
+            this.SendAiCommand("请先用矩形选框(M)框选区域，或直接描述全图重绘需求");
+        }
+    }
+
+    void OnSendPrompt() {
+        if (this.aiPromptInput == null) { return; }
+        string txt = this.aiPromptInput.Text.Get();
+        if (txt == null || txt == "") { return; }
+        this.aiPromptInput.Text = "";
+        this.SendAiCommand(txt);
+    }
+
+    public void SendAiCommand(string prompt) {
+        this.chatMsgs.Add(ChatMessage.Create("user", prompt));
+        string routeDesc = this.config.aiMode == "official"
+            ? (this.config.official.IsLoggedIn()
+                ? "已路由至官方模型 [" + this.config.official.chatModel + "]"
+                : "当前处于官方账号模式但尚未登录，请点击「登录 / 配置」登录官方账号。")
+            : (this.config.custom.HasChatKey()
+                ? "已路由至自定义模型 [" + this.config.custom.chatModel + "]"
+                : "当前未配置自定义 API Key，请点击「登录 / 配置」填写或切换到官方账号。");
+        this.chatMsgs.Add(ChatMessage.Create("assistant", routeDesc + "\n(M0 工作台预览：真实工具代理与生图管线将在 M2/M3 接入)"));
+        this.state.history.Add(new PsHistoryEntry("AI: " + prompt, "刚刚", true));
+        this.state.historyIndex = this.state.history.Count - 1;
+        if (this.chatView != null) { this.chatView.Invalidate(); }
+        this.RefreshHistory();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public Panel BuildColorAndHistoryPanel() {
+        this.colorRoot = new Panel();
+        this.colorRoot.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;");
+
+        this.colorPicker = new ColorPicker();
+        this.colorPicker.SetColor(this.state.fgColor);
+        this.colorPicker.Change.Add(this.OnColorPicked);
+        this.colorRoot.Add(this.colorPicker);
+
+        Control colorBtns = new Control("color-btns");
+        colorBtns.SetProp("style", "display:flex;flex-direction:row;gap:8px;");
+        Button swapBtn = new Button("交换前景/背景 (X)") { Class = "tiny secondary" };
+        swapBtn.SetProp("style", "flex:1;");
+        swapBtn.Click.Add(this.OnSwapColor);
+        Button resetBtn = new Button("默认黑白 (D)") { Class = "tiny ghost" };
+        resetBtn.SetProp("style", "flex:1;");
+        resetBtn.Click.Add(this.OnResetColor);
+        colorBtns.Add(swapBtn);
+        colorBtns.Add(resetBtn);
+        this.colorRoot.Add(colorBtns);
+
+        Label hLbl = new Label { Text = "历史记录 (Undo 栈)", Class = "secondary small" };
+        this.colorRoot.Add(hLbl);
+
+        this.historyCol = new ScrollColumn();
+        this.historyCol.SetProp("style", "flex:1;min-height:0;gap:4px;");
+        this.colorRoot.Add(this.historyCol);
+
+        this.RefreshHistory();
+        return this.colorRoot;
+    }
+
+    void OnColorPicked() {
+        if (this.colorPicker != null) {
+            this.state.fgColor = this.colorPicker.Value.Get();
+            if (this.onRefreshAll != null) { this.onRefreshAll(); }
+        }
+    }
+
+    void OnSwapColor() {
+        this.state.SwapColors();
+        if (this.colorPicker != null) { this.colorPicker.SetColor(this.state.fgColor); }
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    void OnResetColor() {
+        this.state.ResetColors();
+        if (this.colorPicker != null) { this.colorPicker.SetColor(this.state.fgColor); }
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public void RefreshHistory() {
+        if (this.historyCol == null) { return; }
+        this.historyCol.RemoveAll();
+        for (int i = this.state.history.Count - 1; i >= 0; i = i - 1) {
+            PsHistoryEntry entry = this.state.history[i];
+            string prefix = entry.isAi ? "✦ " : "• ";
+            string cls = i == this.state.historyIndex ? "small" : "secondary small";
+            Label l = new Label { Text = prefix + entry.actionName, Class = cls };
+            l.SetProp("style", "padding:4px 8px;");
+            this.historyCol.Add(l);
+        }
+    }
+
+    public Modal BuildSettingsModal() {
+        this.settingsModal = new Modal("账号登录与 AI 模型配置");
+        this.settingsModal.ModalWidth = 560;
+        this.settingsModal.ModalHeight = 460;
+        this.settingsModal.NoOverlapCheck();
+
+        ScrollColumn body = new ScrollColumn();
+        body.SetProp("style", "gap:8px;padding:8px;");
+
+        Label modeLbl = new Label { Text = "当前 AI 提供方式", Class = "small" };
+        this.modeSelect = new SelectBox("选择 AI 模式");
+        this.modeSelect.AddOption("官方账号（免配 Key，使用官方云端模型）");
+        this.modeSelect.AddOption("自定义 API（OpenAI 兼容 Chat + Images）");
+        body.Add(modeLbl);
+        body.Add(this.modeSelect);
+
+        Label offTitle = new Label { Text = "—— 官方账号登录 ——", Class = "secondary small" };
+        this.officialEmailIn = new Input("官方账号邮箱");
+        this.officialEmailIn.Text = this.config.official.accountEmail;
+        this.officialTokenIn = new Input("访问令牌 Token（或点击下方一键登录获取）");
+        this.officialTokenIn.Text = this.config.official.accessToken;
+        this.officialChatModelIn = new Input("官方对话模型");
+        this.officialChatModelIn.Text = this.config.official.chatModel;
+        this.officialImageModelIn = new Input("官方生图/重绘模型");
+        this.officialImageModelIn.Text = this.config.official.imageModel;
+        body.Add(offTitle);
+        body.Add(this.officialEmailIn);
+        body.Add(this.officialTokenIn);
+        body.Add(this.officialChatModelIn);
+        body.Add(this.officialImageModelIn);
+
+        Label cusTitle = new Label { Text = "—— 自定义模型 API ——", Class = "secondary small" };
+        this.customChatEndpointIn = new Input("Chat Endpoint (如 https://api.openai.com/v1)");
+        this.customChatEndpointIn.Text = this.config.custom.chatEndpoint;
+        this.customChatKeyIn = new Input("Chat API Key (sk-...)");
+        this.customChatKeyIn.Text = this.config.custom.chatApiKey;
+        this.customChatModelIn = new Input("Chat 模型名");
+        this.customChatModelIn.Text = this.config.custom.chatModel;
+        this.customImageEndpointIn = new Input("Image Endpoint");
+        this.customImageEndpointIn.Text = this.config.custom.imageEndpoint;
+        this.customImageKeyIn = new Input("Image API Key");
+        this.customImageKeyIn.Text = this.config.custom.imageApiKey;
+        this.customImageModelIn = new Input("Image 模型名");
+        this.customImageModelIn.Text = this.config.custom.imageModel;
+        body.Add(cusTitle);
+        body.Add(this.customChatEndpointIn);
+        body.Add(this.customChatKeyIn);
+        body.Add(this.customChatModelIn);
+        body.Add(this.customImageEndpointIn);
+        body.Add(this.customImageKeyIn);
+        body.Add(this.customImageModelIn);
+
+        this.settingsFeedback = new Label { Text = "配置将保存至本地 config/app.json（已被 .gitignore 忽略）", Class = "hint small" };
+        body.Add(this.settingsFeedback);
+        this.settingsModal.Content(body);
+
+        Control footer = new Control("modal-actions");
+        footer.SetProp("style", "display:flex;flex-direction:row;gap:8px;");
+        footer.slotName = "footer";
+        Button officialDemoBtn = new Button("切换为官方账号") { Class = "small secondary" };
+        officialDemoBtn.Click.Add(this.OnSwitchOfficial);
+        Button saveBtn = new Button("保存配置") { Class = "small primary" };
+        saveBtn.Click.Add(this.OnSaveSettings);
+        Button closeBtn = new Button("关闭") { Class = "small ghost" };
+        closeBtn.Click.Add(this.CloseSettings);
+        footer.Add(officialDemoBtn);
+        footer.Add(closeBtn);
+        footer.Add(saveBtn);
+        this.settingsModal.Add(footer);
+
+        return this.settingsModal;
+    }
+
+    public void OpenSettings() {
+        if (this.settingsModal != null) {
+            this.settingsModal.Show();
+        }
+    }
+
+    void CloseSettings() {
+        if (this.settingsModal != null) {
+            this.settingsModal.Hide();
+        }
+    }
+
+    void OnSwitchOfficial() {
+        this.config.aiMode = "official";
+        if (this.officialEmailIn != null && this.officialEmailIn.Text.Get() == "") {
+            this.officialEmailIn.Text = "creator@zanps.local";
+        }
+        this.config.official.accountEmail = this.officialEmailIn.Text.Get();
+        this.config.official.displayName = this.config.official.accountEmail;
+        if (this.officialTokenIn != null && this.officialTokenIn.Text.Get() == "") {
+            this.officialTokenIn.Text = "official-session-pending-oauth";
+        }
+        this.OnSaveSettings();
+    }
+
+    void OnSaveSettings() {
+        if (this.modeSelect != null && this.modeSelect.SelectedText() != null && this.modeSelect.SelectedText().StartsWith("官方")) {
+            this.config.aiMode = "official";
+        } else if (this.modeSelect != null && this.modeSelect.SelectedText() != null && this.modeSelect.SelectedText().StartsWith("自定义")) {
+            this.config.aiMode = "custom";
+        }
+        this.config.official.accountEmail = this.officialEmailIn.Text.Get();
+        this.config.official.displayName = this.config.official.accountEmail != "" ? this.config.official.accountEmail : "官方用户";
+        this.config.official.accessToken = this.officialTokenIn.Text.Get();
+        this.config.official.chatModel = this.officialChatModelIn.Text.Get();
+        this.config.official.imageModel = this.officialImageModelIn.Text.Get();
+
+        this.config.custom.chatEndpoint = this.customChatEndpointIn.Text.Get();
+        this.config.custom.chatApiKey = this.customChatKeyIn.Text.Get();
+        this.config.custom.chatModel = this.customChatModelIn.Text.Get();
+        this.config.custom.imageEndpoint = this.customImageEndpointIn.Text.Get();
+        this.config.custom.imageApiKey = this.customImageKeyIn.Text.Get();
+        this.config.custom.imageModel = this.customImageModelIn.Text.Get();
+
+        this.config.Save();
+        if (this.aiModeBadge != null) {
+            this.aiModeBadge.Text = this.config.ActiveStatusLabel();
+        }
+        if (this.settingsFeedback != null) {
+            this.settingsFeedback.Text = "已保存到 config/app.json — 当前状态：" + this.config.ActiveStatusLabel();
+        }
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public void DisposeResources() {
+        this.onRefreshAll = null;
+        this.state = null;
+        this.config = null;
+        this.chatView = null;
+        this.chatMsgs = null;
+        this.layersRoot = null;
+        this.aiRoot = null;
+        this.colorRoot = null;
+        this.settingsModal = null;
+    }
+}
+
+public class PsLayerRowAction {
+    weak PsRightPanels owner;
+    int index;
+    bool toggleVis;
+
+    public PsLayerRowAction(PsRightPanels owner, int index, bool toggleVis) {
+        this.owner = owner;
+        this.index = index;
+        this.toggleVis = toggleVis;
+    }
+
+    public void Invoke() {
+        PsRightPanels p = this.owner;
+        if (p == null) { return; }
+        if (this.toggleVis) { p.ToggleLayerVis(this.index); }
+        else { p.SelectLayer(this.index); }
+    }
+}

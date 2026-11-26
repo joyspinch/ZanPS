@@ -1,0 +1,28 @@
+{
+  "ai": {
+    "mode": "custom",
+    "official": {
+      "authEndpoint": "https://api.zanps.example.com/v1",
+      "accountEmail": "",
+      "displayName": "未登录",
+      "plan": "free",
+      "accessToken": "",
+      "chatModel": "zan-vision-pro",
+      "imageModel": "zan-image-fill"
+    },
+    "custom": {
+      "chatEndpoint": "https://api.openai.com/v1",
+      "chatApiKey": "",
+      "chatModel": "gpt-4o-mini",
+      "imageEndpoint": "https://api.openai.com/v1",
+      "imageApiKey": "",
+      "imageModel": "gpt-image-1"
+    }
+  },
+  "workspace": {
+    "defaultWidth": 1280,
+    "defaultHeight": 800,
+    "tileSize": 128,
+    "maxHistorySteps": 50
+  }
+}

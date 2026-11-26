@@ -1,0 +1,5 @@
+name = ZanPS
+type = gui
+entry = src/ZanPS.zan
+target = exe
+gen.embed = src/ZanPS.html

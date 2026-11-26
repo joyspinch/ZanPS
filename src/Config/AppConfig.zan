@@ -1,0 +1,203 @@
+using System;
+using System.IO;
+using System.Json;
+
+namespace ZanPS.Config;
+
+// AI 提供方配置：支持「官方账户登录」与「用户自定义 API」双模式，运行时从 config/app.json 读写。
+public class PsAiOfficialConfig {
+    public string authEndpoint;
+    public string accountEmail;
+    public string displayName;
+    public string plan;
+    public string accessToken;
+    public string chatModel;
+    public string imageModel;
+
+    public PsAiOfficialConfig() {
+        this.authEndpoint = "https://api.zanps.example.com/v1";
+        this.accountEmail = "";
+        this.displayName = "未登录";
+        this.plan = "free";
+        this.accessToken = "";
+        this.chatModel = "zan-vision-pro";
+        this.imageModel = "zan-image-fill";
+    }
+
+    public bool IsLoggedIn() {
+        return this.accessToken != null && this.accessToken.Length > 0;
+    }
+}
+
+public class PsAiCustomConfig {
+    public string chatEndpoint;
+    public string chatApiKey;
+    public string chatModel;
+    public string imageEndpoint;
+    public string imageApiKey;
+    public string imageModel;
+
+    public PsAiCustomConfig() {
+        this.chatEndpoint = "https://api.openai.com/v1";
+        this.chatApiKey = "";
+        this.chatModel = "gpt-4o-mini";
+        this.imageEndpoint = "https://api.openai.com/v1";
+        this.imageApiKey = "";
+        this.imageModel = "gpt-image-1";
+    }
+
+    public bool HasChatKey() {
+        return this.chatApiKey != null && this.chatApiKey.Length > 0;
+    }
+}
+
+public class PsWorkspaceConfig {
+    public int defaultWidth;
+    public int defaultHeight;
+    public int tileSize;
+    public int maxHistorySteps;
+
+    public PsWorkspaceConfig() {
+        this.defaultWidth = 1280;
+        this.defaultHeight = 800;
+        this.tileSize = 128;
+        this.maxHistorySteps = 50;
+    }
+}
+
+public class PsAppConfig {
+    public string aiMode; // "official" | "custom"
+    public PsAiOfficialConfig official;
+    public PsAiCustomConfig custom;
+    public PsWorkspaceConfig workspace;
+
+    public PsAppConfig() {
+        this.aiMode = "custom";
+        this.official = new PsAiOfficialConfig();
+        this.custom = new PsAiCustomConfig();
+        this.workspace = new PsWorkspaceConfig();
+    }
+
+    public string ActiveStatusLabel() {
+        if (this.aiMode == "official") {
+            if (this.official.IsLoggedIn()) {
+                return "官方: " + this.official.displayName;
+            }
+            return "官方: 未登录";
+        }
+        if (this.custom.HasChatKey()) {
+            return "自定义: " + this.custom.chatModel;
+        }
+        return "自定义: 未配置";
+    }
+
+    public static string ConfigPath() {
+        return "config/app.json";
+    }
+
+    public static PsAppConfig Load() {
+        PsAppConfig cfg = new PsAppConfig();
+        string path = PsAppConfig.ConfigPath();
+        if (!File.Exists(path)) {
+            path = "config/app.example.json";
+        }
+        if (!File.Exists(path)) {
+            return cfg;
+        }
+        string text = File.ReadAllText(path);
+        if (text == null || text.Length == 0) {
+            return cfg;
+        }
+        JsonValue root = JsonValue.Parse(text);
+        if (root == null || !root.IsObject()) {
+            return cfg;
+        }
+
+        JsonValue ai = root.Get("ai");
+        if (ai != null && ai.IsObject()) {
+            string mode = PsAppConfig.ReadStr(ai, "mode", cfg.aiMode);
+            if (mode == "official" || mode == "custom") {
+                cfg.aiMode = mode;
+            }
+            JsonValue off = ai.Get("official");
+            if (off != null && off.IsObject()) {
+                cfg.official.authEndpoint = PsAppConfig.ReadStr(off, "authEndpoint", cfg.official.authEndpoint);
+                cfg.official.accountEmail = PsAppConfig.ReadStr(off, "accountEmail", cfg.official.accountEmail);
+                cfg.official.displayName = PsAppConfig.ReadStr(off, "displayName", cfg.official.displayName);
+                cfg.official.plan = PsAppConfig.ReadStr(off, "plan", cfg.official.plan);
+                cfg.official.accessToken = PsAppConfig.ReadStr(off, "accessToken", cfg.official.accessToken);
+                cfg.official.chatModel = PsAppConfig.ReadStr(off, "chatModel", cfg.official.chatModel);
+                cfg.official.imageModel = PsAppConfig.ReadStr(off, "imageModel", cfg.official.imageModel);
+            }
+            JsonValue cus = ai.Get("custom");
+            if (cus != null && cus.IsObject()) {
+                cfg.custom.chatEndpoint = PsAppConfig.ReadStr(cus, "chatEndpoint", cfg.custom.chatEndpoint);
+                cfg.custom.chatApiKey = PsAppConfig.ReadStr(cus, "chatApiKey", cfg.custom.chatApiKey);
+                cfg.custom.chatModel = PsAppConfig.ReadStr(cus, "chatModel", cfg.custom.chatModel);
+                cfg.custom.imageEndpoint = PsAppConfig.ReadStr(cus, "imageEndpoint", cfg.custom.imageEndpoint);
+                cfg.custom.imageApiKey = PsAppConfig.ReadStr(cus, "imageApiKey", cfg.custom.imageApiKey);
+                cfg.custom.imageModel = PsAppConfig.ReadStr(cus, "imageModel", cfg.custom.imageModel);
+            }
+        }
+
+        JsonValue ws = root.Get("workspace");
+        if (ws != null && ws.IsObject()) {
+            cfg.workspace.defaultWidth = PsAppConfig.ReadInt(ws, "defaultWidth", cfg.workspace.defaultWidth);
+            cfg.workspace.defaultHeight = PsAppConfig.ReadInt(ws, "defaultHeight", cfg.workspace.defaultHeight);
+            cfg.workspace.tileSize = PsAppConfig.ReadInt(ws, "tileSize", cfg.workspace.tileSize);
+            cfg.workspace.maxHistorySteps = PsAppConfig.ReadInt(ws, "maxHistorySteps", cfg.workspace.maxHistorySteps);
+        }
+        return cfg;
+    }
+
+    public bool Save() {
+        if (!Directory.Exists("config")) {
+            Directory.CreateDirectory("config");
+        }
+        JsonValue root = JsonValue.NewObject();
+        JsonValue ai = JsonValue.NewObject();
+        ai.Set("mode", JsonValue.NewStr(this.aiMode));
+
+        JsonValue off = JsonValue.NewObject();
+        off.Set("authEndpoint", JsonValue.NewStr(this.official.authEndpoint));
+        off.Set("accountEmail", JsonValue.NewStr(this.official.accountEmail));
+        off.Set("displayName", JsonValue.NewStr(this.official.displayName));
+        off.Set("plan", JsonValue.NewStr(this.official.plan));
+        off.Set("accessToken", JsonValue.NewStr(this.official.accessToken));
+        off.Set("chatModel", JsonValue.NewStr(this.official.chatModel));
+        off.Set("imageModel", JsonValue.NewStr(this.official.imageModel));
+        ai.Set("official", off);
+
+        JsonValue cus = JsonValue.NewObject();
+        cus.Set("chatEndpoint", JsonValue.NewStr(this.custom.chatEndpoint));
+        cus.Set("chatApiKey", JsonValue.NewStr(this.custom.chatApiKey));
+        cus.Set("chatModel", JsonValue.NewStr(this.custom.chatModel));
+        cus.Set("imageEndpoint", JsonValue.NewStr(this.custom.imageEndpoint));
+        cus.Set("imageApiKey", JsonValue.NewStr(this.custom.imageApiKey));
+        cus.Set("imageModel", JsonValue.NewStr(this.custom.imageModel));
+        ai.Set("custom", cus);
+        root.Set("ai", ai);
+
+        JsonValue ws = JsonValue.NewObject();
+        ws.Set("defaultWidth", JsonValue.NewInt(this.workspace.defaultWidth));
+        ws.Set("defaultHeight", JsonValue.NewInt(this.workspace.defaultHeight));
+        ws.Set("tileSize", JsonValue.NewInt(this.workspace.tileSize));
+        ws.Set("maxHistorySteps", JsonValue.NewInt(this.workspace.maxHistorySteps));
+        root.Set("workspace", ws);
+
+        File.WriteAllText(PsAppConfig.ConfigPath(), root.PrettyToJson());
+        return true;
+    }
+
+    static string ReadStr(JsonValue obj, string key, string fallback) {
+        JsonValue v = obj.Get(key);
+        if (v == null || !v.IsString()) { return fallback; }
+        return v.strVal != null ? v.strVal : fallback;
+    }
+
+    static int ReadInt(JsonValue obj, string key, int fallback) {
+        JsonValue v = obj.Get(key);
+        if (v == null || !v.IsNumber()) { return fallback; }
+        return (int)v.numI;
+    }
+}

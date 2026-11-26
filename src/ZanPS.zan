@@ -1,0 +1,317 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+using Gui.Component;
+using Gui.Widget;
+using ZanPS.Config;
+using ZanPS.Engine;
+using ZanPS.Ui;
+
+namespace ZanPS;
+
+// ZanPS 主窗口：Adobe Photoshop 经典暗色四区布局 + DockHost 可停靠面板 + 双模式 AI 配置。
+partial class ZanPS : Form {
+    static void Main() {
+        new ZanPS().Show();
+        Cleanup();
+    }
+
+    static Form ui;
+    static PsAppConfig appConfig;
+    static PsEditorState editorState;
+    static DockHost dockHost;
+    static PsCanvasControl canvasView;
+    static PsRightPanels rightPanels;
+
+    static List<Button> toolButtons;
+    static List<string> toolIds;
+    static Label optToolLabel;
+    static Label optBrushValLabel;
+    static Button optClearSelBtn;
+    static Control fgSwatch;
+    static Control bgSwatch;
+
+    static void OnLoad(Form form) {
+        ui = form;
+        App app = form.GetApp();
+        app.SetDark(true);
+        app.EnableSkins(1);
+        Gui.ThemeSettings.Enable(app);
+        Gui.Backend.UiDriver.Enable(app);
+
+        appConfig = PsAppConfig.Load();
+        editorState = new PsEditorState();
+        editorState.docWidth = appConfig.workspace.defaultWidth;
+        editorState.docHeight = appConfig.workspace.defaultHeight;
+
+        BuildOptionsBar();
+        BuildLeftToolbox();
+        BuildDockWorkspace(form);
+        RefreshStatusAndUi();
+        form.OnExit(Cleanup);
+    }
+
+    static void Cleanup() {
+        if (canvasView != null) {
+            canvasView.DisposeResources();
+            canvasView = null;
+        }
+        if (rightPanels != null) {
+            rightPanels.DisposeResources();
+            rightPanels = null;
+        }
+        dockHost = null;
+        toolButtons = null;
+        toolIds = null;
+        optToolLabel = null;
+        optBrushValLabel = null;
+        optClearSelBtn = null;
+        fgSwatch = null;
+        bgSwatch = null;
+        appConfig = null;
+        editorState = null;
+        ui = null;
+    }
+
+    static void BuildOptionsBar() {
+        Panel bar = (Panel)ui.Ctl("OptionsBar");
+        if (bar == null) { return; }
+        bar.RemoveAll();
+
+        optToolLabel = new Label { Text = "画笔 (B)", Class = "small" };
+        optToolLabel.SetProp("style", "min-width:96px;");
+        bar.Add(optToolLabel);
+
+        Label szLbl = new Label { Text = "大小:", Class = "secondary small" };
+        Button szDec = new Button("-") { Class = "tiny secondary" };
+        szDec.Click.Add(OnBrushSizeDec);
+        optBrushValLabel = new Label { Text = "24 px", Class = "small" };
+        Button szInc = new Button("+") { Class = "tiny secondary" };
+        szInc.Click.Add(OnBrushSizeInc);
+        bar.Add(szLbl);
+        bar.Add(szDec);
+        bar.Add(optBrushValLabel);
+        bar.Add(szInc);
+
+        Button zoomOut = new Button("缩小") { Class = "tiny ghost" };
+        zoomOut.Click.Add(OnZoomOut);
+        Button zoomFit = new Button("适合屏幕 (Ctrl+0)") { Class = "tiny secondary" };
+        zoomFit.Click.Add(OnZoomFit);
+        Button zoomIn = new Button("放大") { Class = "tiny ghost" };
+        zoomIn.Click.Add(OnZoomIn);
+        bar.Add(zoomOut);
+        bar.Add(zoomFit);
+        bar.Add(zoomIn);
+
+        optClearSelBtn = new Button("取消选区 (Ctrl+D)") { Class = "tiny ghost" };
+        optClearSelBtn.Click.Add(OnClearSelection);
+        bar.Add(optClearSelBtn);
+
+        Control spacer = new Control("opt-spacer");
+        spacer.SetProp("style", "flex:1;min-width:0;");
+        bar.Add(spacer);
+
+        Button aiFillBtn = new Button("✦ AI 生成式填充") { Class = "tiny primary" };
+        aiFillBtn.Click.Add(OnQuickAiBar);
+        bar.Add(aiFillBtn);
+    }
+
+    static void BuildLeftToolbox() {
+        Panel box = (Panel)ui.Ctl("LeftToolbox");
+        if (box == null) { return; }
+        box.RemoveAll();
+        toolButtons = new List<Button>();
+        toolIds = new List<string>();
+
+        List<PsToolInfo> tools = PsToolInfo.StandardTools();
+        for (int i = 0; i < tools.Count; i = i + 1) {
+            PsToolInfo t = tools[i];
+            Button b = new Button(t.shortcut) { Class = "tiny secondary" };
+            b.Tip = t.name + " (" + t.shortcut + ")";
+            b.SetProp("style", "width:40px;height:28px;padding:0;");
+            PsToolSelectAction act = new PsToolSelectAction(t.id);
+            b.Click.Add(act.Invoke);
+            toolButtons.Add(b);
+            toolIds.Add(t.id);
+            box.Add(b);
+        }
+
+        Control spacer = new Control("tool-spacer");
+        spacer.SetProp("style", "flex:1;min-height:0;");
+        box.Add(spacer);
+
+        // 前景色 / 背景色双色块（PS 经典左下角色块）
+        fgSwatch = new Control("fg-swatch");
+        fgSwatch.Tip = "前景色";
+        fgSwatch.SetProp("style", "width:28px;height:24px;border-radius:4px;border:1px solid #9ca3af;background:#18181b;");
+        bgSwatch = new Control("bg-swatch");
+        bgSwatch.Tip = "背景色";
+        bgSwatch.SetProp("style", "width:28px;height:18px;border-radius:4px;border:1px solid #6b7280;background:#ffffff;");
+        box.Add(fgSwatch);
+        box.Add(bgSwatch);
+
+        Button swapMini = new Button("⇄") { Class = "tiny ghost" };
+        swapMini.Tip = "交换前景/背景色 (X)";
+        swapMini.SetProp("style", "width:40px;height:24px;padding:0;");
+        swapMini.Click.Add(OnSwapColors);
+        box.Add(swapMini);
+    }
+
+    static void BuildDockWorkspace(Form form) {
+        Panel wrap = (Panel)ui.Ctl("DockContainer");
+        if (wrap == null) { return; }
+        wrap.RemoveAll();
+
+        dockHost = new DockHost();
+        dockHost.SetProp("style", "flex:1;min-width:0;min-height:0;");
+        dockHost.SetCenterReserve(45, 50);
+        dockHost.SetSideExtent(DockSide.Right(), form.GetApp().Scale(340));
+
+        canvasView = new PsCanvasControl(editorState);
+        canvasView.onStatusChanged = RefreshStatusAndUi;
+
+        rightPanels = new PsRightPanels(editorState, appConfig, RefreshStatusAndUi);
+        Panel layersPanel = rightPanels.BuildLayersPanel();
+        Panel aiPanel = rightPanels.BuildAiPanel();
+        Panel colorPanel = rightPanels.BuildColorAndHistoryPanel();
+
+        dockHost.RegisterFixed("canvas", "画布");
+        dockHost.Register("ai", "AI 创作助手", DockSide.Right(), true, true);
+        dockHost.Register("layers", "图层", DockSide.Right(), true, true);
+        dockHost.Register("color", "颜色与历史", DockSide.Right(), true, false);
+
+        dockHost.SetContent("canvas", canvasView);
+        dockHost.SetContent("ai", aiPanel);
+        dockHost.SetContent("layers", layersPanel);
+        dockHost.SetContent("color", colorPanel);
+
+        dockHost.ContentRoot("canvas")?.SetProp("style", "display:flex;flex-direction:column;");
+        dockHost.ContentRoot("ai")?.SetProp("style", "display:flex;flex-direction:column;");
+        dockHost.ContentRoot("layers")?.SetProp("style", "display:flex;flex-direction:column;");
+        dockHost.ContentRoot("color")?.SetProp("style", "display:flex;flex-direction:column;");
+
+        wrap.Add(dockHost);
+
+        Modal modal = rightPanels.BuildSettingsModal();
+        if (form.docRoot != null) {
+            form.docRoot.Add(modal);
+        } else {
+            form.Add(modal);
+        }
+    }
+
+    static void OnHeaderCommand() {
+        ToolStrip header = (ToolStrip)ui.Ctl("TopHeader");
+        if (header == null) { return; }
+        int idx = header.LastIndex();
+        if (idx == 0) {
+            canvasView.InitDemoDocument(editorState.docWidth, editorState.docHeight);
+            editorState.hasSelection = false;
+            editorState.history.Add(new PsHistoryEntry("重置画布", "刚刚", false));
+            editorState.historyIndex = editorState.history.Count - 1;
+            rightPanels.RefreshHistory();
+            RefreshStatusAndUi();
+        } else if (idx == 1) {
+            Bar().SetText(0, "M1 将支持打开 PNG/JPG/BMP/PSD 图片");
+        } else if (idx == 2) {
+            Bar().SetText(0, "M1 将支持导出 PNG/JPG/WebP");
+        } else if (idx == 4) {
+            Bar().SetText(0, "M1 将接入瓦片级 Undo/Redo");
+        } else if (idx == 5) {
+            OnZoomFit();
+        } else if (idx == 7) {
+            dockHost.Focus("ai");
+            rightPanels.SendAiCommand("打开 AI 创作助手：请描述修图或生成填充需求");
+        } else if (idx == 8) {
+            rightPanels.OpenSettings();
+        }
+    }
+
+    public static void SelectTool(string toolId) {
+        editorState.activeTool = toolId;
+        RefreshStatusAndUi();
+        ui.GetApp().RequestRedraw();
+    }
+
+    static void OnBrushSizeDec() {
+        editorState.brushSize = Math.Max(2, editorState.brushSize - 4);
+        RefreshStatusAndUi();
+    }
+
+    static void OnBrushSizeInc() {
+        editorState.brushSize = Math.Min(256, editorState.brushSize + 4);
+        RefreshStatusAndUi();
+    }
+
+    static void OnZoomOut() {
+        canvasView.SetZoomPercent(editorState.zoomPercent - 20);
+    }
+
+    static void OnZoomIn() {
+        canvasView.SetZoomPercent(editorState.zoomPercent + 20);
+    }
+
+    static void OnZoomFit() {
+        canvasView.FitToViewport();
+    }
+
+    static void OnClearSelection() {
+        editorState.hasSelection = false;
+        RefreshStatusAndUi();
+        ui.GetApp().RequestRedraw();
+    }
+
+    static void OnSwapColors() {
+        editorState.SwapColors();
+        if (rightPanels != null && rightPanels.colorPicker != null) {
+            rightPanels.colorPicker.SetColor(editorState.fgColor);
+        }
+        RefreshStatusAndUi();
+    }
+
+    static void OnQuickAiBar() {
+        if (dockHost != null) { dockHost.Focus("ai"); }
+        if (rightPanels != null) {
+            rightPanels.SendAiCommand("快速执行：对当前选中区域/图层应用 AI 润色");
+        }
+    }
+
+    static void RefreshStatusAndUi() {
+        if (toolButtons != null && toolIds != null) {
+            for (int i = 0; i < toolIds.Count; i = i + 1) {
+                bool active = toolIds[i] == editorState.activeTool;
+                toolButtons[i].Class = active ? "tiny primary" : "tiny secondary";
+            }
+        }
+        if (optToolLabel != null) {
+            optToolLabel.Text = PsToolInfo.DisplayName(editorState.activeTool);
+        }
+        if (optBrushValLabel != null) {
+            optBrushValLabel.Text = Convert.ToString(editorState.brushSize) + " px";
+        }
+        StatusBar sb = Bar();
+        if (sb != null) {
+            sb.SetText(0, Convert.ToString(editorState.zoomPercent) + "%");
+            sb.SetText(1, Convert.ToString(editorState.docWidth) + "×" + Convert.ToString(editorState.docHeight) + " px");
+            sb.SetText(2, PsToolInfo.DisplayName(editorState.activeTool));
+            sb.SetText(3, "X:" + Convert.ToString(editorState.cursorDocX) + " Y:" + Convert.ToString(editorState.cursorDocY));
+            sb.SetText(4, appConfig.ActiveStatusLabel());
+        }
+    }
+
+    static StatusBar Bar() {
+        return (StatusBar)ui.Ctl("MainStatusBar");
+    }
+}
+
+class PsToolSelectAction {
+    string toolId;
+
+    public PsToolSelectAction(string toolId) {
+        this.toolId = toolId;
+    }
+
+    public void Invoke() {
+        ZanPS.SelectTool(this.toolId);
+    }
+}

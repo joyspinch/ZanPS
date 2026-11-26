@@ -1,0 +1,157 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+// 对齐 Adobe Photoshop 工具栏习惯与快捷键。
+public class PsToolId {
+    public static string Move() { return "move"; }         // V
+    public static string Marquee() { return "marquee"; }   // M
+    public static string Lasso() { return "lasso"; }       // L
+    public static string Wand() { return "wand"; }         // W (魔棒/AI主体选择)
+    public static string Crop() { return "crop"; }         // C
+    public static string Eyedropper() { return "eyedropper"; } // I
+    public static string Brush() { return "brush"; }       // B
+    public static string Eraser() { return "eraser"; }     // E
+    public static string Fill() { return "fill"; }         // G
+    public static string Text() { return "text"; }         // T
+    public static string Hand() { return "hand"; }         // H (或 Space 临时)
+    public static string Zoom() { return "zoom"; }         // Z
+}
+
+public class PsToolInfo {
+    public string id;
+    public string name;
+    public string shortcut;
+    public string icon;
+
+    public PsToolInfo(string id, string name, string shortcut, string icon) {
+        this.id = id;
+        this.name = name;
+        this.shortcut = shortcut;
+        this.icon = icon;
+    }
+
+    public static List<PsToolInfo> StandardTools() {
+        List<PsToolInfo> list = new List<PsToolInfo>();
+        list.Add(new PsToolInfo(PsToolId.Move(), "移动", "V", "move"));
+        list.Add(new PsToolInfo(PsToolId.Marquee(), "矩形选框", "M", "square"));
+        list.Add(new PsToolInfo(PsToolId.Lasso(), "套索", "L", "edit-3"));
+        list.Add(new PsToolInfo(PsToolId.Wand(), "AI魔棒", "W", "star"));
+        list.Add(new PsToolInfo(PsToolId.Crop(), "裁剪", "C", "crop"));
+        list.Add(new PsToolInfo(PsToolId.Eyedropper(), "吸管", "I", "droplet"));
+        list.Add(new PsToolInfo(PsToolId.Brush(), "画笔", "B", "edit-2"));
+        list.Add(new PsToolInfo(PsToolId.Eraser(), "橡皮擦", "E", "delete"));
+        list.Add(new PsToolInfo(PsToolId.Fill(), "油漆桶", "G", "layers"));
+        list.Add(new PsToolInfo(PsToolId.Text(), "文字", "T", "type"));
+        list.Add(new PsToolInfo(PsToolId.Hand(), "抓手", "H", "hand"));
+        list.Add(new PsToolInfo(PsToolId.Zoom(), "缩放", "Z", "zoom-in"));
+        return list;
+    }
+
+    public static string DisplayName(string toolId) {
+        List<PsToolInfo> list = PsToolInfo.StandardTools();
+        for (int i = 0; i < list.Count; i = i + 1) {
+            if (list[i].id == toolId) {
+                return list[i].name + " (" + list[i].shortcut + ")";
+            }
+        }
+        return toolId;
+    }
+}
+
+public class PsLayerMeta {
+    public string id;
+    public string name;
+    public string blendMode;
+    public int opacity; // 0..100
+    public bool visible;
+    public bool locked;
+
+    public PsLayerMeta(string id, string name) {
+        this.id = id;
+        this.name = name;
+        this.blendMode = "正常 (Normal)";
+        this.opacity = 100;
+        this.visible = true;
+        this.locked = false;
+    }
+}
+
+public class PsHistoryEntry {
+    public string actionName;
+    public string timestamp;
+    public bool isAi;
+
+    public PsHistoryEntry(string actionName, string timestamp, bool isAi) {
+        this.actionName = actionName;
+        this.timestamp = timestamp;
+        this.isAi = isAi;
+    }
+}
+
+public class PsEditorState {
+    public string docName;
+    public int docWidth;
+    public int docHeight;
+    public int zoomPercent;
+    public string activeTool;
+    public int brushSize;
+    public int brushHardness;
+    public int brushOpacity;
+    public int fgColor;
+    public int bgColor;
+    public int cursorDocX;
+    public int cursorDocY;
+    public bool cursorInside;
+    public bool hasSelection;
+    public int selX;
+    public int selY;
+    public int selW;
+    public int selH;
+    public List<PsLayerMeta> layers;
+    public int activeLayerIndex;
+    public List<PsHistoryEntry> history;
+    public int historyIndex;
+
+    public PsEditorState() {
+        this.docName = "未命名-1.zps";
+        this.docWidth = 1280;
+        this.docHeight = 800;
+        this.zoomPercent = 100;
+        this.activeTool = PsToolId.Brush();
+        this.brushSize = 24;
+        this.brushHardness = 80;
+        this.brushOpacity = 100;
+        this.fgColor = 0xFF18181B;
+        this.bgColor = 0xFFFFFFFF;
+        this.cursorDocX = 0;
+        this.cursorDocY = 0;
+        this.cursorInside = false;
+        this.hasSelection = false;
+        this.selX = 0;
+        this.selY = 0;
+        this.selW = 0;
+        this.selH = 0;
+        this.layers = new List<PsLayerMeta>();
+        PsLayerMeta bg = new PsLayerMeta("layer-0", "背景");
+        PsLayerMeta l1 = new PsLayerMeta("layer-1", "图层 1 (AI 润色)");
+        this.layers.Add(l1);
+        this.layers.Add(bg);
+        this.activeLayerIndex = 0;
+        this.history = new List<PsHistoryEntry>();
+        this.history.Add(new PsHistoryEntry("新建画布 1280×800", "初始", false));
+        this.historyIndex = 0;
+    }
+
+    public void SwapColors() {
+        int tmp = this.fgColor;
+        this.fgColor = this.bgColor;
+        this.bgColor = tmp;
+    }
+
+    public void ResetColors() {
+        this.fgColor = 0xFF000000;
+        this.bgColor = 0xFFFFFFFF;
+    }
+}
