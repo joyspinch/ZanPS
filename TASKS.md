@@ -4,6 +4,4 @@
 
 ## 结构性里程碑
 
-- [ ] **M2-1**：接入 `Zan.Ai` `ToolAgent` + `ToolRegistry`，实现自然语言多步修图（全步进 HistoryStack）
-- [ ] **M2-2**：双模式 AI 账号与模型配置弹窗（支持官方账户登录态 + 用户自定义 OpenAI 兼容 Endpoint/Key）
-- [ ] **M3-1**：选区上下文悬浮条（Generative Fill / AI 消除 / 智能抠图），基于 `Zan.Net` 对接图像生成与局部重绘 API
+- [ ] **M3-1**：选区上下文悬浮条（Generative Fill / AI 消除 / 智能抠图），基于 `Zan.Net` 对接图像生成与重绘 API

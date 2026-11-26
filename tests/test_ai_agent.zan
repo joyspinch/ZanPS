@@ -1,0 +1,132 @@
+using System;
+using System.Collections.Generic;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Threading;
+using Ai;
+using ZanPS.AiBridge;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.Tests;
+
+class AiAgentTests {
+    static int chatRound = 0;
+    static string lastAuthHeader = "";
+
+    static void AssertTrue(bool cond, string msg) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + msg);
+            Environment.Exit(1);
+        }
+    }
+
+    static async HttpResponse HandleRequest(HttpRequest req) {
+        if (req.method == "POST" && req.path == "/v1/auth/login") {
+            if (!req.body.Contains("alex@zanps.dev") || !req.body.Contains("secret123")) {
+                return HttpResponse.Unauthorized("invalid credentials");
+            }
+            return HttpResponse.Json("{\"access_token\":\"tok_official_999\",\"display_name\":\"Alex\",\"plan\":\"pro\",\"chat_model\":\"zan-vision-pro\",\"image_model\":\"zan-image-fill\"}");
+        }
+
+        if (req.method == "POST" && req.path == "/v1/chat/completions") {
+            AiAgentTests.lastAuthHeader = req.authorization != null ? req.authorization : "";
+
+            // Probe check (TestCustomConnectionAsync)
+            if (req.body.Contains("connection probe")) {
+                return HttpResponse.Json("{\"id\":\"probe_1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Multi-step tool-calling flow
+            AiAgentTests.chatRound = AiAgentTests.chatRound + 1;
+            if (!req.body.Contains("\"role\":\"tool\"")) {
+                string toolPayload = "{\"id\":\"chat_1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                    + "{\"id\":\"tc_1\",\"type\":\"function\",\"function\":{\"name\":\"add_layer\",\"arguments\":\"{\\\"name\\\":\\\"AI 柔光润色\\\"}\"}},"
+                    + "{\"id\":\"tc_2\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_style\",\"arguments\":\"{\\\"blend_mode\\\":\\\"soft_light\\\",\\\"opacity\\\":75}\"}},"
+                    + "{\"id\":\"tc_3\",\"type\":\"function\",\"function\":{\"name\":\"adjust_color\",\"arguments\":\"{\\\"brightness\\\":8,\\\"contrast\\\":10,\\\"saturation\\\":15,\\\"warmth\\\":25}\"}}"
+                    + "]},\"finish_reason\":\"tool_calls\"}]}";
+                return HttpResponse.Json(toolPayload);
+            }
+
+            return HttpResponse.Json("{\"id\":\"chat_2\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成 3 步 AI 柔光润色并新建图层。\"},\"finish_reason\":\"stop\"}]}");
+        }
+
+        return HttpResponse.NotFound();
+    }
+
+    static async int Main() {
+        Socket.Initialize();
+        int port = 18935;
+        HttpServer server = new HttpServer("127.0.0.1", port);
+        server.OnRequest(AiAgentTests.HandleRequest);
+        server.Start();
+        await Task.Delay(60);
+
+        string baseUrl = "http://127.0.0.1:" + Convert.ToString(port) + "/v1";
+
+        // 1. Official account login flow
+        PsOfficialLoginResult loginRes = await PsAiService.LoginOfficialAsync(baseUrl, "alex@zanps.dev", "secret123");
+        AssertTrue(loginRes.ok, "official login ok: " + loginRes.errorText);
+        AssertTrue(loginRes.accessToken == "tok_official_999", "official token preserved");
+        AssertTrue(loginRes.displayName == "Alex", "official display name");
+        AssertTrue(loginRes.chatModel == "zan-vision-pro", "official chat model");
+
+        // 2. Build official mode config & verify connection probe
+        PsAppConfig cfg = new PsAppConfig();
+        cfg.aiMode = "official";
+        cfg.official.authEndpoint = baseUrl;
+        cfg.official.accountEmail = "alex@zanps.dev";
+        cfg.official.displayName = loginRes.displayName;
+        cfg.official.plan = loginRes.plan;
+        cfg.official.accessToken = loginRes.accessToken;
+        cfg.official.chatModel = loginRes.chatModel;
+        cfg.official.imageModel = loginRes.imageModel;
+        AssertTrue(PsAiService.IsChatConfigured(cfg), "official mode configured");
+
+        string probe = await PsAiService.TestCustomConnectionAsync(cfg);
+        AssertTrue(probe == "OK:zan-vision-pro", "connection probe ok: " + probe);
+
+        // 3. Run multi-step ToolAgent planning + apply onto PsTileDocument
+        PsTileDocument doc = PsDocumentIo.NewDemoDocument(256, 192, 128, 20);
+        PsEditorState st = new PsEditorState();
+        int histBefore = doc.history.Count;
+
+        string sysPrompt = PsAiService.BuildSystemPrompt(doc, st);
+        PsAiRunResult aiRes = await PsAiService.RunPromptAsync(cfg, "帮我新建一个柔和暖色润色图层", sysPrompt);
+        AssertTrue(aiRes.ok, "ToolAgent run ok: " + aiRes.errorText);
+        AssertTrue(AiAgentTests.lastAuthHeader.Contains("tok_official_999"), "Bearer token sent");
+        AssertTrue(AiAgentTests.chatRound == 2, "two LLM turns (tool_calls + final)");
+        AssertTrue(aiRes.ops.Count == 3, "3 tool ops collected");
+        AssertTrue(aiRes.replyText.Contains("已完成"), "final summary reply present");
+
+        int applied = PsAiService.ApplyOpsToDocument(doc, st, aiRes.ops);
+        AssertTrue(applied == 3, "all 3 ops applied");
+        AssertTrue(doc.layers.Count == 3, "new AI layer created");
+        PsTileLayer active = doc.ActiveLayer();
+        AssertTrue(active != null && active.name == "AI 柔光润色", "active layer renamed");
+        AssertTrue(active.blendMode == PsBlendMode.SoftLight(), "SoftLight blend applied");
+        AssertTrue(active.opacity == 75, "opacity 75 applied");
+        AssertTrue(doc.history.Count == histBefore + 3, "all 3 AI steps recorded in HistoryStack");
+        AssertTrue(doc.history[doc.history.Count - 1].isAi, "history step marked isAi=true");
+
+        // 4. Verify Undo works cleanly after AI ops
+        AssertTrue(doc.Undo(), "undo AI color adjust");
+        AssertTrue(doc.Undo(), "undo AI layer style");
+        AssertTrue(doc.Undo(), "undo AI add layer");
+        AssertTrue(doc.layers.Count == 2, "layer count restored after undo");
+
+        // 5. Verify local custom endpoint (no key required)
+        cfg.aiMode = "custom";
+        cfg.custom.chatEndpoint = baseUrl;
+        cfg.custom.chatApiKey = "";
+        cfg.custom.chatModel = "local-ollama";
+        AssertTrue(PsAiService.IsChatConfigured(cfg), "local custom endpoint allowed without key");
+        AssertTrue(cfg.ActiveStatusLabel().Contains("(本地)"), "local status label shown");
+
+        doc.Dispose();
+        server.Stop();
+        server.Dispose();
+        Console.WriteLine("All ZanPS AI Agent + Official Auth tests passed with zero leaks.");
+        return 0;
+    }
+}

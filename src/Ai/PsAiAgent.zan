@@ -1,0 +1,487 @@
+using System;
+using System.Collections.Generic;
+using System.Json;
+using System.Net.External;
+using System.Net.Http;
+using System.Net.Http.Client;
+using System.Net.Sockets;
+using Ai;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.AiBridge;
+
+// 结构化修图指令：由 ToolAgent 在后台线程收集，最终在 UI 线程原子应用到 PsTileDocument。
+public class PsAiOp {
+    public string op;
+    public string strArg;
+    public int intArg1;
+    public int intArg2;
+    public int intArg3;
+    public int intArg4;
+
+    public PsAiOp(string op) {
+        this.op = op;
+        this.strArg = "";
+        this.intArg1 = 0;
+        this.intArg2 = 0;
+        this.intArg3 = 0;
+        this.intArg4 = 0;
+    }
+}
+
+public class PsAiRunResult {
+    public bool ok;
+    public string replyText;
+    public string errorText;
+    public List<PsAiOp> ops;
+    public List<string> toolNotes;
+
+    public PsAiRunResult() {
+        this.ok = false;
+        this.replyText = "";
+        this.errorText = "";
+        this.ops = new List<PsAiOp>();
+        this.toolNotes = new List<string>();
+    }
+}
+
+public class PsOfficialLoginResult {
+    public bool ok;
+    public string errorText;
+    public string accessToken;
+    public string displayName;
+    public string plan;
+    public string chatModel;
+    public string imageModel;
+
+    public PsOfficialLoginResult() {
+        this.ok = false;
+        this.errorText = "";
+        this.accessToken = "";
+        this.displayName = "";
+        this.plan = "free";
+        this.chatModel = "";
+        this.imageModel = "";
+    }
+}
+
+// PS 工具集规划器：向 Zan.Ai ToolRegistry 注册 7 个图像编辑工具并将调用收集为 PsAiOp 队列。
+public class PsAiPlanner {
+    public List<PsAiOp> ops;
+    public List<string> notes;
+
+    public PsAiPlanner() {
+        this.ops = new List<PsAiOp>();
+        this.notes = new List<string>();
+    }
+
+    public ToolRegistry BuildRegistry() {
+        ToolRegistry reg = new ToolRegistry();
+        reg.SetMaxCalls(8);
+
+        reg.RegisterSync(
+            new AiTool("add_layer", "新建一个透明图层并设为当前活动图层",
+                "{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\",\"description\":\"新图层名称\"}},\"required\":[\"name\"]}"),
+            this.ToolAddLayer);
+
+        reg.RegisterSync(
+            new AiTool("set_layer_style", "设置当前活动图层的混合模式与不透明度",
+                "{\"type\":\"object\",\"properties\":{\"blend_mode\":{\"type\":\"string\",\"description\":\"normal|multiply|screen|overlay|soft_light|darken|lighten\"},\"opacity\":{\"type\":\"integer\",\"description\":\"0..100\"}}}"),
+            this.ToolSetLayerStyle);
+
+        reg.RegisterSync(
+            new AiTool("adjust_color", "对当前图层（若有选区则仅对选区内）执行非破坏调色",
+                "{\"type\":\"object\",\"properties\":{\"brightness\":{\"type\":\"integer\",\"description\":\"-100..100\"},\"contrast\":{\"type\":\"integer\",\"description\":\"-100..100\"},\"saturation\":{\"type\":\"integer\",\"description\":\"-100..100\"},\"warmth\":{\"type\":\"integer\",\"description\":\"-100..100 (正值暖色，负值冷色)\"}}}"),
+            this.ToolAdjustColor);
+
+        reg.RegisterSync(
+            new AiTool("gaussian_blur", "对当前图层应用高斯模糊",
+                "{\"type\":\"object\",\"properties\":{\"radius\":{\"type\":\"integer\",\"description\":\"模糊半径 1..32 像素\"}},\"required\":[\"radius\"]}"),
+            this.ToolGaussianBlur);
+
+        reg.RegisterSync(
+            new AiTool("flood_fill", "从指定坐标对当前图层执行魔棒容差泛洪填色",
+                "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"hex_color\":{\"type\":\"string\",\"description\":\"#RRGGBB\"},\"tolerance\":{\"type\":\"integer\",\"description\":\"0..128\"}},\"required\":[\"x\",\"y\",\"hex_color\"]}"),
+            this.ToolFloodFill);
+
+        reg.RegisterSync(
+            new AiTool("magic_wand_select", "从指定坐标执行魔棒选区并可选羽化边缘",
+                "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"integer\"},\"y\":{\"type\":\"integer\"},\"tolerance\":{\"type\":\"integer\",\"description\":\"0..128\"},\"feather_radius\":{\"type\":\"integer\",\"description\":\"0..24\"}},\"required\":[\"x\",\"y\"]}"),
+            this.ToolMagicWand);
+
+        reg.RegisterSync(
+            new AiTool("undo_last", "撤销最近 N 步操作",
+                "{\"type\":\"object\",\"properties\":{\"steps\":{\"type\":\"integer\",\"description\":\"撤销步数，默认 1\"}}}"),
+            this.ToolUndo);
+
+        return reg;
+    }
+
+    string ToolAddLayer(Dictionary<string, string> args) {
+        string nm = GetStr(args, "name", "AI 图层");
+        PsAiOp op = new PsAiOp("add_layer");
+        op.strArg = nm;
+        this.ops.Add(op);
+        this.notes.Add("新建图层: " + nm);
+        return "{\"ok\":true,\"layer\":\"" + nm + "\"}";
+    }
+
+    string ToolSetLayerStyle(Dictionary<string, string> args) {
+        string bm = GetStr(args, "blend_mode", "normal").ToLower();
+        int opVal = Clamp(GetInt(args, "opacity", 100), 0, 100);
+        int mode = PsBlendMode.Normal();
+        if (bm == "multiply") { mode = PsBlendMode.Multiply(); }
+        else if (bm == "screen") { mode = PsBlendMode.Screen(); }
+        else if (bm == "overlay") { mode = PsBlendMode.Overlay(); }
+        else if (bm == "soft_light" || bm == "softlight") { mode = PsBlendMode.SoftLight(); }
+        else if (bm == "darken") { mode = PsBlendMode.Darken(); }
+        else if (bm == "lighten") { mode = PsBlendMode.Lighten(); }
+
+        PsAiOp op = new PsAiOp("set_layer_style");
+        op.strArg = bm;
+        op.intArg1 = mode;
+        op.intArg2 = opVal;
+        this.ops.Add(op);
+        this.notes.Add("图层样式: " + bm + " " + Convert.ToString(opVal) + "%");
+        return "{\"ok\":true,\"blend_mode\":\"" + bm + "\",\"opacity\":" + Convert.ToString(opVal) + "}";
+    }
+
+    string ToolAdjustColor(Dictionary<string, string> args) {
+        int bri = Clamp(GetInt(args, "brightness", 0), -100, 100);
+        int con = Clamp(GetInt(args, "contrast", 0), -100, 100);
+        int sat = Clamp(GetInt(args, "saturation", 0), -100, 100);
+        int wrm = Clamp(GetInt(args, "warmth", 0), -100, 100);
+        PsAiOp op = new PsAiOp("adjust_color");
+        op.intArg1 = bri;
+        op.intArg2 = con;
+        op.intArg3 = sat;
+        op.intArg4 = wrm;
+        this.ops.Add(op);
+        this.notes.Add("调色: 亮度" + Convert.ToString(bri) + " 对比" + Convert.ToString(con)
+            + " 饱和" + Convert.ToString(sat) + " 色温" + Convert.ToString(wrm));
+        return "{\"ok\":true}";
+    }
+
+    string ToolGaussianBlur(Dictionary<string, string> args) {
+        int r = Clamp(GetInt(args, "radius", 4), 1, 32);
+        PsAiOp op = new PsAiOp("gaussian_blur");
+        op.intArg1 = r;
+        this.ops.Add(op);
+        this.notes.Add("高斯模糊: " + Convert.ToString(r) + "px");
+        return "{\"ok\":true,\"radius\":" + Convert.ToString(r) + "}";
+    }
+
+    string ToolFloodFill(Dictionary<string, string> args) {
+        int x = GetInt(args, "x", 0);
+        int y = GetInt(args, "y", 0);
+        string hex = GetStr(args, "hex_color", "#3b82f6");
+        int tol = Clamp(GetInt(args, "tolerance", 24), 0, 128);
+        int argb = ParseHexArgb(hex);
+        PsAiOp op = new PsAiOp("flood_fill");
+        op.strArg = hex;
+        op.intArg1 = x;
+        op.intArg2 = y;
+        op.intArg3 = argb;
+        op.intArg4 = tol;
+        this.ops.Add(op);
+        this.notes.Add("填充 (" + Convert.ToString(x) + "," + Convert.ToString(y) + ") " + hex);
+        return "{\"ok\":true}";
+    }
+
+    string ToolMagicWand(Dictionary<string, string> args) {
+        int x = GetInt(args, "x", 0);
+        int y = GetInt(args, "y", 0);
+        int tol = Clamp(GetInt(args, "tolerance", 28), 0, 128);
+        int feather = Clamp(GetInt(args, "feather_radius", 0), 0, 24);
+        PsAiOp op = new PsAiOp("magic_wand_select");
+        op.intArg1 = x;
+        op.intArg2 = y;
+        op.intArg3 = tol;
+        op.intArg4 = feather;
+        this.ops.Add(op);
+        this.notes.Add("魔棒选区 (" + Convert.ToString(x) + "," + Convert.ToString(y) + ")");
+        return "{\"ok\":true}";
+    }
+
+    string ToolUndo(Dictionary<string, string> args) {
+        int steps = Clamp(GetInt(args, "steps", 1), 1, 20);
+        PsAiOp op = new PsAiOp("undo_last");
+        op.intArg1 = steps;
+        this.ops.Add(op);
+        this.notes.Add("撤销 " + Convert.ToString(steps) + " 步");
+        return "{\"ok\":true}";
+    }
+
+    static string GetStr(Dictionary<string, string> args, string key, string fallback) {
+        if (args == null || !args.ContainsKey(key)) { return fallback; }
+        string v = args[key];
+        return (v == null || v == "") ? fallback : v;
+    }
+
+    static int GetInt(Dictionary<string, string> args, string key, int fallback) {
+        if (args == null || !args.ContainsKey(key)) { return fallback; }
+        string v = args[key];
+        if (v == null || v == "") { return fallback; }
+        try { return Convert.ToInt32(v); }
+        catch (Exception ex) { return fallback; }
+    }
+
+    static int Clamp(int v, int lo, int hi) {
+        if (v < lo) { return lo; }
+        if (v > hi) { return hi; }
+        return v;
+    }
+
+    public static int ParseHexArgb(string hex) {
+        if (hex == null || hex == "") { return unchecked((int)0xFF3B82F6); }
+        string s = hex.Trim();
+        if (s.StartsWith("#")) { s = s.Substring(1); }
+        if (s.Length == 6) {
+            int r = HexByte(s.Substring(0, 2));
+            int g = HexByte(s.Substring(2, 2));
+            int b = HexByte(s.Substring(4, 2));
+            return unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b;
+        }
+        return unchecked((int)0xFF3B82F6);
+    }
+
+    static int HexByte(string two) {
+        int hi = HexNibble(two.Substring(0, 1));
+        int lo = HexNibble(two.Substring(1, 1));
+        return (hi << 4) | lo;
+    }
+
+    static int HexNibble(string ch) {
+        string lower = ch.ToLower();
+        string digits = "0123456789abcdef";
+        int idx = digits.IndexOf(lower);
+        return idx >= 0 ? idx : 0;
+    }
+}
+
+public class PsAiService {
+    public static AiConfig BuildChatConfig(PsAppConfig cfg) {
+        if (cfg == null) { return new AiConfig("", "", ""); }
+        if (cfg.aiMode == "official") {
+            return new AiConfig(cfg.official.authEndpoint, cfg.official.accessToken, cfg.official.chatModel);
+        }
+        return new AiConfig(cfg.custom.chatEndpoint, cfg.custom.chatApiKey, cfg.custom.chatModel);
+    }
+
+    public static bool IsChatConfigured(PsAppConfig cfg) {
+        if (cfg == null) { return false; }
+        if (cfg.aiMode == "official") {
+            return cfg.official.IsLoggedIn();
+        }
+        if (cfg.custom.HasChatKey()) { return true; }
+        AiEndpoint ep = AiEndpoint.Parse(cfg.custom.chatEndpoint);
+        return ep != null && ep.Local();
+    }
+
+    public static string BuildSystemPrompt(PsTileDocument doc, PsEditorState state) {
+        string w = doc != null ? Convert.ToString(doc.width) : "1280";
+        string h = doc != null ? Convert.ToString(doc.height) : "800";
+        string layerName = "无";
+        string layerCount = doc != null ? Convert.ToString(doc.layers.Count) : "0";
+        if (doc != null) {
+            PsTileLayer active = doc.ActiveLayer();
+            if (active != null) {
+                layerName = active.name;
+            }
+        }
+        string selDesc = (state != null && state.hasSelection)
+            ? ("有选区 (" + Convert.ToString(state.selX) + "," + Convert.ToString(state.selY)
+                + " " + Convert.ToString(state.selW) + "x" + Convert.ToString(state.selH) + ")")
+            : "无选区（作用于整个活动图层）";
+        return "你是 ZanPS 的智能修图副驾。画布尺寸: " + w + "x" + h
+            + "，图层数: " + layerCount + "，当前活动图层: " + layerName + "，选区状态: " + selDesc
+            + "。请优先调用工具完成用户的修图需求，最后用简练中文总结执行结果。";
+    }
+
+    public static async PsAiRunResult RunPromptAsync(PsAppConfig cfg, string userPrompt, string systemPrompt) {
+        PsAiRunResult res = new PsAiRunResult();
+        AiConfig aiCfg = PsAiService.BuildChatConfig(cfg);
+        AiClient client = new AiClient(aiCfg);
+        PsAiPlanner planner = new PsAiPlanner();
+        ToolRegistry reg = planner.BuildRegistry();
+        ToolAgent agent = new ToolAgent(client, reg);
+
+        List<AiMessage> msgs = new List<AiMessage>();
+        if (systemPrompt != null && systemPrompt != "") {
+            msgs.Add(AiMessage.System(systemPrompt));
+        }
+        msgs.Add(AiMessage.User(userPrompt));
+
+        List<AiMessage> outMsgs = await agent.Run(msgs);
+        client.Close();
+
+        if (outMsgs == null) {
+            res.ok = false;
+            res.errorText = agent.lastError != "" ? agent.lastError : client.LastError();
+            return res;
+        }
+
+        res.ok = true;
+        res.ops = planner.ops;
+        res.toolNotes = planner.notes;
+        if (outMsgs.Count > 0) {
+            AiMessage last = outMsgs[outMsgs.Count - 1];
+            res.replyText = last.content != null ? last.content : "";
+        }
+        return res;
+    }
+
+    // 在 UI 线程原子应用 AI 规划出的所有图像编辑指令，并写入 HistoryStack (isAi=true)。
+    public static int ApplyOpsToDocument(PsTileDocument doc, PsEditorState state, List<PsAiOp> ops) {
+        if (doc == null || ops == null || ops.Count == 0) { return 0; }
+        int applied = 0;
+        for (int i = 0; i < ops.Count; i = i + 1) {
+            PsAiOp op = ops[i];
+            if (op.op == "add_layer") {
+                doc.AddLayer(op.strArg);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                }
+                applied = applied + 1;
+            } else if (op.op == "set_layer_style") {
+                PsTileLayer cur = doc.ActiveLayer();
+                if (cur != null) {
+                    cur.blendMode = op.intArg1;
+                    cur.opacity = op.intArg2;
+                    doc.CommitHistory("AI 图层样式 " + op.strArg, true);
+                    applied = applied + 1;
+                }
+            } else if (op.op == "adjust_color") {
+                doc.ApplyColorAdjustActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 调色";
+                }
+                applied = applied + 1;
+            } else if (op.op == "gaussian_blur") {
+                doc.ApplyGaussianBlurActiveLayer(op.intArg1);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 高斯模糊 (" + Convert.ToString(op.intArg1) + "px)";
+                }
+                applied = applied + 1;
+            } else if (op.op == "flood_fill") {
+                int changed = doc.FloodFillActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4);
+                if (changed > 0 && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 填充 " + op.strArg;
+                }
+                applied = applied + 1;
+            } else if (op.op == "magic_wand_select") {
+                int selected = doc.SelectMagicWandActiveLayer(op.intArg1, op.intArg2, op.intArg3, true);
+                if (selected > 0) {
+                    if (op.intArg4 > 0) { doc.FeatherSelection(op.intArg4); }
+                    List<int> box = doc.SelectionBounds();
+                    if (state != null) {
+                        state.hasSelection = true;
+                        state.selX = box[0];
+                        state.selY = box[1];
+                        state.selW = box[2];
+                        state.selH = box[3];
+                    }
+                }
+                applied = applied + 1;
+            } else if (op.op == "undo_last") {
+                for (int u = 0; u < op.intArg1; u = u + 1) {
+                    doc.Undo();
+                }
+                applied = applied + 1;
+            }
+        }
+        return applied;
+    }
+
+    public static async PsOfficialLoginResult LoginOfficialAsync(string authEndpoint, string email, string password) {
+        PsOfficialLoginResult res = new PsOfficialLoginResult();
+        AiEndpoint ep = AiEndpoint.Parse(authEndpoint);
+        if (ep == null) {
+            res.errorText = "官方认证地址不合法: " + authEndpoint;
+            return res;
+        }
+        if (email == null || email.Trim() == "") {
+            res.errorText = "请输入官方账号邮箱";
+            return res;
+        }
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("email", email.Trim());
+        w.WriteProperty("password", password != null ? password : "");
+        w.WriteEndObject();
+        string payload = w.ToJson();
+
+        Socket.Initialize();
+        HttpClient http = ep.Tls()
+            ? HttpClient.CreateHttps(ep.Host(), ep.Port())
+            : new HttpClient(ep.Host(), ep.Port());
+        ExternalCallPolicy policy = ExternalCallPolicy.Default()
+            .ConnectTimeout(8000)
+            .ReadTimeout(15000)
+            .TotalTimeout(20000)
+            .Redirects(0)
+            .RetryNetwork(false);
+        if (ep.Local()) { policy.AllowLocalHttp(); }
+        http.SetCallPolicy(policy);
+        http.SetHeader("Content-Type", "application/json");
+        http.SetHeader("Accept", "application/json");
+
+        string reqPath = ep.Path() + "/auth/login";
+        try {
+            HttpResponse resp = await http.SendAsync("POST", reqPath, payload);
+            http.Close();
+            if (resp.statusCode < 200 || resp.statusCode >= 300) {
+                res.errorText = "登录失败 (HTTP " + Convert.ToString(resp.statusCode) + ")";
+                return res;
+            }
+            JsonValue root = JsonValue.Parse(resp.body);
+            if (root == null || !root.IsObject()) {
+                res.errorText = "登录响应 JSON 格式无效";
+                return res;
+            }
+            string tok = ReadJsonStr(root, "access_token", "");
+            if (tok == "") { tok = ReadJsonStr(root, "token", ""); }
+            if (tok == "") {
+                res.errorText = "登录响应缺少 access_token";
+                return res;
+            }
+            res.ok = true;
+            res.accessToken = tok;
+            res.displayName = ReadJsonStr(root, "display_name", email.Trim());
+            res.plan = ReadJsonStr(root, "plan", "pro");
+            res.chatModel = ReadJsonStr(root, "chat_model", "");
+            res.imageModel = ReadJsonStr(root, "image_model", "");
+            return res;
+        } catch (Exception ex) {
+            http.Close();
+            res.errorText = "连接官方认证服务失败: " + ex.Message;
+            return res;
+        }
+    }
+
+    public static async string TestCustomConnectionAsync(PsAppConfig cfg) {
+        AiConfig aiCfg = PsAiService.BuildChatConfig(cfg);
+        aiCfg.connectTimeoutMs = 6000;
+        aiCfg.readTimeoutMs = 15000;
+        aiCfg.totalTimeoutMs = 18000;
+        AiClient client = new AiClient(aiCfg);
+        string reply = await client.Complete("You are a connection probe.", "Reply with OK.");
+        string err = client.LastError();
+        client.Close();
+        if (reply == null) {
+            return "ERR:" + (err != "" ? err : "连接失败");
+        }
+        return "OK:" + aiCfg.model;
+    }
+
+    static string ReadJsonStr(JsonValue obj, string key, string fallback) {
+        JsonValue v = obj.Get(key);
+        if (v == null || !v.IsString()) { return fallback; }
+        return v.strVal != null ? v.strVal : fallback;
+    }
+}

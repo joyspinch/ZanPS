@@ -88,6 +88,11 @@ public class PsAppConfig {
         if (this.custom.HasChatKey()) {
             return "自定义: " + this.custom.chatModel;
         }
+        if (this.custom.chatEndpoint != null
+            && (this.custom.chatEndpoint.StartsWith("http://127.0.0.1")
+                || this.custom.chatEndpoint.StartsWith("http://localhost"))) {
+            return "自定义: " + this.custom.chatModel + " (本地)";
+        }
         return "自定义: 未配置";
     }
 
