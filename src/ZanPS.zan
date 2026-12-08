@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Gui;
 using Gui.Component;
+using Gui.Theme;
 using Gui.Widget;
 using ZanPS.AppLayer;
 using ZanPS.Config;
@@ -60,8 +61,12 @@ partial class ZanPS : Form {
         ui = form;
         App app = form.GetApp();
         app.SetDark(true);
-        if (!app.UseSkin("ps-dark")) {
-            app.EnableSkins(1);
+        ThemeSettings.Enable(app);
+        app.EnableSkins(1);
+        if (app.SkinIndexOf("graphite") >= 0) {
+            app.ApplySkinName("graphite");
+        } else if (app.SkinIndexOf("obsidian") >= 0) {
+            app.ApplySkinName("obsidian");
         }
         string existingCss = app.AppCss();
         string studioCss = PsThemeSupport.StudioCss();
@@ -252,7 +257,7 @@ partial class ZanPS : Form {
 
     static Control MakeVertDivider(int hPx) {
         Control d = new Control("ps-vsep");
-        d.SetProp("style", "width:1px;height:" + Convert.ToString(hPx) + "px;background:#444444;flex-shrink:0;margin:0 2px;");
+        d.SetProp("style", "width:1px;height:" + Convert.ToString(hPx) + "px;background:var(--divider);flex-shrink:0;margin:0 2px;");
         return d;
     }
 
@@ -266,8 +271,8 @@ partial class ZanPS : Form {
 
         bool twoCol = editorState != null && editorState.twoColumnToolbox;
         box.SetProp("style", twoCol
-            ? "min-width:0;min-height:0;width:72px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 4px;background:#2b2b2b;border-right:1px solid #191919;"
-            : "min-width:0;min-height:0;width:44px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 3px;background:#2b2b2b;border-right:1px solid #191919;");
+            ? "min-width:0;min-height:0;width:72px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 4px;background:var(--bg-secondary);border-right:1px solid var(--divider);"
+            : "min-width:0;min-height:0;width:44px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 3px;background:var(--bg-secondary);border-right:1px solid var(--divider);");
 
         Button colToggle = new Button("") {
             Class = "tiny ghost",
@@ -289,7 +294,7 @@ partial class ZanPS : Form {
         for (int i = 0; i < tools.Count; i = i + 1) {
             if (!twoCol && (i == 5 || i == 7 || i == 19)) {
                 Control sep = new Control("tool-sep");
-                sep.SetProp("style", "width:24px;height:1px;background:#3e3e3e;margin:2px 0;flex-shrink:0;");
+                sep.SetProp("style", "width:24px;height:1px;background:var(--divider);margin:2px 0;flex-shrink:0;");
                 gridWrap.Add(sep);
             }
             PsToolInfo t = tools[i];
@@ -333,10 +338,10 @@ partial class ZanPS : Form {
         canvasView.onCommandIdRequested = OnCanvasCommandId;
 
         docTabBar = new Panel();
-        docTabBar.SetProp("style", "height:26px;flex-shrink:0;display:flex;flex-direction:row;align-items:stretch;background:#1a1a1a;border-bottom:1px solid #121212;padding:0;");
+        docTabBar.SetProp("style", "height:26px;flex-shrink:0;display:flex;flex-direction:row;align-items:stretch;background:var(--bg-tertiary);border-bottom:1px solid var(--divider);padding:0;");
 
         Panel canvasHost = new Panel();
-        canvasHost.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:#1e1e1e;");
+        canvasHost.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:var(--bg-primary);");
         canvasHost.Add(docTabBar);
         canvasHost.Add(canvasView);
 
@@ -389,8 +394,8 @@ partial class ZanPS : Form {
 
             Panel tabWrap = new Panel();
             tabWrap.SetProp("style", active
-                ? "display:flex;flex-direction:row;align-items:center;background:#2b2b2b;border-top:2px solid #2680eb;border-right:1px solid #161616;flex-shrink:0;"
-                : "display:flex;flex-direction:row;align-items:center;background:#1f1f1f;border-top:2px solid transparent;border-right:1px solid #161616;flex-shrink:0;");
+                ? "display:flex;flex-direction:row;align-items:center;background:var(--bg-secondary);border-top:2px solid var(--primary);border-right:1px solid var(--divider);flex-shrink:0;"
+                : "display:flex;flex-direction:row;align-items:center;background:var(--bg-tertiary);border-top:2px solid transparent;border-right:1px solid var(--divider);flex-shrink:0;");
 
             Button switchBtn = new Button(tabText) { Class = active ? "tiny ps-tab-active" : "tiny ps-tab-idle" };
             switchBtn.SetProp("style", "height:24px;padding:0 10px;border:none;background:transparent;");
@@ -465,7 +470,7 @@ partial class ZanPS : Form {
 
     static Panel BuildContextualTaskBar() {
         Panel bar = new Panel();
-        bar.SetProp("style", "position:absolute;left:36px;right:36px;bottom:14px;display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;border-radius:4px;background:#2b2b2b;border:1px solid #484848;");
+        bar.SetProp("style", "position:absolute;left:36px;right:36px;bottom:14px;display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;border-radius:var(--radius-medium);background:var(--popup-bg);border:1px solid var(--border-primary);");
         bar.NoOverlapCheck();
 
         IconView spk = new IconView("sparkles", 15);

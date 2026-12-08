@@ -70,7 +70,7 @@ public class PsAiPanel {
 
     public Panel Build() {
         this.root = new Panel();
-        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;padding:6px;background:#262626;");
+        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;padding:6px;background:var(--bg-secondary);");
 
         Control hdr = new Control("ai-header");
         hdr.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;");
@@ -103,7 +103,7 @@ public class PsAiPanel {
 
         // 多候选变体切换条（仅在返回 n > 1 候选结果时显示，类似 PS Generative Fill 属性栏）
         this.variantRow = new Control("ai-variant-row");
-        this.variantRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;padding:3px 6px;background:#1e1e1e;border:1px solid #3c3c3c;border-radius:3px;");
+        this.variantRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;padding:3px 6px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
         Button vPrev = new Button("◀") { Class = "tiny secondary", Tip = "上一个生成变体" };
         vPrev.Click.Add(this.OnPrevVariant);
         this.variantLabel = new Label { Text = "候选 1/1", Class = "small" };

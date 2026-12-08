@@ -63,7 +63,7 @@ public class PsSettingsModal {
         contentWrap.Add(this.modeSelect);
 
         this.officialSection = new Panel();
-        this.officialSection.SetProp("style", "display:flex;flex-direction:column;gap:6px;padding:8px;background:#1e1e1e;border:1px solid #383838;border-radius:3px;");
+        this.officialSection.SetProp("style", "display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
         Label offTitle = new Label { Text = "官方账号登录", Class = "secondary small" };
         this.officialAuthEndpointIn = new Input("官方认证 Endpoint (如 https://api.zanps.example.com/v1)");
         this.officialAuthEndpointIn.Text = this.config.official.authEndpoint;
@@ -99,7 +99,7 @@ public class PsSettingsModal {
         contentWrap.Add(this.officialSection);
 
         this.customSection = new Panel();
-        this.customSection.SetProp("style", "display:flex;flex-direction:column;gap:6px;padding:8px;background:#1e1e1e;border:1px solid #383838;border-radius:3px;");
+        this.customSection.SetProp("style", "display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
         Label cusTitle = new Label { Text = "自定义 OpenAI 兼容模型 API", Class = "secondary small" };
         this.customChatEndpointIn = new Input("Chat Endpoint (如 https://api.openai.com/v1)");
         this.customChatEndpointIn.Text = this.config.custom.chatEndpoint;

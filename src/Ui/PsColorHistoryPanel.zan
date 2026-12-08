@@ -35,7 +35,7 @@ public class PsColorHistoryPanel {
         this.root.Add(this.colorPicker);
 
         this.hexReadoutLabel = new Label { Text = PsColorHistoryPanel.FormatColorReadout(this.state.fgColor), Class = "small" };
-        this.hexReadoutLabel.SetProp("style", "padding:3px 6px;background:#1a1a1a;border:1px solid #353535;border-radius:3px;color:#d4d4d8;");
+        this.hexReadoutLabel.SetProp("style", "padding:3px 6px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);color:var(--text-primary);");
         this.root.Add(this.hexReadoutLabel);
 
         int[] studioPalette = new int[] {
@@ -52,7 +52,7 @@ public class PsColorHistoryPanel {
             for (int colIdx = 0; colIdx < 6; colIdx = colIdx + 1) {
                 int sIdx = rowIdx * 6 + colIdx;
                 Button sw = new Button("") { Class = "tiny", Tip = "选择色板 " + studioHex[sIdx] };
-                sw.SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:" + studioHex[sIdx] + ";border:1px solid #4a4a4a;");
+                sw.SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:" + studioHex[sIdx] + ";border:1px solid var(--border-primary);");
                 PsSwatchPickAction sAct = new PsSwatchPickAction(this, studioPalette[sIdx]);
                 sw.Click.Add(sAct.Invoke);
                 swRow.Add(sw);
@@ -68,7 +68,7 @@ public class PsColorHistoryPanel {
         for (int rIdx = 0; rIdx < 6; rIdx = rIdx + 1) {
             Button rb = new Button("") { Class = "tiny", Tip = "最近使用色 #" + Convert.ToString(rIdx + 1) };
             rb.name = "recent-color-" + Convert.ToString(rIdx);
-            rb.SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:#18181b;border:1px solid #4a4a4a;");
+            rb.SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:#18181b;border:1px solid var(--border-primary);");
             PsRecentPickAction rAct = new PsRecentPickAction(this, rIdx);
             rb.Click.Add(rAct.Invoke);
             this.recentButtons.Add(rb);
@@ -133,7 +133,7 @@ public class PsColorHistoryPanel {
             for (int i = 0; i < n; i = i + 1) {
                 int col = this.state.recentColors[i];
                 string hx = PsColorHistoryPanel.FormatHexOnly(col);
-                this.recentButtons[i].SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:" + hx + ";border:1px solid #4a4a4a;");
+                this.recentButtons[i].SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:" + hx + ";border:1px solid var(--border-primary);");
                 this.recentButtons[i].Tip = "最近采样 " + hx;
             }
         }

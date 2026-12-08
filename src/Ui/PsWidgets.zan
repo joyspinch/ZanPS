@@ -11,51 +11,22 @@ namespace ZanPS.Ui;
 
 public delegate void PsSwatchVoidCb();
 
-// Zan Photo Studio 暗色工作室主题 CSS 与品牌微件集合：
-// 1. PsThemeSupport: 兜底注入炭灰 + 钴蓝样式表
-// 2. PsBrandBadgeControl: 左上角 [ZP] 蓝框深底徽标
+// Zan Photo Studio 主题适配 CSS 与品牌微件集合：
+// 1. PsThemeSupport: 仅补充 ZanPS 专属按钮/标签语义类，全部消费当前皮肤 CSS 变量，不覆盖全局主题
+// 2. PsBrandBadgeControl: 左上角 [ZP] 徽标
 // 3. PsColorSwatchControl: 左下角工具箱交叠前景色/背景色块（含复位黑白与交换双箭头热点）
 // 4. PsLayerThumbControl: 图层行 32×24 实时像素缩略图（透明棋盘格 + 瓦片下采样）
 public class PsThemeSupport {
     public static string StudioCss() {
         return
-            ":root {\n" +
-            "  --primary: #1473e6;\n" +
-            "  --primary-hover: #2680eb;\n" +
-            "  --primary-pressed: #0d66d0;\n" +
-            "  --primary-subtle: #1e3758;\n" +
-            "  --bg-primary: #262626;\n" +
-            "  --bg-secondary: #323232;\n" +
-            "  --bg-tertiary: #3c3c3c;\n" +
-            "  --bg-hover: #444444;\n" +
-            "  --bg-active: #1b1b1b;\n" +
-            "  --border-primary: #474747;\n" +
-            "  --border-secondary: #383838;\n" +
-            "  --border-focus: #2680eb;\n" +
-            "  --divider: #1c1c1c;\n" +
-            "  --text-primary: #e3e3e3;\n" +
-            "  --text-secondary: #b0b0b0;\n" +
-            "  --text-tertiary: #888888;\n" +
-            "}\n" +
-            "button { border-radius: 3; }\n" +
-            "button.primary:not(.outline):not(.ghost):not(.text) { background: #1473e6; border: 1 #2680eb; color: #ffffff; }\n" +
-            "button.primary:not(.outline):not(.ghost):not(.text):hover { background: #2680eb; }\n" +
-            "button.secondary { background: #363636; border: 1 #454545; color: #e3e3e3; }\n" +
-            "button.secondary:hover { background: #424242; border: 1 #555555; }\n" +
-            "button.ghost { background: transparent; border: 0; color: #d0d0d0; }\n" +
-            "button.ghost:hover { background: #3a3a3a; color: #ffffff; }\n" +
-            "button.ps-menu-btn { background: transparent; border: 0; border-radius: 2; padding: 2 7; color: #dcdcdc; }\n" +
-            "button.ps-menu-btn:hover { background: #3d3d3d; color: #ffffff; }\n" +
-            "button.ps-tool-btn { background: transparent; border: 1 transparent; border-radius: 3; color: #cccccc; }\n" +
-            "button.ps-tool-btn:hover { background: #383838; border: 1 #4a4a4a; color: #ffffff; }\n" +
-            "button.ps-tool-active { background: #1b1b1b; border: 1 #555555; border-radius: 3; color: #ffffff; }\n" +
-            "button.ps-tab-active { background: #2c2c2c; border-top: 2 #2680eb; border-left: 1 #3a3a3a; border-right: 1 #3a3a3a; border-bottom: 0; border-radius: 0; color: #f0f0f0; }\n" +
-            "button.ps-tab-idle { background: #1e1e1e; border: 0; border-radius: 0; color: #8c8c8c; }\n" +
-            "button.ps-tab-idle:hover { background: #272727; color: #cfcfcf; }\n" +
-            "contextmenu, richmenupanel { background: #2c2c2c; border: 1 #484848; border-radius: 3; color: #e3e3e3; }\n" +
-            "input, textarea, select { background: #1c1c1c; border: 1 #3e3e3e; border-radius: 3; color: #e3e3e3; }\n" +
-            "input:focus, textarea:focus, select:focus { background: #1a1a1a; border-color: #2680eb; }\n" +
-            "input:disabled, textarea:disabled, select:disabled { background: #222222; color: #606060; }\n";
+            "button.ps-menu-btn { background: transparent; border: 0; border-radius: var(--radius-small); padding: 2 7; color: var(--text-primary); }\n" +
+            "button.ps-menu-btn:hover { background: var(--bg-hover); color: var(--text-primary); }\n" +
+            "button.ps-tool-btn { background: transparent; border: 1 transparent; border-radius: var(--radius-small); color: var(--text-secondary); }\n" +
+            "button.ps-tool-btn:hover { background: var(--bg-hover); border: 1 var(--border-secondary); color: var(--text-primary); }\n" +
+            "button.ps-tool-active { background: var(--bg-active); border: 1 var(--primary); border-radius: var(--radius-small); color: var(--primary); }\n" +
+            "button.ps-tab-active { background: transparent; border: 0; border-radius: 0; color: var(--text-primary); }\n" +
+            "button.ps-tab-idle { background: transparent; border: 0; border-radius: 0; color: var(--text-secondary); }\n" +
+            "button.ps-tab-idle:hover { background: var(--bg-hover); color: var(--text-primary); }\n";
     }
 }
 
@@ -136,7 +107,7 @@ public class PsColorSwatchControl : Control {
         int swX = this.bx + this.bw - app.Scale(11);
         int swY = this.by + app.Scale(3);
         int arm = app.Scale(6);
-        int arrowCol = unchecked((int)0xFFB8B8B8);
+        int arrowCol = app.theme != null ? app.theme.textSecondary : unchecked((int)0xFFB8B8B8);
         c.DrawLine(swX, swY + arm / 2, swX + arm, swY + arm / 2, arrowCol, 1);
         c.DrawLine(swX + arm, swY + arm / 2, swX + arm, swY + arm, arrowCol, 1);
         c.DrawLine(swX + arm - 2, swY + 1, swX + arm, swY + arm / 2, arrowCol, 1);
@@ -145,21 +116,22 @@ public class PsColorSwatchControl : Control {
         int mini = Math.Max(5, app.Scale(6));
         int mX = this.bx + app.Scale(2);
         int mY = this.by + this.bh - mini - app.Scale(2);
+        int outerFrame = app.theme != null ? app.theme.borderPrimary : unchecked((int)0xFF121212);
         c.FillRect(mX + mini / 2, mY - mini / 2, mini, mini, unchecked((int)0xFFFFFFFF));
-        c.DrawRect(mX + mini / 2, mY - mini / 2, mini, mini, unchecked((int)0xFF1A1A1A), 1);
+        c.DrawRect(mX + mini / 2, mY - mini / 2, mini, mini, outerFrame, 1);
         c.FillRect(mX, mY, mini, mini, unchecked((int)0xFF111111));
-        c.DrawRect(mX, mY, mini, mini, unchecked((int)0xFF999999), 1);
+        c.DrawRect(mX, mY, mini, mini, outerFrame, 1);
 
         // 背景色方块（右下）
         int bgCol = this.state.bgColor | unchecked((int)0xFF000000);
         c.FillRect(bgX, bgY, box, box, bgCol);
-        c.DrawRect(bgX, bgY, box, box, unchecked((int)0xFF121212), 1);
+        c.DrawRect(bgX, bgY, box, box, outerFrame, 1);
         c.DrawRect(bgX + 1, bgY + 1, box - 2, box - 2, unchecked((int)0xFFCCCCCC), 1);
 
         // 前景色方块（左上交叠）
         int fgCol = this.state.fgColor | unchecked((int)0xFF000000);
         c.FillRect(fgX, fgY, box, box, fgCol);
-        c.DrawRect(fgX, fgY, box, box, unchecked((int)0xFF121212), 1);
+        c.DrawRect(fgX, fgY, box, box, outerFrame, 1);
         c.DrawRect(fgX + 1, fgY + 1, box - 2, box - 2, unchecked((int)0xFFEEEEEE), 1);
     }
 }
@@ -245,8 +217,12 @@ public class PsLayerThumbControl : Control {
         int h = this.bh;
         int pxW = this.hasMask ? Math.Max(20, this.bw * 34 / 58) : this.bw;
 
+        int accentCol = app.theme != null ? app.theme.primary : unchecked((int)0xFF2680EB);
+        int neutralBorder = app.theme != null ? app.theme.borderPrimary : unchecked((int)0xFF555555);
+        int chkA = app.isDark ? unchecked((int)0xFF2B2B2B) : unchecked((int)0xFFE2E6EE);
+        int chkB = app.isDark ? unchecked((int)0xFF444444) : unchecked((int)0xFFFFFFFF);
         if (this.adjKind > 0) {
-            c.FillRect(x, y, pxW, h, unchecked((int)0xFF1D2430));
+            c.FillRect(x, y, pxW, h, app.theme != null ? app.theme.bgTertiary : unchecked((int)0xFF1D2430));
             int ix = x + 2;
             int iy = y + 2;
             int iw = Math.Max(4, pxW - 4);
@@ -280,11 +256,11 @@ public class PsLayerThumbControl : Control {
                 c.FillRect(ix + iw / 2, iy, iw - iw / 2, ih, unchecked((int)0xFF09090B));
                 c.FillRect(ix + iw / 2, iy, 1, ih, unchecked((int)0xFF31A8FF));
             }
-            int adjBorder = (this.hasMask && !this.editingMask) ? unchecked((int)0xFF2680EB) : unchecked((int)0xFF31A8FF);
+            int adjBorder = (this.hasMask && !this.editingMask) ? accentCol : accentCol;
             c.DrawRect(x, y, pxW, h, adjBorder, 1);
         } else {
             // 透明棋盘格缩略底纹
-            c.FillRect(x, y, pxW, h, unchecked((int)0xFF2B2B2B));
+            c.FillRect(x, y, pxW, h, chkA);
             int cell = Math.Max(3, app.Scale(4));
             for (int cy = 0; cy < h; cy = cy + cell) {
                 int ch = Math.Min(cell, h - cy);
@@ -292,7 +268,7 @@ public class PsLayerThumbControl : Control {
                 for (int cx = 0; cx < pxW; cx = cx + cell) {
                     int cw = Math.Min(cell, pxW - cx);
                     if (((r + cx / cell) & 1) == 0) {
-                        c.FillRect(x + cx, y + cy, cw, ch, unchecked((int)0xFF444444));
+                        c.FillRect(x + cx, y + cy, cw, ch, chkB);
                     }
                 }
             }
@@ -300,7 +276,7 @@ public class PsLayerThumbControl : Control {
             if (this.hasImage) {
                 c.BlitImage(this.memKey, x + 1, y + 1, pxW - 2, h - 2, 0, 0, 32, 24);
             }
-            int pxBorder = (this.hasMask && !this.editingMask) ? unchecked((int)0xFF2680EB) : unchecked((int)0xFF555555);
+            int pxBorder = (this.hasMask && !this.editingMask) ? accentCol : neutralBorder;
             c.DrawRect(x, y, pxW, h, pxBorder, 1);
         }
 
@@ -308,9 +284,9 @@ public class PsLayerThumbControl : Control {
             int gap = Math.Max(2, app.Scale(3));
             int mx = x + pxW + gap;
             int mw = Math.Max(10, this.bw - pxW - gap);
-            c.FillRect(mx, y, mw, h, unchecked((int)0xFF1A1A1A));
+            c.FillRect(mx, y, mw, h, app.theme != null ? app.theme.bgPrimary : unchecked((int)0xFF1A1A1A));
             c.BlitImage(this.maskKey, mx + 1, y + 1, mw - 2, h - 2, 0, 0, 20, 24);
-            int mBorder = this.editingMask ? unchecked((int)0xFF2680EB) : unchecked((int)0xFF666666);
+            int mBorder = this.editingMask ? accentCol : neutralBorder;
             c.DrawRect(mx, y, mw, h, mBorder, 1);
         }
     }
@@ -395,8 +371,13 @@ public class PsHistogramControl : Control {
         int h = this.bh;
         if (w < 8 || h < 8) { return; }
 
-        c.FillRect(x, y, w, h, unchecked((int)0xFF151515));
-        int gridCol = unchecked((int)0xFF262626);
+        int bgCol = app.theme != null ? app.theme.bgPrimary : unchecked((int)0xFF151515);
+        int gridCol = app.theme != null ? app.theme.divider : unchecked((int)0xFF262626);
+        int borderCol = app.theme != null ? app.theme.borderSecondary : unchecked((int)0xFF353535);
+        int lblCol = app.theme != null ? app.theme.textSecondary : unchecked((int)0xFF8C8C8C);
+        int lumFill = app.isDark ? unchecked((int)0x38E5E7EB) : unchecked((int)0x38374151);
+        int lumCap = app.isDark ? unchecked((int)0xCCE5E7EB) : unchecked((int)0xCC374151);
+        c.FillRect(x, y, w, h, bgCol);
         c.FillRect(x + w / 4, y + 1, 1, h - 2, gridCol);
         c.FillRect(x + w / 2, y + 1, 1, h - 2, gridCol);
         c.FillRect(x + w * 3 / 4, y + 1, 1, h - 2, gridCol);
@@ -419,14 +400,14 @@ public class PsHistogramControl : Control {
                 if (hG > 0) { c.FillRect(x0, baseY - hG, bwBar, hG, unchecked((int)0x5022C55E)); }
                 if (hB > 0) { c.FillRect(x0, baseY - hB, bwBar, hB, unchecked((int)0x503B82F6)); }
                 if (hL > 0) {
-                    c.FillRect(x0, baseY - hL, bwBar, hL, unchecked((int)0x38E5E7EB));
-                    c.FillRect(x0, baseY - hL, bwBar, 1, unchecked((int)0xCCE5E7EB));
+                    c.FillRect(x0, baseY - hL, bwBar, hL, lumFill);
+                    c.FillRect(x0, baseY - hL, bwBar, 1, lumCap);
                 }
             }
         }
         int fs = Math.Max(9, app.Scale(10));
-        c.DrawText(x + 5, y + 3, "RGB 直方图", unchecked((int)0xFF8C8C8C), fs);
-        c.DrawRect(x, y, w, h, unchecked((int)0xFF353535), 1);
+        c.DrawText(x + 5, y + 3, "RGB 直方图", lblCol, fs);
+        c.DrawRect(x, y, w, h, borderCol, 1);
     }
 }
 
@@ -656,7 +637,14 @@ public class PsCurveEditorControl : Control {
         int h = this.bh;
         if (w < 16 || h < 16) { return; }
 
-        c.FillRect(x, y, w, h, unchecked((int)0xFF151515));
+        int bgCol = app.theme != null ? app.theme.bgPrimary : unchecked((int)0xFF151515);
+        int gridCol = app.theme != null ? app.theme.divider : unchecked((int)0xFF262626);
+        int diagCol = app.theme != null ? app.theme.borderPrimary : unchecked((int)0xFF3A3A3A);
+        int borderCol = app.theme != null ? app.theme.borderSecondary : unchecked((int)0xFF353535);
+        int mainLineCol = app.theme != null ? app.theme.textPrimary : unchecked((int)0xFFE5E7EB);
+        int ghostRgbCol = app.isDark ? unchecked((int)0x66E5E7EB) : unchecked((int)0x66374151);
+
+        c.FillRect(x, y, w, h, bgCol);
         int pad = 6;
         int x0 = x + pad;
         int y0 = y + pad;
@@ -664,12 +652,11 @@ public class PsCurveEditorControl : Control {
         int innerH = Math.Max(8, h - pad * 2);
 
         // 4x4 曲线辅助网格与对角参考基准线
-        int gridCol = unchecked((int)0xFF262626);
         for (int q = 1; q <= 3; q = q + 1) {
             c.FillRect(x0 + innerW * q / 4, y0, 1, innerH, gridCol);
             c.FillRect(x0, y0 + innerH * q / 4, innerW, 1, gridCol);
         }
-        c.DrawLine(x0, y0 + innerH, x0 + innerW, y0, unchecked((int)0xFF3A3A3A), 1);
+        c.DrawLine(x0, y0 + innerH, x0 + innerW, y0, diagCol, 1);
 
         // 非激活通道弱显示
         if (this.activeChannel != 1 && !PsCurveEditorControl.IsLinearPoints(this.ptsR)) {
@@ -682,10 +669,10 @@ public class PsCurveEditorControl : Control {
             this.PaintChannelCurve(c, this.ptsB, x0, y0, innerW, innerH, unchecked((int)0x663B82F6), 1);
         }
         if (this.activeChannel != 0 && !PsCurveEditorControl.IsLinearPoints(this.ptsRgb)) {
-            this.PaintChannelCurve(c, this.ptsRgb, x0, y0, innerW, innerH, unchecked((int)0x66E5E7EB), 1);
+            this.PaintChannelCurve(c, this.ptsRgb, x0, y0, innerW, innerH, ghostRgbCol, 1);
         }
 
-        int lineCol = unchecked((int)0xFFE5E7EB);
+        int lineCol = mainLineCol;
         if (this.activeChannel == 1) { lineCol = unchecked((int)0xFFEF4444); }
         else if (this.activeChannel == 2) { lineCol = unchecked((int)0xFF22C55E); }
         else if (this.activeChannel == 3) { lineCol = unchecked((int)0xFF60A5FA); }
@@ -697,11 +684,11 @@ public class PsCurveEditorControl : Control {
         for (int i = 0; i < 5; i = i + 1) {
             int nx = x0 + knotX[i] * innerW / 255;
             int ny = y0 + innerH - activePts[i] * innerH / 255;
-            c.DrawCircle(nx, ny, 4, unchecked((int)0xFF151515), 2);
+            c.DrawCircle(nx, ny, 4, bgCol, 2);
             c.DrawCircle(nx, ny, 3, lineCol, 2);
         }
 
-        c.DrawRect(x, y, w, h, unchecked((int)0xFF353535), 1);
+        c.DrawRect(x, y, w, h, borderCol, 1);
     }
 }
 

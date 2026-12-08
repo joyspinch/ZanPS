@@ -63,13 +63,13 @@ public class PsWorkspaceDock {
         this.rootSplit.SetProp("style", "flex:1;min-width:0;min-height:0;");
 
         Panel leftPane = this.rootSplit.First();
-        leftPane.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#1e1e1e;");
+        leftPane.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-primary);");
         if (canvasHost != null) {
             leftPane.Add(canvasHost);
         }
 
         Panel rightPane = this.rootSplit.Second();
-        rightPane.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#262626;border-left:1px solid #191919;");
+        rightPane.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-secondary);border-left:1px solid var(--divider);");
 
         this.rightSplit = new PsAdaptiveSplitPanel(SplitPanel.Horizontal(), 1, 46, 180, 180);
         this.rightSplit.SetProp("style", "flex:1;min-width:0;min-height:0;");
@@ -86,7 +86,7 @@ public class PsWorkspaceDock {
         this.topTabs.Select(0);
 
         Panel upper = this.rightSplit.First();
-        upper.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#262626;");
+        upper.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-secondary);");
         upper.Add(this.topTabs);
 
         this.bottomTabs = new Tabs(Tabs.Card(), Tabs.Horizontal());
@@ -97,7 +97,7 @@ public class PsWorkspaceDock {
         this.bottomTabs.Select(0);
 
         Panel lower = this.rightSplit.Second();
-        lower.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#262626;");
+        lower.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-secondary);");
         lower.Add(this.bottomTabs);
 
         rightPane.Add(this.rightSplit);

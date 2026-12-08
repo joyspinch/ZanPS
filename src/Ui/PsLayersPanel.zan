@@ -60,7 +60,7 @@ public class PsLayersPanel {
 
     public Panel Build() {
         this.root = new Panel();
-        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:5px;padding:6px;background:#262626;");
+        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:5px;padding:6px;background:var(--bg-secondary);");
 
         Control topRow = new Control("layer-top-row");
         topRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
@@ -165,7 +165,7 @@ public class PsLayersPanel {
         this.root.Add(flagRow);
 
         this.fxRow = new Control("layer-fx-row");
-        this.fxRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px;padding:3px 4px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+        this.fxRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px;padding:3px 4px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
         this.fxShadowBtn = new Button("投影") { Class = "tiny secondary", Tip = "开关非破坏性投影 (Drop Shadow)" };
         this.fxShadowBtn.name = "fx-shadow-toggle";
         this.fxShadowBtn.SetProp("style", "height:22px;min-width:38px;padding:0 5px;flex-shrink:0;");
@@ -220,7 +220,7 @@ public class PsLayersPanel {
         this.root.Add(this.fxRow);
 
         this.adjRow = new Control("layer-adj-row");
-        this.adjRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;padding:3px 4px;background:#1a2230;border:1px solid #2b4568;border-radius:3px;flex-wrap:wrap;");
+        this.adjRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;padding:3px 4px;background:var(--bg-active);border:1px solid var(--primary);border-radius:var(--radius-small);flex-wrap:wrap;");
         this.adjKindBtn = new Button("色彩/明暗") { Class = "tiny primary", Tip = "切换非破坏性调整图层类型" };
         this.adjKindBtn.name = "adj-kind-cycle-btn";
         this.adjKindBtn.SetProp("style", "height:22px;min-width:64px;padding:0 6px;flex-shrink:0;");
@@ -276,7 +276,7 @@ public class PsLayersPanel {
         this.root.Add(this.adjRow);
 
         this.layerListCol = new ScrollColumn();
-        this.layerListCol.SetProp("style", "flex:1;min-height:0;gap:2px;background:#1e1e1e;padding:4px;border-radius:3px;border:1px solid #353535;");
+        this.layerListCol.SetProp("style", "flex:1;min-height:0;gap:2px;background:var(--bg-primary);padding:4px;border-radius:var(--radius-small);border:1px solid var(--border-secondary);");
         this.root.Add(this.layerListCol);
 
         this.renameRow = new Control("layer-rename-row");
@@ -297,7 +297,7 @@ public class PsLayersPanel {
         this.root.Add(this.renameRow);
 
         Control btnRow = new Control("layer-btn-row");
-        btnRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:2px;padding-top:2px;border-top:1px solid #1b1b1b;");
+        btnRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:2px;padding-top:2px;border-top:1px solid var(--divider);");
         Button upBtn = new Button("") { Class = "tiny ghost", Icon = "chevron-up", Tip = "上移图层" };
         upBtn.name = "layer-up-btn";
         upBtn.SetProp("style", "width:28px;height:24px;padding:0;");
@@ -377,8 +377,8 @@ public class PsLayersPanel {
             int padLeft = 6 + depth * 12;
             Control row = new Control("layer-row");
             string bg = active
-                ? "background:#3f3f3f;border-left:2px solid #2680eb;"
-                : (layer.IsGroupStart() ? "background:#252c36;border-left:2px solid #475569;" : "background:#2a2a2a;border-left:2px solid transparent;");
+                ? "background:var(--bg-active);border-left:2px solid var(--primary);"
+                : (layer.IsGroupStart() ? "background:var(--bg-tertiary);border-left:2px solid var(--border-primary);" : "background:var(--bg-secondary);border-left:2px solid transparent;");
             row.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 6px 4px " + Convert.ToString(padLeft) + "px;border-radius:2px;" + bg);
 
             Button eyeBtn = new Button("") {
@@ -415,7 +415,7 @@ public class PsLayersPanel {
             }
             if (flagsText != "") {
                 Label flagBadge = new Label { Text = flagsText, Class = "small" };
-                flagBadge.SetProp("style", "flex-shrink:0;color:#60a5fa;");
+                flagBadge.SetProp("style", "flex-shrink:0;color:var(--primary);");
                 row.Add(eyeBtn);
                 row.Add(thumb);
                 row.Add(selBtn);

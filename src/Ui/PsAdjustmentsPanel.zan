@@ -61,7 +61,7 @@ public class PsAdjustmentsPanel {
 
     public Panel Build() {
         this.root = new Panel();
-        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:4px;padding:6px;background:#262626;");
+        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:4px;padding:6px;background:var(--bg-secondary);");
 
         this.histogramCtrl = new PsHistogramControl();
         this.histogramCtrl.SetProp("style", "flex-shrink:0;");
@@ -91,7 +91,7 @@ public class PsAdjustmentsPanel {
         body.SetProp("style", "flex:1;min-height:0;gap:6px;");
 
         this.toneCurveGroup = new Panel();
-        this.toneCurveGroup.SetProp("style", "display:flex;flex-direction:column;gap:4px;padding:6px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+        this.toneCurveGroup.SetProp("style", "display:flex;flex-direction:column;gap:4px;padding:6px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
 
         Control curveHdr = new Control("adj-curve-hdr");
         curveHdr.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;");
@@ -214,7 +214,7 @@ public class PsAdjustmentsPanel {
         body.Add(this.toneCurveGroup);
 
         this.hslLevelsGroup = new Panel();
-        this.hslLevelsGroup.SetProp("style", "display:flex;flex-direction:column;gap:4px;padding:6px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+        this.hslLevelsGroup.SetProp("style", "display:flex;flex-direction:column;gap:4px;padding:6px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
         this.hslLevelsGroup.Add(new Label { Text = "HSL 色相 / 饱和度 / 明度", Class = "small" });
 
         Control huRow = new Control("adj-hu-row");
@@ -312,7 +312,7 @@ public class PsAdjustmentsPanel {
         body.Add(this.hslLevelsGroup);
 
         this.filterPresetsGroup = new Panel();
-        this.filterPresetsGroup.SetProp("style", "display:flex;flex-direction:column;gap:6px;padding:6px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+        this.filterPresetsGroup.SetProp("style", "display:flex;flex-direction:column;gap:6px;padding:6px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
         Label presetLbl = new Label { Text = "快速风格与清晰度滤镜", Class = "secondary small" };
         this.filterPresetsGroup.Add(presetLbl);
 
@@ -502,7 +502,7 @@ public class PsAdjustmentsPanel {
         this.root.Add(body);
 
         Control slBtns = new Control("adj-sl-btns");
-        slBtns.SetProp("style", "display:flex;flex-direction:row;gap:6px;padding-top:4px;border-top:1px solid #1b1b1b;flex-shrink:0;");
+        slBtns.SetProp("style", "display:flex;flex-direction:row;gap:6px;padding-top:4px;border-top:1px solid var(--divider);flex-shrink:0;");
         Button applySlBtn = new Button("应用调整") { Class = "tiny primary" };
         applySlBtn.name = "adj-apply-btn";
         applySlBtn.SetProp("style", "flex:1;");

@@ -330,11 +330,13 @@ public partial class PsCanvasControl : Control {
 
     void DrawRulers(App app, Canvas c, int r, int dx, int dy) {
         if (r <= 0) { return; }
-        int trackBg = unchecked((int)0xFF282828);
-        int borderCol = unchecked((int)0xFF1A1A1A);
-        int tickCol = unchecked((int)0xFF666666);
-        int labelCol = unchecked((int)0xFF9E9E9E);
-        int guideCol = unchecked((int)0xFF2680EB);
+        Theme t = app.theme;
+        int trackBg = t != null ? t.bgSecondary : unchecked((int)0xFF282828);
+        int cornerBg = t != null ? t.bgTertiary : unchecked((int)0xFF232323);
+        int borderCol = t != null ? t.divider : unchecked((int)0xFF1A1A1A);
+        int tickCol = t != null ? t.textTertiary : unchecked((int)0xFF666666);
+        int labelCol = t != null ? t.textSecondary : unchecked((int)0xFF9E9E9E);
+        int guideCol = t != null ? t.primary : unchecked((int)0xFF2680EB);
         int fs = Math.Max(8, app.Scale(8));
 
         // 顶部标尺
@@ -392,7 +394,7 @@ public partial class PsCanvasControl : Control {
         }
 
         // 左上角标尺交叉方块
-        c.FillRect(this.bx, this.by, r, r, unchecked((int)0xFF232323));
+        c.FillRect(this.bx, this.by, r, r, cornerBg);
         c.FillRect(this.bx + r - 1, this.by, 1, r, borderCol);
         c.FillRect(this.bx, this.by + r - 1, r, 1, borderCol);
         c.DrawLine(this.bx + 4, this.by + r / 2, this.bx + r - 5, this.by + r / 2, tickCol, 1);
@@ -405,7 +407,14 @@ public partial class PsCanvasControl : Control {
         if (this.bw <= 0 || this.bh <= 0) { return; }
 
         c.PushClip(this.bx, this.by, this.bw, this.bh);
-        c.FillRect(this.bx, this.by, this.bw, this.bh, unchecked((int)0xFF1E1E1E));
+        Theme t = app.theme;
+        int pasteboardBg = t != null ? (app.isDark ? t.bgPrimary : t.bgTertiary) : unchecked((int)0xFF1E1E1E);
+        int chkA = app.isDark ? unchecked((int)0xFF2A2A2A) : unchecked((int)0xFFE2E6EE);
+        int chkB = app.isDark ? unchecked((int)0xFF383838) : unchecked((int)0xFFFFFFFF);
+        int shadowFar = app.isDark ? unchecked((int)0x55000000) : unchecked((int)0x1E000000);
+        int shadowNear = app.isDark ? unchecked((int)0x40000000) : unchecked((int)0x2A000000);
+        int canvasFrameCol = t != null ? t.borderPrimary : unchecked((int)0xFF424242);
+        c.FillRect(this.bx, this.by, this.bw, this.bh, pasteboardBg);
 
         int r = this.RulerThickness();
         int dx = this.DocOriginX();
@@ -416,10 +425,10 @@ public partial class PsCanvasControl : Control {
         // 限制画布主体绘制区域不覆盖标尺
         c.PushClip(this.bx + r, this.by + r, Math.Max(0, this.bw - r), Math.Max(0, this.bh - r));
 
-        // 真实 PS 画板深投影与透明棋盘格底纹
-        c.FillRect(dx + 6, dy + 6, dw, dh, unchecked((int)0x55000000));
-        c.FillRect(dx + 3, dy + 3, dw, dh, unchecked((int)0x40000000));
-        c.FillRect(dx, dy, dw, dh, unchecked((int)0xFF2A2A2A));
+        // 画板投影与透明棋盘格底纹（随暗/浅色主题自适应）
+        c.FillRect(dx + 6, dy + 6, dw, dh, shadowFar);
+        c.FillRect(dx + 3, dy + 3, dw, dh, shadowNear);
+        c.FillRect(dx, dy, dw, dh, chkA);
         int cell = 10;
         int visX0 = Math.Max(0, (this.bx + r) - dx);
         int visY0 = Math.Max(0, (this.by + r) - dy);
@@ -434,7 +443,7 @@ public partial class PsCanvasControl : Control {
                 int cw = Math.Min(cell, dw - cx);
                 int colIdx = cx / cell;
                 if (((rowIdx + colIdx) & 1) == 0) {
-                    c.FillRect(dx + cx, dy + cy, cw, ch, unchecked((int)0xFF383838));
+                    c.FillRect(dx + cx, dy + cy, cw, ch, chkB);
                 }
             }
         }
@@ -456,7 +465,7 @@ public partial class PsCanvasControl : Control {
             c.BlitImage(this.memKey, dx, dy, dw, dh, 0, 0, this.compositeBuffer.Width, this.compositeBuffer.Height);
         }
 
-        c.DrawRect(dx - 1, dy - 1, dw + 2, dh + 2, unchecked((int)0xFF424242), 1);
+        c.DrawRect(dx - 1, dy - 1, dw + 2, dh + 2, canvasFrameCol, 1);
 
         // 实时时间戳驱动蚂蚁线相位
         int curPhase = (int)((DateTime.GetCurrentUnixMilliseconds() / 160L) & 15L);
@@ -798,11 +807,14 @@ public partial class PsCanvasControl : Control {
             int byPill = my + 14;
             if (bxPill + 84 > this.bx + this.bw) { bxPill = mx - 94; }
             if (byPill + 22 > this.by + this.bh) { byPill = my - 30; }
-            c.FillRoundRect(bxPill, byPill, 82, 20, 4, unchecked((int)0xE01F1F1F));
-            c.DrawRoundRect(bxPill, byPill, 82, 20, 4, unchecked((int)0xFF484848), 1);
+            int pillBg = t != null ? t.tooltipBg : unchecked((int)0xE01F1F1F);
+            int pillBd = t != null ? t.tooltipBorder : unchecked((int)0xFF484848);
+            int pillTx = t != null ? t.tooltipText : unchecked((int)0xFFE5E5E5);
+            c.FillRoundRect(bxPill, byPill, 82, 20, 4, pillBg);
+            c.DrawRoundRect(bxPill, byPill, 82, 20, 4, pillBd, 1);
             c.FillRect(bxPill + 4, byPill + 4, 12, 12, opaqueSample);
-            c.DrawRect(bxPill + 4, byPill + 4, 12, 12, unchecked((int)0xFF888888), 1);
-            c.DrawText(bxPill + 20, byPill + 4, hexTxt, unchecked((int)0xFFE5E5E5), 10);
+            c.DrawRect(bxPill + 4, byPill + 4, 12, 12, pillBd, 1);
+            c.DrawText(bxPill + 20, byPill + 4, hexTxt, pillTx, 10);
         }
 
         // 图层编辑模式 HUD 提示条（蒙版编辑 / 锁定透明像素）
