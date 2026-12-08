@@ -21,6 +21,7 @@ public class PsThemeSupport {
         return
             "button.ps-menu-btn { background: transparent; border: 0; border-radius: var(--radius-small); padding: 2 7; color: var(--text-primary); }\n" +
             "button.ps-menu-btn:hover { background: var(--bg-hover); color: var(--text-primary); }\n" +
+            "button.ps-menu-btn-active { background: var(--bg-active); border: 0; border-radius: var(--radius-small); padding: 2 7; color: var(--primary); }\n" +
             "button.ps-tool-btn { background: transparent; border: 1 transparent; border-radius: var(--radius-small); color: var(--text-secondary); }\n" +
             "button.ps-tool-btn:hover { background: var(--bg-hover); border: 1 var(--border-secondary); color: var(--text-primary); }\n" +
             "button.ps-tool-active { background: var(--bg-active); border: 1 var(--primary); border-radius: var(--radius-small); color: var(--primary); }\n" +

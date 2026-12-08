@@ -27,6 +27,13 @@ partial class ZanPS : Form {
     static PsWorkspaceController workspace;
 
     static RichMenu popupMenu;
+    static Panel menuBarHost;
+    static List<Button> menuBarButtons;
+    static List<string> menuBarKeys;
+    static string activeOpenMenuKey;
+    static long lastHoverMenuSwitchMs;
+    static bool switchingTopMenu;
+    static AppLoopRegistration menuBarReg;
     static Button aiAccountTopBtn;
 
     static List<Button> toolButtons;
@@ -81,6 +88,10 @@ partial class ZanPS : Form {
         popupMenu = new RichMenu();
         popupMenu.maxRows = 16;
         popupMenu.ActionSelected.Add(OnPopupMenuAction);
+        popupMenu.Dismissed.Add(OnPopupMenuDismissed);
+        activeOpenMenuKey = "";
+        lastHoverMenuSwitchMs = 0L;
+        switchingTopMenu = false;
 
         lastOptTool = "";
         lastOptCropPending = false;
@@ -180,11 +191,20 @@ partial class ZanPS : Form {
         if (ui != null && ui.GetApp() != null) {
             ui.GetApp().OnUnhandledKey(null);
         }
+        if (menuBarReg != null) {
+            menuBarReg.Invalidate();
+            menuBarReg = null;
+        }
         if (popupMenu != null) {
             popupMenu.ActionSelected.Clear();
+            popupMenu.Dismissed.Clear();
             popupMenu.Close();
             popupMenu = null;
         }
+        menuBarHost = null;
+        menuBarButtons = null;
+        menuBarKeys = null;
+        activeOpenMenuKey = "";
         if (workspace != null) {
             workspace.DisposeResources();
             workspace = null;

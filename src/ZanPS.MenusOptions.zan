@@ -14,21 +14,38 @@ partial class ZanPS : Form {
     static void BuildMenuBar() {
         Panel bar = (Panel)ui.Ctl("MenuBar");
         if (bar == null) { return; }
+        if (menuBarReg != null) {
+            menuBarReg.Invalidate();
+            menuBarReg = null;
+        }
         bar.RemoveAll();
 
         PsBrandBadgeControl badge = new PsBrandBadgeControl();
         badge.SetProp("style", "flex-shrink:0;margin-right:6px;");
         bar.Add(badge);
 
+        menuBarHost = new Panel();
+        menuBarHost.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:2px;flex-shrink:0;");
+        menuBarButtons = new List<Button>();
+        menuBarKeys = new List<string>();
+
         string[] labels = new string[] { "文件(F)", "编辑(E)", "图像(I)", "图层(L)", "选择(S)", "滤镜(T)", "视图(V)", "窗口(W)" };
         string[] keys = new string[] { "file", "edit", "image", "layer", "select", "filter", "view", "window" };
         for (int i = 0; i < labels.Length; i = i + 1) {
-            Button mb = new Button(labels[i]) { Class = "tiny ps-menu-btn" };
+            PsMenuBarButton mb = new PsMenuBarButton(labels[i], keys[i]) { Class = "tiny ps-menu-btn" };
             mb.name = "menu-" + keys[i];
             mb.SetProp("style", "height:22px;padding:0 7px;flex-shrink:0;");
             PsMenuTriggerAction act = new PsMenuTriggerAction(keys[i], mb);
             mb.Click.Add(act.Invoke);
-            bar.Add(mb);
+            menuBarButtons.Add(mb);
+            menuBarKeys.Add(keys[i]);
+            menuBarHost.Add(mb);
+        }
+        bar.Add(menuBarHost);
+
+        App app = ui != null ? ui.GetApp() : null;
+        if (app != null) {
+            menuBarReg = app.RegisterLoopParticipant(menuBarHost, new PsMenuBarBridge());
         }
 
         Control sp = new Control("menu-spacer");
@@ -54,15 +71,109 @@ partial class ZanPS : Form {
         if (rightPanels != null) { rightPanels.OpenSettings(); }
     }
 
+    static void SyncMenuBarActiveHighlight() {
+        if (menuBarButtons == null || menuBarKeys == null) { return; }
+        bool open = popupMenu != null && popupMenu.IsOpen() && activeOpenMenuKey != null && activeOpenMenuKey != "";
+        for (int i = 0; i < menuBarButtons.Count && i < menuBarKeys.Count; i = i + 1) {
+            bool isAct = open && menuBarKeys[i] == activeOpenMenuKey;
+            string want = isAct ? "tiny ps-menu-btn-active" : "tiny ps-menu-btn";
+            if (menuBarButtons[i].Class != want) {
+                menuBarButtons[i].Class = want;
+            }
+        }
+    }
+
+    public static int HitTopMenuButtonIndex(int x, int y, int pointerType) {
+        if (menuBarButtons == null) { return -1; }
+        for (int i = 0; i < menuBarButtons.Count; i = i + 1) {
+            Button b = menuBarButtons[i];
+            if (b != null && b.ContainsPoint(x, y, pointerType)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    public static bool ShouldDismissActiveMenuButton(string key, App app) {
+        if (app == null || popupMenu == null || !popupMenu.IsOpen()) { return true; }
+        if (key == activeOpenMenuKey) {
+            int idx = HitTopMenuButtonIndex(app.mouseX, app.mouseY, app.GetPointerDeviceType());
+            if (idx >= 0 && menuBarKeys != null && idx < menuBarKeys.Count && menuBarKeys[idx] == key) {
+                long now = DateTime.GetCurrentUnixMilliseconds();
+                if (now - lastHoverMenuSwitchMs < 350L) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static void HandleMenuBarBeforeInput(App app, int kind) {
+        if (app == null || app.window == null || popupMenu == null || !popupMenu.IsOpen()) { return; }
+        int pt = app.GetPointerDeviceType();
+        if (kind == 1) {
+            int mx = app.window.EventX();
+            int my = app.window.EventY();
+            int idx = HitTopMenuButtonIndex(mx, my, pt);
+            if (idx >= 0 && menuBarKeys != null && idx < menuBarKeys.Count) {
+                string key = menuBarKeys[idx];
+                if (key != activeOpenMenuKey) {
+                    OpenTopMenuCore(key, menuBarButtons[idx], true);
+                }
+            }
+            return;
+        }
+        if (kind == 4) {
+            bool subOpen = popupMenu.childPanel != null && popupMenu.childPanel.visible;
+            if (!subOpen && menuBarKeys != null && menuBarKeys.Count > 1) {
+                int key = app.window.EventKeyCode();
+                if (key == 37 || key == 39) {
+                    int cur = -1;
+                    for (int i = 0; i < menuBarKeys.Count; i = i + 1) {
+                        if (menuBarKeys[i] == activeOpenMenuKey) { cur = i; break; }
+                    }
+                    if (cur >= 0) {
+                        int n = menuBarKeys.Count;
+                        int next = key == 39 ? ((cur + 1) % n) : ((cur + n - 1) % n);
+                        OpenTopMenuCore(menuBarKeys[next], menuBarButtons[next], false);
+                    }
+                }
+            }
+        }
+    }
+
     public static void OpenTopMenu(string menuKey, Button anchor) {
+        OpenTopMenuCore(menuKey, anchor, false);
+    }
+
+    static void OpenTopMenuCore(string menuKey, Button anchor, bool fromHover) {
         if (popupMenu == null || anchor == null || ui == null || workspace == null) { return; }
         App app = ui.GetApp();
         if (app == null) { return; }
+        switchingTopMenu = true;
+        activeOpenMenuKey = menuKey;
+        if (fromHover) {
+            lastHoverMenuSwitchMs = DateTime.GetCurrentUnixMilliseconds();
+        } else {
+            lastHoverMenuSwitchMs = 0L;
+        }
         popupMenu.SetItems(workspace.BuildMenuItems(menuKey));
         popupMenu.ShowFor(app, anchor);
+        switchingTopMenu = false;
+        SyncMenuBarActiveHighlight();
+    }
+
+    static void OnPopupMenuDismissed() {
+        if (switchingTopMenu) { return; }
+        activeOpenMenuKey = "";
+        lastHoverMenuSwitchMs = 0L;
+        SyncMenuBarActiveHighlight();
     }
 
     static void OnPopupMenuAction() {
+        activeOpenMenuKey = "";
+        lastHoverMenuSwitchMs = 0L;
+        SyncMenuBarActiveHighlight();
         if (popupMenu == null || workspace == null) { return; }
         int id = popupMenu.TakeAction();
         if (id >= 0) {
@@ -881,6 +992,29 @@ class PsMenuTriggerAction {
         if (b == null) { return; }
         ZanPS.OpenTopMenu(this.menuKey, b);
     }
+}
+
+class PsMenuBarButton : Button {
+    string menuKey;
+
+    public PsMenuBarButton(string text, string key) : base(text) {
+        this.menuKey = key;
+    }
+
+    public override bool IsPopupTrigger() { return true; }
+
+    public override bool DismissOnOutsideClick() {
+        return ZanPS.ShouldDismissActiveMenuButton(this.menuKey, this.FindApp());
+    }
+}
+
+class PsMenuBarBridge : AppLoopParticipant, AppPreparationParticipant {
+    public void Tick(App app, int now) { }
+    public int NextDeadline() { return -1; }
+    public void BeforeInput(App app, int kind) {
+        ZanPS.HandleMenuBarBeforeInput(app, kind);
+    }
+    public void BeforePaint(App app, int frameSequence) { }
 }
 
 class PsDocTabAction {
