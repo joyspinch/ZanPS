@@ -1,0 +1,189 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Gui;
+using Gui.Component;
+using Gui.Widget;
+using ZanPS.Config;
+using ZanPS.Engine;
+using ZanPS.Ui;
+
+namespace ZanPS.AppLayer;
+
+public delegate void PsCmdCallback();
+public delegate void PsNoticeCallback(string text);
+
+// 统一命令 ID 常量：菜单栏、工具栏、快捷键与上下文栏共用。
+public class PsCommandId {
+    public static int NewDemo() { return 101; }
+    public static int NewBlank() { return 102; }
+    public static int OpenImage() { return 103; }
+    public static int SaveImage() { return 104; }
+    public static int ExitApp() { return 105; }
+    public static int SavePsd() { return 106; }
+    public static int SavePsdAs() { return 107; }
+
+    public static int Undo() { return 201; }
+    public static int Redo() { return 202; }
+    public static int FillForeground() { return 203; }
+    public static int AiGenFill() { return 204; }
+    public static int OpenSettings() { return 205; }
+    public static int EditClearSelection() { return 206; }
+    public static int FreeTransform() { return 207; }
+    public static int EditCopy() { return 208; }
+    public static int EditCut() { return 209; }
+    public static int EditPaste() { return 210; }
+    public static int EditStrokeSelection() { return 211; }
+    public static int EditContentAwareFill() { return 212; }
+    public static int EditPerspectiveTilt() { return 213; }
+
+    public static int AdjAuto() { return 301; }
+    public static int AdjWarm() { return 302; }
+    public static int AdjCool() { return 303; }
+    public static int AdjBw() { return 304; }
+    public static int ImageFlipH() { return 305; }
+    public static int ImageRotate90() { return 306; }
+    public static int ImageFlipV() { return 307; }
+    public static int ImageRotate90CCW() { return 308; }
+    public static int ImageResize() { return 309; }
+    public static int ImageCanvasSize() { return 310; }
+    public static int ImageInvert() { return 311; }
+    public static int ImageDesaturate() { return 312; }
+    public static int ImageCropToSelection() { return 313; }
+    public static int AdjShadowsHighlights() { return 314; }
+    public static int AdjVibrance() { return 315; }
+    public static int AdjPosterize() { return 316; }
+    public static int AdjSplitToning() { return 317; }
+    public static int AdjBlackWhiteMix() { return 318; }
+    public static int AdjPhotoFilterWarm() { return 319; }
+    public static int AdjPhotoFilterCool() { return 320; }
+    public static int AdjChannelMixerSwap() { return 321; }
+    public static int AdjEqualize() { return 322; }
+    public static int AdjGradientMap() { return 323; }
+    public static int AdjExposure() { return 324; }
+    public static int AdjLut3dTealOrange() { return 325; }
+    public static int AdjSelectiveColor() { return 326; }
+    public static int AdjClarityTexture() { return 327; }
+    public static int AdjHsl8BandSky() { return 328; }
+    public static int AdjColorSpaceP3() { return 329; }
+    public static int AdjCmykSoftProof() { return 330; }
+    public static int AdjHdrAces() { return 331; }
+
+    public static int LayerNew() { return 401; }
+    public static int LayerDup() { return 402; }
+    public static int LayerUp() { return 403; }
+    public static int LayerDown() { return 404; }
+    public static int LayerDelete() { return 405; }
+    public static int LayerMergeDown() { return 406; }
+    public static int LayerFlatten() { return 407; }
+    public static int LayerCopySel() { return 408; }
+    public static int LayerFlipH() { return 409; }
+    public static int LayerFlipV() { return 410; }
+    public static int LayerRotate90CW() { return 411; }
+    public static int LayerRotate90CCW() { return 412; }
+    public static int LayerApplyMask() { return 413; }
+    public static int LayerAdjColor() { return 414; }
+    public static int LayerAdjHsl() { return 415; }
+    public static int LayerAdjInvert() { return 416; }
+    public static int LayerAdjBw() { return 417; }
+    public static int LayerAdjThreshold() { return 418; }
+    public static int LayerConvertSmart() { return 419; }
+    public static int LayerRasterizeSmart() { return 420; }
+    public static int LayerFxBevelGold() { return 421; }
+    public static int LayerTextWarpArc() { return 422; }
+    public static int LayerExposureFusion() { return 423; }
+    public static int LayerFocusStack() { return 424; }
+
+    public static int SelectAll() { return 501; }
+    public static int SelectClear() { return 502; }
+    public static int SelectFeather() { return 503; }
+    public static int SelectCutout() { return 504; }
+    public static int SelectInvert() { return 505; }
+    public static int SelectLoadFromLayer() { return 506; }
+    public static int SelectExpand() { return 507; }
+    public static int SelectContract() { return 508; }
+    public static int SelectColorRange() { return 509; }
+    public static int SelectRefineEdge() { return 510; }
+    public static int SelectDecontaminate() { return 511; }
+    public static int SelectSaveChannel() { return 512; }
+    public static int SelectLoadChannel() { return 513; }
+    public static int BrushCycleSymmetry() { return 514; }
+
+    public static int FilterBlurLight() { return 601; }
+    public static int FilterBlurStrong() { return 602; }
+    public static int FilterAiChat() { return 603; }
+    public static int FilterSharpen() { return 604; }
+    public static int FilterVignette() { return 605; }
+    public static int FilterMosaic() { return 606; }
+    public static int FilterNoise() { return 607; }
+    public static int FilterThreshold() { return 608; }
+    public static int FilterMotionBlur() { return 609; }
+    public static int FilterHighPass() { return 610; }
+    public static int FilterRadialZoom() { return 611; }
+    public static int FilterRadialSpin() { return 612; }
+    public static int FilterEmboss() { return 613; }
+    public static int FilterFindEdges() { return 614; }
+    public static int FilterSurfaceBlur() { return 615; }
+    public static int FilterDehaze() { return 616; }
+    public static int FilterMedian() { return 617; }
+
+    public static int ViewZoomIn() { return 701; }
+    public static int ViewZoomOut() { return 702; }
+    public static int ViewZoomFit() { return 703; }
+    public static int ViewZoom100() { return 704; }
+    public static int ViewToggleRulers() { return 705; }
+    public static int ViewAddGuideV() { return 706; }
+    public static int ViewAddGuideH() { return 707; }
+    public static int ViewClearGuides() { return 708; }
+    public static int ViewCreateSnapshot() { return 709; }
+    public static int ViewCopySysClipboard() { return 710; }
+    public static int ViewPasteSysClipboard() { return 711; }
+    public static int FilterMacroTealOrange() { return 618; }
+    public static int FilterLensCorrection() { return 619; }
+    public static int FilterDenoisePro() { return 620; }
+
+    public static int WinAi() { return 801; }
+    public static int WinLayers() { return 802; }
+    public static int WinAdjust() { return 803; }
+    public static int WinColor() { return 804; }
+}
+
+// 多标签文档会话项：持有独立 PsTileDocument、工程路径、已保存历史游标与视口缩放记忆。
+public class PsDocumentTab {
+    public string title;
+    public PsTileDocument doc;
+    public int zoomPercent;
+    public string filePath;
+    private PsDocSnapshot savedHistory;
+
+    public PsDocumentTab(string title, PsTileDocument doc, int zoomPercent) {
+        this.title = title;
+        this.doc = doc;
+        this.zoomPercent = zoomPercent;
+        this.filePath = "";
+        this.savedHistory = null;
+    }
+
+    public bool IsDirty() {
+        if (this.doc == null) { return false; }
+        return this.savedHistory == null || this.doc.historyIndex < 0
+            || this.doc.history[this.doc.historyIndex] != this.savedHistory;
+    }
+
+    public void MarkSaved(string path) {
+        if (path != null && path != "") {
+            this.filePath = path;
+        }
+        if (this.doc != null) {
+            this.savedHistory = this.doc.historyIndex >= 0 ? this.doc.history[this.doc.historyIndex] : null;
+        }
+    }
+
+    public void Dispose() {
+        this.savedHistory = null;
+        if (this.doc != null) {
+            this.doc.Dispose();
+            this.doc = null;
+        }
+    }
+}

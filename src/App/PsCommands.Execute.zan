@@ -1,0 +1,844 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Gui;
+using Gui.Component;
+using Gui.Widget;
+using ZanPS.Config;
+using ZanPS.Engine;
+using ZanPS.Ui;
+
+namespace ZanPS.AppLayer;
+
+public partial class PsWorkspaceController {
+    public bool ExecuteCommand(int id) {
+        if (this.canvas == null) { return false; }
+        if (id != PsCommandId.Undo() && id != PsCommandId.Redo()
+            && id != PsCommandId.ViewZoomIn() && id != PsCommandId.ViewZoomOut()
+            && id != PsCommandId.ViewZoomFit() && id != PsCommandId.ViewZoom100()
+            && id != PsCommandId.ViewToggleRulers()
+            && id != PsCommandId.WinAi() && id != PsCommandId.WinLayers()
+            && id != PsCommandId.WinAdjust() && id != PsCommandId.WinColor()
+            && id != PsCommandId.OpenSettings()) {
+            this.canvas.ClearLayerPreview(false);
+            if (this.state != null) {
+                this.state.cropPending = false;
+                if (id != PsCommandId.FreeTransform()) {
+                    this.state.transformPending = false;
+                }
+            }
+        }
+        if (id == PsCommandId.NewDemo()) {
+            this.NewDemoTab();
+            return true;
+        } else if (id == PsCommandId.NewBlank()) {
+            if (this.rightPanels != null) { this.rightPanels.OpenNewBlank(); }
+            else { this.NewBlankTab(); }
+            return true;
+        } else if (id == PsCommandId.OpenImage()) {
+            this.OpenImageDialog();
+            return true;
+        } else if (id == PsCommandId.SaveImage()) {
+            this.SaveImageDialog();
+            return true;
+        } else if (id == PsCommandId.SavePsd()) {
+            this.SaveActiveProjectOrPrompt();
+            return true;
+        } else if (id == PsCommandId.SavePsdAs()) {
+            this.SavePsdDialog();
+            return true;
+        } else if (id == PsCommandId.ExitApp()) {
+            if (this.form != null) { this.form.Close(); }
+            return true;
+        } else if (id == PsCommandId.Undo()) {
+            if (!this.canvas.PerformUndo() && this.onNotice != null) {
+                this.onNotice("已到达最早历史步骤");
+            }
+            return true;
+        } else if (id == PsCommandId.Redo()) {
+            if (!this.canvas.PerformRedo() && this.onNotice != null) {
+                this.onNotice("已到达最新历史步骤");
+            }
+            return true;
+        } else if (id == PsCommandId.FillForeground() && this.canvas.doc != null && this.state != null) {
+            this.canvas.doc.FillSelectionOrLayer(this.state.fgColor, "填充前景色");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.AiGenFill()) {
+            if (this.onTriggerQuickAi != null) { this.onTriggerQuickAi(); }
+            return true;
+        } else if (id == PsCommandId.OpenSettings()) {
+            if (this.rightPanels != null) { this.rightPanels.OpenSettings(); }
+            return true;
+        } else if (id == PsCommandId.EditClearSelection() && this.canvas.doc != null) {
+            if (this.canvas.doc.DeleteSelectionPixels()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            } else if (this.onNotice != null) {
+                this.onNotice("请先创建选区再清除内容");
+            }
+            return true;
+        } else if (id == PsCommandId.FreeTransform() && this.canvas.doc != null) {
+            this.canvas.BeginFreeTransform();
+            return true;
+        } else if (id == PsCommandId.EditPerspectiveTilt() && this.canvas.doc != null) {
+            int w256 = this.canvas.doc.width * 256;
+            int h256 = this.canvas.doc.height * 256;
+            if (this.canvas.doc.ApplyPerspectiveTransformActiveLayer(
+                w256 * 12 / 100, h256 * 4 / 100,
+                w256 * 88 / 100, h256 * 4 / 100,
+                w256, h256, 0, h256)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.EditCopy()) {
+            bool okInt = this.canvas.CopySelection();
+            bool okSys = this.canvas.doc != null && this.canvas.doc.CopySelectionOrLayerToSystemClipboard(false);
+            if (okInt || okSys) {
+                if (this.onNotice != null) {
+                    this.onNotice(okSys ? "已复制到内部与系统剪贴板 (CF_DIBV5)" : "已复制到内部剪贴板");
+                }
+            } else if (this.onNotice != null) {
+                this.onNotice("当前无可用像素可复制");
+            }
+            return true;
+        } else if (id == PsCommandId.EditCut()) {
+            bool okSys = this.canvas.doc != null && this.canvas.doc.CopySelectionOrLayerToSystemClipboard(false);
+            if (this.canvas.CutSelection()) {
+                if (this.onNotice != null) {
+                    this.onNotice(okSys ? "已剪切到内部与系统剪贴板 (CF_DIBV5)" : "已剪切到内部剪贴板");
+                }
+            } else if (this.onNotice != null) {
+                this.onNotice("当前无可用像素可剪切");
+            }
+            return true;
+        } else if (id == PsCommandId.EditPaste()) {
+            if (this.canvas.PasteClipboard()) {
+                return true;
+            }
+            if (this.canvas.doc != null && this.canvas.doc.PasteFromSystemClipboardAsLayer("剪贴板图层")) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+                if (this.onNotice != null) { this.onNotice("已从系统剪贴板粘贴为新图层"); }
+                return true;
+            }
+            if (this.onNotice != null) {
+                this.onNotice("剪贴板为空，请先 Ctrl+C 复制选区/图层或截图");
+            }
+            return true;
+        } else if (id == PsCommandId.EditStrokeSelection() && this.canvas.doc != null && this.state != null) {
+            if (!this.state.hasSelection) {
+                if (this.onNotice != null) { this.onNotice("请先创建选区再执行描边"); }
+                return true;
+            }
+            if (this.canvas.doc.StrokeSelectionActiveLayer(this.state.fgColor, 3)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            } else if (this.onNotice != null) {
+                this.onNotice("请先创建选区再执行描边");
+            }
+            return true;
+        } else if (id == PsCommandId.EditContentAwareFill() && this.canvas.doc != null && this.state != null) {
+            if (!this.state.hasSelection) {
+                if (this.onNotice != null) { this.onNotice("请先创建选区再执行内容识别填充"); }
+                return true;
+            }
+            int filled = this.canvas.doc.ContentAwareFillSelection();
+            if (filled > 0) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+                if (this.onNotice != null) {
+                    this.onNotice("内容识别已修补 " + Convert.ToString(filled) + " 像素");
+                }
+            } else if (this.onNotice != null) {
+                this.onNotice("当前图层不可修补或选区覆盖了整张画布");
+            }
+            return true;
+        } else if (id == PsCommandId.ImageCropToSelection() && this.canvas.doc != null) {
+            if (this.canvas.doc.CropToSelection()) {
+                this.canvas.SyncDocumentSizeChange();
+            } else if (this.onNotice != null) {
+                bool hadSel = this.state != null && this.state.hasSelection;
+                this.onNotice(hadSel ? "选区过小 (<16px) 或已覆盖全画布" : "请先创建选区再执行裁剪到选区");
+            }
+            return true;
+        } else if (id == PsCommandId.AdjAuto() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyAutoLevelsActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjShadowsHighlights() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyShadowsHighlightsActiveLayer(45, 35, 16)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjVibrance() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyVibranceActiveLayer(40)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjPosterize() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyPosterizeActiveLayer(5)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjSplitToning() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplySplitToningActiveLayer(40, 45, 205, 50, 0)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjBlackWhiteMix() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyBlackWhiteMixActiveLayer(60, 70, 50, 10, -25, 65)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjPhotoFilterWarm() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyPhotoFilterActiveLayer(unchecked((int)0xFFEC8A00), 30, true)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjPhotoFilterCool() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyPhotoFilterActiveLayer(unchecked((int)0xFF006DFF), 30, true)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjChannelMixerSwap() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyChannelMixerActiveLayer(0, 0, 100, 0, 100, 0, 100, 0, 0, false)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjEqualize() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyEqualizeActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjGradientMap() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyGradientMapActiveLayer(
+                unchecked((int)0xFF0F1C3F), unchecked((int)0xFF8C3B6B), unchecked((int)0xFFF7D99C), 50)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjExposure() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyExposureActiveLayer(60, 0, 100)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjLut3dTealOrange() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyLut3dPresetActiveLayer("teal_orange", 80)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjSelectiveColor() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplySelectiveColorActiveLayer(0, -18, 12, 16, 0, false)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjClarityTexture() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyClarityTextureActiveLayer(35, 25)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjHsl8BandSky() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyHsl8BandActiveLayer(5, -8, 30, -12)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjColorSpaceP3() && this.canvas.doc != null) {
+            if (this.canvas.doc.ConvertColorSpaceActiveLayer(PsColorSpace.Srgb(), PsColorSpace.DisplayP3())) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已完成 CIE XYZ 色彩空间转换 (sRGB → Display-P3)"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjCmykSoftProof() && this.canvas.doc != null) {
+            int oog = this.canvas.doc.ApplyCmykSoftProofActiveLayer(300, true, unchecked((int)0xFF808080));
+            if (oog >= 0) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("CMYK 软打样完成，检出超色域像素: " + Convert.ToString(oog)); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjHdrAces() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyHdrTonemapActiveLayer(0, 60, 70, 15, true)) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已应用线性光 HDR ACES Filmic 色调映射（含防色带抖动）"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.AdjWarm() && this.canvas.doc != null) {
+            this.canvas.doc.ApplyColorAdjustNamed(4, 8, 12, 26, "暖调电影胶片");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.AdjCool() && this.canvas.doc != null) {
+            this.canvas.doc.ApplyColorAdjustNamed(-2, 10, 8, -28, "冷调青橙质感");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.AdjBw() && this.canvas.doc != null) {
+            this.canvas.doc.ApplyColorAdjustNamed(0, 22, -100, 0, "黑白高反差");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.ImageResize()) {
+            if (this.rightPanels != null) { this.rightPanels.OpenImageSize(); }
+            return true;
+        } else if (id == PsCommandId.ImageCanvasSize()) {
+            if (this.rightPanels != null) { this.rightPanels.OpenCanvasSize(); }
+            return true;
+        } else if (id == PsCommandId.ImageInvert() && this.canvas.doc != null) {
+            if (this.canvas.doc.InvertActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.ImageDesaturate() && this.canvas.doc != null) {
+            if (this.canvas.doc.DesaturateActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.ImageFlipH() && this.canvas.doc != null) {
+            if (this.canvas.doc.FlipDocumentHorizontal()) {
+                this.canvas.MarkSelectionDirty();
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.ImageFlipV() && this.canvas.doc != null) {
+            if (this.canvas.doc.FlipDocumentVertical()) {
+                this.canvas.MarkSelectionDirty();
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.ImageRotate90() && this.canvas.doc != null) {
+            if (this.canvas.doc.RotateDocument90CW()) {
+                this.canvas.SyncDocumentSizeChange();
+            }
+            return true;
+        } else if (id == PsCommandId.ImageRotate90CCW() && this.canvas.doc != null) {
+            if (this.canvas.doc.RotateDocument90CCW()) {
+                this.canvas.SyncDocumentSizeChange();
+            }
+            return true;
+        } else if (id == PsCommandId.LayerCopySel() && this.canvas.doc != null) {
+            bool okCopy = this.canvas.doc.hasSelection
+                ? this.canvas.doc.CopySelectionToNewLayer()
+                : this.canvas.doc.DuplicateActiveLayer();
+            if (okCopy) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerFlipH() && this.canvas.doc != null) {
+            if (this.canvas.doc.FlipActiveLayerHorizontal()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerFlipV() && this.canvas.doc != null) {
+            if (this.canvas.doc.FlipActiveLayerVertical()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerRotate90CW() && this.canvas.doc != null) {
+            if (this.canvas.doc.RotateActiveLayer90CW()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerRotate90CCW() && this.canvas.doc != null) {
+            if (this.canvas.doc.RotateActiveLayer90CCW()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerApplyMask() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyLayerMaskActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            } else if (this.onNotice != null) {
+                this.onNotice("当前图层没有可应用的蒙版");
+            }
+            return true;
+        } else if (id == PsCommandId.LayerNew() && this.canvas.doc != null) {
+            int n = this.canvas.doc.layers.Count + 1;
+            this.canvas.doc.AddLayer("图层 " + Convert.ToString(n));
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.LayerAdjColor() && this.canvas.doc != null) {
+            this.canvas.doc.AddAdjustmentLayer(PsAdjKind.Color(), 8, 12, 10, 0, "调整: 色彩/明暗");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.LayerAdjHsl() && this.canvas.doc != null) {
+            this.canvas.doc.AddAdjustmentLayer(PsAdjKind.Hsl(), 15, 20, 0, 0, "调整: 色相/饱和度");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.LayerAdjInvert() && this.canvas.doc != null) {
+            this.canvas.doc.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "调整: 反相");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.LayerAdjBw() && this.canvas.doc != null) {
+            this.canvas.doc.AddAdjustmentLayer(PsAdjKind.BlackWhite(), 30, 59, 11, 0, "调整: 黑白");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.LayerAdjThreshold() && this.canvas.doc != null) {
+            this.canvas.doc.AddAdjustmentLayer(PsAdjKind.Threshold(), 128, 0, 0, 0, "调整: 阈值");
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.LayerConvertSmart() && this.canvas.doc != null) {
+            if (this.canvas.doc.ConvertActiveLayerToSmartObject()) {
+                if (this.onNotice != null) { this.onNotice("已转换为智能对象（支持无损反复缩放与智能滤镜）"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerRasterizeSmart() && this.canvas.doc != null) {
+            if (this.canvas.doc.RasterizeSmartObjectActiveLayer()) {
+                if (this.onNotice != null) { this.onNotice("已栅格化智能对象为普通像素图层"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerFxBevelGold() && this.canvas.doc != null) {
+            if (this.canvas.doc.SetLayerFxV3ActiveLayer(
+                true, 75, 4, 135, unchecked((int)0xFFFFFFFF), 80, unchecked((int)0xFF000000), 75,
+                true, unchecked((int)0xFFF59E0B), unchecked((int)0xFFEF4444), 45, 85)) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已应用图层样式 v3（3D 浮雕斜面 + 金红渐变叠加）"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerTextWarpArc() && this.canvas.doc != null) {
+            if (this.canvas.doc.SetTextWarpActiveLayer(1, 55)) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已为文字图层应用弧形变形 (Arc +55%)"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerExposureFusion() && this.canvas.doc != null) {
+            if (this.canvas.doc.ExposureFusionWithBelowActiveLayer(50, 50, 100) >= 0) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已生成 Mertens 多曝光 HDR 融合图层"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerFocusStack() && this.canvas.doc != null) {
+            if (this.canvas.doc.FocusStackWithBelowActiveLayer(4) >= 0) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已生成拉普拉斯全清晰景深合成图层"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerDup() && this.canvas.doc != null) {
+            if (this.canvas.doc.DuplicateActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerMergeDown() && this.canvas.doc != null) {
+            if (this.canvas.doc.MergeDownActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerFlatten() && this.canvas.doc != null) {
+            if (this.canvas.doc.FlattenDocument()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerUp() && this.canvas.doc != null) {
+            if (this.canvas.doc.MoveLayerUp()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerDown() && this.canvas.doc != null) {
+            if (this.canvas.doc.MoveLayerDown()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.LayerDelete() && this.canvas.doc != null) {
+            if (this.canvas.doc.DeleteActiveLayer()) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.SelectAll() && this.canvas.doc != null && this.state != null) {
+            this.canvas.doc.SelectAll();
+            this.state.hasSelection = true;
+            this.state.selX = 0;
+            this.state.selY = 0;
+            this.state.selW = this.canvas.doc.width;
+            this.state.selH = this.canvas.doc.height;
+            this.canvas.MarkSelectionDirty();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            App app = this.form != null ? this.form.GetApp() : null;
+            if (app != null) { app.RequestRedraw(); }
+            return true;
+        } else if (id == PsCommandId.SelectClear()) {
+            this.canvas.ClearSelection();
+            return true;
+        } else if (id == PsCommandId.SelectInvert() && this.canvas.doc != null && this.state != null) {
+            int cnt = this.canvas.doc.InvertSelection();
+            if (cnt > 0) {
+                List<int> box = this.canvas.doc.SelectionBounds();
+                this.state.hasSelection = true;
+                this.state.selX = box[0];
+                this.state.selY = box[1];
+                this.state.selW = box[2];
+                this.state.selH = box[3];
+                this.canvas.MarkSelectionDirty();
+            } else {
+                this.canvas.ClearSelection();
+            }
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            App app = this.form != null ? this.form.GetApp() : null;
+            if (app != null) { app.RequestRedraw(); }
+            return true;
+        } else if (id == PsCommandId.SelectFeather() && this.canvas.doc != null && this.state != null) {
+            if (!this.state.hasSelection) {
+                if (this.onNotice != null) { this.onNotice("请先创建选区再执行羽化"); }
+                return true;
+            }
+            this.canvas.doc.FeatherSelection(4);
+            this.canvas.MarkSelectionDirty();
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            if (this.onNotice != null) { this.onNotice("选区已羽化 +4px"); }
+            return true;
+        } else if (id == PsCommandId.SelectCutout()) {
+            if (this.dockHost != null) { this.dockHost.Show("ai"); this.dockHost.Focus("ai"); }
+            if (this.rightPanels != null) { this.rightPanels.RunContextualImageAction("ai_cutout", ""); }
+            return true;
+        } else if (id == PsCommandId.SelectLoadFromLayer()) {
+            this.canvas.LoadSelectionFromLayerOrMask();
+            return true;
+        } else if (id == PsCommandId.SelectColorRange() && this.canvas.doc != null && this.state != null) {
+            int cnt = this.canvas.doc.SelectColorRange(
+                this.state.fgColor, this.state.colorRangeFuzziness, true, this.state.selectionOp);
+            if (cnt > 0 && this.canvas.doc.hasSelection) {
+                List<int> box = this.canvas.doc.SelectionBounds();
+                this.state.hasSelection = true;
+                this.state.selX = box[0]; this.state.selY = box[1];
+                this.state.selW = box[2]; this.state.selH = box[3];
+                this.canvas.MarkSelectionDirty();
+                if (this.onNotice != null) {
+                    this.onNotice("色彩范围已选中 " + Convert.ToString(cnt) + " 像素");
+                }
+            } else {
+                this.canvas.ClearSelection();
+                if (this.onNotice != null) { this.onNotice("色彩范围未匹配到相近像素"); }
+            }
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            App app = this.form != null ? this.form.GetApp() : null;
+            if (app != null) { app.RequestRedraw(); }
+            return true;
+        } else if (id == PsCommandId.SelectDecontaminate() && this.canvas.doc != null) {
+            if (this.canvas.doc.DecontaminateColorsActiveLayer(85, 5)) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已完成边缘颜色净化 (去溢色/白边)"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.SelectSaveChannel() && this.canvas.doc != null) {
+            int chIdx = this.canvas.doc.SaveSelectionAsChannel("");
+            if (chIdx >= 0) {
+                if (this.onNotice != null) { this.onNotice("已存储选区至 Alpha 通道 #" + Convert.ToString(chIdx + 1)); }
+            } else {
+                if (this.onNotice != null) { this.onNotice("当前无活动选区可保存为 Alpha 通道"); }
+            }
+            return true;
+        } else if (id == PsCommandId.SelectLoadChannel() && this.canvas.doc != null && this.state != null) {
+            int lastCh = this.canvas.doc.alphaChannels.Count - 1;
+            if (lastCh >= 0 && this.canvas.doc.LoadChannelToSelection(lastCh)) {
+                List<int> box = this.canvas.doc.SelectionBounds();
+                this.state.hasSelection = true;
+                this.state.selX = box[0]; this.state.selY = box[1];
+                this.state.selW = box[2]; this.state.selH = box[3];
+                this.canvas.MarkSelectionDirty();
+                if (this.onNotice != null) { this.onNotice("已从 Alpha 通道载入选区"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            } else {
+                if (this.onNotice != null) { this.onNotice("文档尚无已保存的 Alpha 通道"); }
+            }
+            return true;
+        } else if (id == PsCommandId.BrushCycleSymmetry() && this.state != null) {
+            this.state.symmetryMode = (this.state.symmetryMode + 1) % 5;
+            if (this.onNotice != null) { this.onNotice("画笔对称模式: " + PsSymmetryMode.Label(this.state.symmetryMode)); }
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.SelectExpand() && this.canvas.doc != null && this.state != null) {
+            if (!this.state.hasSelection) {
+                if (this.onNotice != null) { this.onNotice("请先创建选区再执行扩展"); }
+                return true;
+            }
+            int rem = this.canvas.doc.ModifySelection(4);
+            if (rem > 0) {
+                List<int> box = this.canvas.doc.SelectionBounds();
+                this.state.selX = box[0]; this.state.selY = box[1];
+                this.state.selW = box[2]; this.state.selH = box[3];
+                this.canvas.MarkSelectionDirty();
+            } else {
+                this.canvas.ClearSelection();
+            }
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            if (this.onNotice != null) { this.onNotice("选区已扩展 +4px"); }
+            App app = this.form != null ? this.form.GetApp() : null;
+            if (app != null) { app.RequestRedraw(); }
+            return true;
+        } else if (id == PsCommandId.SelectContract() && this.canvas.doc != null && this.state != null) {
+            if (!this.state.hasSelection) {
+                if (this.onNotice != null) { this.onNotice("请先创建选区再执行收缩"); }
+                return true;
+            }
+            int rem = this.canvas.doc.ModifySelection(-4);
+            if (rem > 0) {
+                List<int> box = this.canvas.doc.SelectionBounds();
+                this.state.selX = box[0]; this.state.selY = box[1];
+                this.state.selW = box[2]; this.state.selH = box[3];
+                this.canvas.MarkSelectionDirty();
+            } else {
+                this.canvas.ClearSelection();
+            }
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            if (this.onNotice != null) { this.onNotice("选区已收缩 -4px"); }
+            App app = this.form != null ? this.form.GetApp() : null;
+            if (app != null) { app.RequestRedraw(); }
+            return true;
+        } else if (id == PsCommandId.SelectRefineEdge() && this.canvas.doc != null && this.state != null) {
+            PsTileLayer curL = this.canvas.doc.ActiveLayer();
+            bool onMask = curL != null && curL.editingMask && curL.maskBuf != null;
+            if (!onMask && !this.state.hasSelection) {
+                if (this.onNotice != null) { this.onNotice("请先创建选区或进入图层蒙版再精修边缘"); }
+                return true;
+            }
+            int rem = this.canvas.doc.RefineSelectionOrMask(2, 2, 45, 0);
+            if (!onMask) {
+                if (rem > 0 && this.canvas.doc.hasSelection) {
+                    List<int> box = this.canvas.doc.SelectionBounds();
+                    this.state.selX = box[0]; this.state.selY = box[1];
+                    this.state.selW = box[2]; this.state.selH = box[3];
+                    this.canvas.MarkSelectionDirty();
+                } else {
+                    this.canvas.ClearSelection();
+                }
+            } else {
+                this.canvas.CompositeRefresh();
+            }
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            if (this.onNotice != null) { this.onNotice(onMask ? "图层蒙版边缘已精修" : "选区边缘已精修 (平滑/羽化/对比)"); }
+            App app = this.form != null ? this.form.GetApp() : null;
+            if (app != null) { app.RequestRedraw(); }
+            return true;
+        } else if (id == PsCommandId.FilterThreshold() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyThresholdActiveLayer(128)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterBlurLight() && this.canvas.doc != null) {
+            this.canvas.doc.ApplyGaussianBlurActiveLayer(2);
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.FilterBlurStrong() && this.canvas.doc != null) {
+            this.canvas.doc.ApplyGaussianBlurActiveLayer(6);
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.FilterSharpen() && this.canvas.doc != null) {
+            this.canvas.doc.ApplyUnsharpMaskActiveLayer(2, 120, 4);
+            this.canvas.CompositeRefresh();
+            if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            return true;
+        } else if (id == PsCommandId.FilterVignette() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyVignetteActiveLayer(55, 45)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterMosaic() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyMosaicActiveLayer(12)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterNoise() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyNoiseActiveLayer(10, true, 202611)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterMotionBlur() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyMotionBlurActiveLayer(0, 16)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterHighPass() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyHighPassActiveLayer(3)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterRadialZoom() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyRadialBlurActiveLayer(0, 35, 50, 50)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterRadialSpin() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyRadialBlurActiveLayer(1, 35, 50, 50)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterEmboss() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyEmbossActiveLayer(135, 3, 120)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterFindEdges() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyFindEdgesActiveLayer(2, false)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterSurfaceBlur() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplySurfaceBlurActiveLayer(5, 24)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterDehaze() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyDehazeActiveLayer(55)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterMedian() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyMedianFilterActiveLayer(2)) {
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterMacroTealOrange() && this.canvas.doc != null) {
+            PsActionMacro m = PsActionMacro.PresetTealOrangeRetouch();
+            int ran = m.PlayOnDocument(this.canvas.doc, this.state);
+            if (ran > 0) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已执行动作宏: " + m.name + " (" + Convert.ToString(ran) + " 步)"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterLensCorrection() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyLensCorrectionActiveLayer(-18, 25, -25, 30, true)) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已执行光学镜头校正（去桶形畸变/去紫边/暗角补偿）"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterDenoisePro() && this.canvas.doc != null) {
+            if (this.canvas.doc.ApplyDenoiseActiveLayer(35, 75, 70)) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已执行 YCbCr 通道分离专业降噪"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            }
+            return true;
+        } else if (id == PsCommandId.FilterAiChat()) {
+            if (this.dockHost != null) { this.dockHost.Show("ai"); this.dockHost.Focus("ai"); }
+            return true;
+        } else if (id == PsCommandId.ViewZoomIn() && this.state != null) {
+            this.canvas.SetZoomPercent(this.state.zoomPercent + 20);
+            return true;
+        } else if (id == PsCommandId.ViewZoomOut() && this.state != null) {
+            this.canvas.SetZoomPercent(this.state.zoomPercent - 20);
+            return true;
+        } else if (id == PsCommandId.ViewZoomFit()) {
+            this.canvas.FitToViewport();
+            return true;
+        } else if (id == PsCommandId.ViewZoom100()) {
+            this.canvas.SetZoomPercent(100);
+            return true;
+        } else if (id == PsCommandId.ViewToggleRulers() && this.state != null) {
+            this.state.showRulers = !this.state.showRulers;
+            this.canvas.FitToViewport();
+            App app = this.form != null ? this.form.GetApp() : null;
+            if (app != null) { app.RequestRedraw(); }
+            return true;
+        } else if (id == PsCommandId.ViewAddGuideV() && this.canvas.doc != null) {
+            this.canvas.doc.AddGuide(true, this.canvas.doc.width / 2);
+            if (this.onNotice != null) { this.onNotice("已添加垂直中线参考线 X=" + Convert.ToString(this.canvas.doc.width / 2)); }
+            return true;
+        } else if (id == PsCommandId.ViewAddGuideH() && this.canvas.doc != null) {
+            this.canvas.doc.AddGuide(false, this.canvas.doc.height / 2);
+            if (this.onNotice != null) { this.onNotice("已添加水平中线参考线 Y=" + Convert.ToString(this.canvas.doc.height / 2)); }
+            return true;
+        } else if (id == PsCommandId.ViewClearGuides() && this.canvas.doc != null) {
+            this.canvas.doc.ClearGuides();
+            if (this.onNotice != null) { this.onNotice("已清除全部参考线"); }
+            return true;
+        } else if (id == PsCommandId.ViewCreateSnapshot() && this.canvas.doc != null) {
+            int idx = this.canvas.doc.CreateNamedSnapshot("");
+            if (idx >= 0) {
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+                if (this.onNotice != null) { this.onNotice("已创建命名历史快照 #" + Convert.ToString(idx + 1)); }
+            }
+            return true;
+        } else if (id == PsCommandId.ViewCopySysClipboard() && this.canvas.doc != null) {
+            bool okC = this.canvas.doc.CopySelectionOrLayerToSystemClipboard(true);
+            if (this.onNotice != null) { this.onNotice(okC ? "已复制到系统剪贴板 (CF_DIBV5)" : "系统剪贴板写入失败"); }
+            return true;
+        } else if (id == PsCommandId.ViewPasteSysClipboard() && this.canvas.doc != null) {
+            if (this.canvas.doc.PasteFromSystemClipboardAsLayer("剪贴板图层")) {
+                this.canvas.CompositeRefresh();
+                if (this.onNotice != null) { this.onNotice("已从系统剪贴板粘贴为新图层"); }
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+            } else {
+                if (this.onNotice != null) { this.onNotice("系统剪贴板中无可用位图图像"); }
+            }
+            return true;
+        } else if (id == PsCommandId.WinAi() && this.dockHost != null) {
+            this.dockHost.Show("ai"); this.dockHost.Focus("ai");
+            return true;
+        } else if (id == PsCommandId.WinLayers() && this.dockHost != null) {
+            this.dockHost.Show("layers"); this.dockHost.Focus("layers");
+            return true;
+        } else if (id == PsCommandId.WinAdjust() && this.dockHost != null) {
+            this.dockHost.Show("adjust"); this.dockHost.Focus("adjust");
+            return true;
+        } else if (id == PsCommandId.WinColor() && this.dockHost != null) {
+            this.dockHost.Show("color"); this.dockHost.Focus("color");
+            return true;
+        }
+        return false;
+    }
+}

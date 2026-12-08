@@ -1,0 +1,648 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Json;
+using System.Net.External;
+using System.Net.Http;
+using System.Net.Http.Client;
+using System.Net.Sockets;
+using Ai;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.AiBridge;
+
+public partial class PsAiPlanner {
+
+    string ToolEqualizeHistogram(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("equalize_histogram");
+        this.ops.Add(op);
+        this.notes.Add("色调均化 (Equalize)");
+        return "{\"ok\":true}";
+    }
+
+    string ToolMedianDenoise(Dictionary<string, string> args) {
+        int r = Clamp(GetInt(args, "radius", 2), 1, 6);
+        PsAiOp op = new PsAiOp("median_denoise");
+        op.intArg1 = r;
+        this.ops.Add(op);
+        this.notes.Add("中间值去噪: r=" + Convert.ToString(r));
+        return "{\"ok\":true}";
+    }
+
+    string ToolPerspectiveTransform(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("perspective_transform");
+        op.intArg1 = Clamp(GetInt(args, "tl_x_pct", 0), -50, 150);
+        op.intArg2 = Clamp(GetInt(args, "tl_y_pct", 0), -50, 150);
+        op.intArg3 = Clamp(GetInt(args, "tr_x_pct", 100), -50, 150);
+        op.intArg4 = Clamp(GetInt(args, "tr_y_pct", 0), -50, 150);
+        op.intArg5 = Clamp(GetInt(args, "br_x_pct", 100), -50, 150);
+        op.intArg6 = Clamp(GetInt(args, "br_y_pct", 100), -50, 150);
+        op.intArg7 = Clamp(GetInt(args, "bl_x_pct", 0), -50, 150);
+        op.intArg8 = Clamp(GetInt(args, "bl_y_pct", 100), -50, 150);
+        this.ops.Add(op);
+        this.notes.Add("透视四点变换");
+        return "{\"ok\":true}";
+    }
+
+    string ToolGradientMap(Dictionary<string, string> args) {
+        string shHex = GetStr(args, "shadow_hex", "#0f1c3f");
+        string mdHex = GetStr(args, "mid_hex", "#8c3b6b");
+        string hiHex = GetStr(args, "highlight_hex", "#f7d99c");
+        int mp = Clamp(GetInt(args, "midpoint_pct", 50), 10, 90);
+        PsAiOp op = new PsAiOp("gradient_map");
+        op.intArg1 = ParseHexArgb(shHex);
+        op.intArg2 = ParseHexArgb(mdHex);
+        op.intArg3 = ParseHexArgb(hiHex);
+        op.intArg4 = mp;
+        this.ops.Add(op);
+        this.notes.Add("渐变映射: " + shHex + "->" + hiHex);
+        return "{\"ok\":true}";
+    }
+
+    string ToolExposureAdjust(Dictionary<string, string> args) {
+        int ev = Clamp(GetInt(args, "exposure_x100", 50), -500, 500);
+        int off = Clamp(GetInt(args, "offset_x100", 0), -50, 50);
+        int gam = Clamp(GetInt(args, "gamma_x100", 100), 10, 400);
+        PsAiOp op = new PsAiOp("exposure_adjust");
+        op.intArg1 = ev;
+        op.intArg2 = off;
+        op.intArg3 = gam;
+        this.ops.Add(op);
+        this.notes.Add("曝光校正: EV=" + Convert.ToString(ev));
+        return "{\"ok\":true}";
+    }
+
+    string ToolApplyLut3d(Dictionary<string, string> args) {
+        string preset = GetStr(args, "preset", "teal_orange").ToLower();
+        string cubeText = GetStr(args, "cube_text", "");
+        int inten = Clamp(GetInt(args, "intensity", 80), 0, 100);
+        PsAiOp op = new PsAiOp("apply_lut3d");
+        op.strArg = (cubeText != "") ? ("CUBE:" + cubeText) : preset;
+        op.intArg1 = inten;
+        this.ops.Add(op);
+        this.notes.Add("3D LUT 调色: " + (cubeText != "" ? ".cube" : preset) + " " + Convert.ToString(inten) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSelectiveColor(Dictionary<string, string> args) {
+        string rg = GetStr(args, "range", "reds").ToLower();
+        int idx = 0;
+        if (rg == "yellows" || rg == "yellow") { idx = 1; }
+        else if (rg == "greens" || rg == "green") { idx = 2; }
+        else if (rg == "cyans" || rg == "cyan") { idx = 3; }
+        else if (rg == "blues" || rg == "blue") { idx = 4; }
+        else if (rg == "magentas" || rg == "magenta") { idx = 5; }
+        else if (rg == "whites" || rg == "white") { idx = 6; }
+        else if (rg == "neutrals" || rg == "neutral") { idx = 7; }
+        else if (rg == "blacks" || rg == "black") { idx = 8; }
+        PsAiOp op = new PsAiOp("selective_color");
+        op.strArg = rg;
+        op.intArg1 = idx;
+        op.intArg2 = Clamp(GetInt(args, "cyan", 0), -100, 100);
+        op.intArg3 = Clamp(GetInt(args, "magenta", 0), -100, 100);
+        op.intArg4 = Clamp(GetInt(args, "yellow", 0), -100, 100);
+        op.intArg5 = Clamp(GetInt(args, "black", 0), -100, 100);
+        op.intArg6 = GetFlag(args, "absolute", 0);
+        this.ops.Add(op);
+        this.notes.Add("可选颜色: " + rg);
+        return "{\"ok\":true}";
+    }
+
+    string ToolClarityTexture(Dictionary<string, string> args) {
+        int cl = Clamp(GetInt(args, "clarity", 30), -100, 100);
+        int tx = Clamp(GetInt(args, "texture", 20), -100, 100);
+        PsAiOp op = new PsAiOp("clarity_texture");
+        op.intArg1 = cl;
+        op.intArg2 = tx;
+        this.ops.Add(op);
+        this.notes.Add("清晰度/纹理: Clarity=" + Convert.ToString(cl) + " Texture=" + Convert.ToString(tx));
+        return "{\"ok\":true}";
+    }
+
+    string ToolHsl8Band(Dictionary<string, string> args) {
+        string bd = GetStr(args, "band", "blue").ToLower();
+        int idx = 0;
+        if (bd == "orange") { idx = 1; }
+        else if (bd == "yellow") { idx = 2; }
+        else if (bd == "green") { idx = 3; }
+        else if (bd == "aqua" || bd == "cyan") { idx = 4; }
+        else if (bd == "blue") { idx = 5; }
+        else if (bd == "purple") { idx = 6; }
+        else if (bd == "magenta") { idx = 7; }
+        PsAiOp op = new PsAiOp("hsl_8band");
+        op.strArg = bd;
+        op.intArg1 = idx;
+        op.intArg2 = Clamp(GetInt(args, "hue", 0), -100, 100);
+        op.intArg3 = Clamp(GetInt(args, "saturation", 0), -100, 100);
+        op.intArg4 = Clamp(GetInt(args, "luminance", 0), -100, 100);
+        this.ops.Add(op);
+        this.notes.Add("8频段 HSL: " + bd);
+        return "{\"ok\":true}";
+    }
+
+    string ToolDecontaminateColors(Dictionary<string, string> args) {
+        int amt = Clamp(GetInt(args, "amount", 85), 0, 100);
+        int rad = Clamp(GetInt(args, "radius", 5), 1, 12);
+        PsAiOp op = new PsAiOp("decontaminate_colors");
+        op.intArg1 = amt;
+        op.intArg2 = rad;
+        this.ops.Add(op);
+        this.notes.Add("边缘净化去溢色: " + Convert.ToString(amt) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSaveAlphaChannel(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("save_alpha_channel");
+        op.strArg = GetStr(args, "name", "");
+        this.ops.Add(op);
+        this.notes.Add("保存 Alpha 通道");
+        return "{\"ok\":true}";
+    }
+
+    string ToolLoadAlphaChannel(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("load_alpha_channel");
+        op.intArg1 = GetInt(args, "index", -1);
+        this.ops.Add(op);
+        this.notes.Add("载入 Alpha 通道为选区");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSavePath(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("save_path");
+        op.strArg = GetStr(args, "name", "AI 路径");
+        op.strArg2 = GetStr(args, "points", "");
+        op.intArg1 = GetFlag(args, "closed", 1);
+        this.ops.Add(op);
+        this.notes.Add("保存命名矢量路径: " + op.strArg);
+        return "{\"ok\":true}";
+    }
+
+    string ToolPathToSelection(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("path_to_selection");
+        op.intArg1 = GetInt(args, "index", -1);
+        this.ops.Add(op);
+        this.notes.Add("路径转为选区");
+        return "{\"ok\":true}";
+    }
+
+    string ToolHealPatchFreq(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("heal_patch_freq");
+        op.intArg1 = GetInt(args, "src_x", 0);
+        op.intArg2 = GetInt(args, "src_y", 0);
+        op.intArg3 = GetInt(args, "dst_x", 0);
+        op.intArg4 = GetInt(args, "dst_y", 0);
+        op.intArg5 = Clamp(GetInt(args, "radius", 12), 2, 120);
+        op.intArg6 = Clamp(GetInt(args, "hardness", 60), 0, 100);
+        op.intArg7 = Clamp(GetInt(args, "flow", 100), 1, 100);
+        this.ops.Add(op);
+        this.notes.Add("频率分离修复画笔");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSpongeStroke(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("sponge_stroke");
+        op.intArg1 = GetInt(args, "x0", 0);
+        op.intArg2 = GetInt(args, "y0", 0);
+        op.intArg3 = GetInt(args, "x1", 0);
+        op.intArg4 = GetInt(args, "y1", 0);
+        op.intArg5 = Clamp(GetInt(args, "radius", 12), 1, 160);
+        op.intArg6 = Clamp(GetInt(args, "hardness", 70), 0, 100);
+        op.intArg7 = Clamp(GetInt(args, "flow", 80), 1, 100);
+        op.intArg8 = GetFlag(args, "saturate", 0);
+        this.ops.Add(op);
+        this.notes.Add(op.intArg8 != 0 ? "海绵加色笔触" : "海绵去色笔触");
+        return "{\"ok\":true}";
+    }
+
+    string ToolAddGuide(Dictionary<string, string> args) {
+        string ori = GetStr(args, "orientation", "vertical").ToLower();
+        PsAiOp op = new PsAiOp("add_guide");
+        op.intArg1 = (ori == "horizontal" || ori == "h") ? 0 : 1;
+        op.intArg2 = GetInt(args, "pos_px", 0);
+        this.ops.Add(op);
+        this.notes.Add(op.intArg1 != 0 ? ("添加垂直参考线 X=" + Convert.ToString(op.intArg2)) : ("添加水平参考线 Y=" + Convert.ToString(op.intArg2)));
+        return "{\"ok\":true}";
+    }
+
+    string ToolCreateSnapshot(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("create_snapshot");
+        op.strArg = GetStr(args, "name", "AI 快照");
+        this.ops.Add(op);
+        this.notes.Add("创建命名快照: " + op.strArg);
+        return "{\"ok\":true}";
+    }
+
+    string ToolRestoreSnapshot(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("restore_snapshot");
+        op.intArg1 = GetInt(args, "index", -1);
+        this.ops.Add(op);
+        this.notes.Add("恢复命名快照");
+        return "{\"ok\":true}";
+    }
+
+    string ToolCopyToClipboard(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("copy_to_clipboard");
+        op.intArg1 = GetFlag(args, "merged", 1);
+        this.ops.Add(op);
+        this.notes.Add("复制到系统剪贴板");
+        return "{\"ok\":true}";
+    }
+
+    string ToolPasteFromClipboard(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("paste_from_clipboard");
+        op.strArg = GetStr(args, "layer_name", "剪贴板图层");
+        this.ops.Add(op);
+        this.notes.Add("从系统剪贴板粘贴为新图层");
+        return "{\"ok\":true}";
+    }
+
+    string ToolConvertToSmartObject(Dictionary<string, string> args) {
+        this.ops.Add(new PsAiOp("convert_to_smart_object"));
+        this.notes.Add("转换为智能对象");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSetSmartTransform(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("set_smart_transform");
+        op.intArg1 = Clamp(GetInt(args, "scale_x", 100), 5, 800);
+        op.intArg2 = Clamp(GetInt(args, "scale_y", 100), 5, 800);
+        op.intArg3 = Clamp(GetInt(args, "angle", 0), -360, 360);
+        op.intArg4 = GetInt(args, "tx", 0);
+        op.intArg5 = GetInt(args, "ty", 0);
+        this.ops.Add(op);
+        this.notes.Add("智能对象无损变换: " + Convert.ToString(op.intArg1) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSetSmartFilters(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("set_smart_filters");
+        op.intArg1 = Clamp(GetInt(args, "blur", 0), 0, 48);
+        op.intArg2 = Clamp(GetInt(args, "sharpen", 0), 0, 300);
+        op.intArg3 = Clamp(GetInt(args, "clarity", 0), -100, 100);
+        op.intArg4 = Clamp(GetInt(args, "vignette", 0), 0, 100);
+        this.ops.Add(op);
+        this.notes.Add("更新智能滤镜栈");
+        return "{\"ok\":true}";
+    }
+
+    string ToolRasterizeSmartObject(Dictionary<string, string> args) {
+        this.ops.Add(new PsAiOp("rasterize_smart_object"));
+        this.notes.Add("栅格化智能对象");
+        return "{\"ok\":true}";
+    }
+
+    static int ParseColorSpaceId(string s) {
+        string v = (s != null ? s : "srgb").ToLower();
+        if (v == "display_p3" || v == "p3") { return 1; }
+        if (v == "adobe_rgb" || v == "adobergb") { return 2; }
+        return 0;
+    }
+
+    string ToolConvertColorspace(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("convert_colorspace");
+        op.intArg1 = ParseColorSpaceId(GetStr(args, "src", "srgb"));
+        op.intArg2 = ParseColorSpaceId(GetStr(args, "dst", "display_p3"));
+        this.ops.Add(op);
+        this.notes.Add("色彩空间转换");
+        return "{\"ok\":true}";
+    }
+
+    string ToolCmykSoftProof(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("cmyk_soft_proof");
+        op.intArg1 = Clamp(GetInt(args, "ink_limit", 300), 200, 400);
+        op.intArg2 = GetFlag(args, "gamut_warning", 0);
+        op.intArg3 = ParseHexArgb(GetStr(args, "warning_hex", "#808080"));
+        this.ops.Add(op);
+        this.notes.Add(op.intArg2 != 0 ? "CMYK 软打样 + 超色域警告" : "CMYK 印刷软打样");
+        return "{\"ok\":true}";
+    }
+
+    string ToolHdrTonemap(Dictionary<string, string> args) {
+        string om = GetStr(args, "operator", "aces").ToLower();
+        int mode = 0;
+        if (om == "reinhard") { mode = 1; }
+        else if (om == "agx") { mode = 2; }
+        PsAiOp op = new PsAiOp("hdr_tonemap");
+        op.intArg1 = mode;
+        op.intArg2 = Clamp(GetInt(args, "exposure_x100", 50), -400, 400);
+        op.intArg3 = Clamp(GetInt(args, "rolloff", 65), 0, 100);
+        op.intArg4 = Clamp(GetInt(args, "shadow_lift", 15), -50, 50);
+        op.intArg5 = GetFlag(args, "dither", 1);
+        this.ops.Add(op);
+        this.notes.Add("线性光 HDR 色调映射 (" + om + ")");
+        return "{\"ok\":true}";
+    }
+
+    string ToolBatchProcessFolder(Dictionary<string, string> args) {
+        string inDir = GetStr(args, "input_dir", "");
+        string outDir = GetStr(args, "output_dir", "");
+        string fmt = GetStr(args, "format", ".png");
+        int qual = Clamp(GetInt(args, "quality", 92), 60, 100);
+        PsAiOp op = new PsAiOp("batch_process_folder");
+        op.strArg = inDir;
+        op.strArg2 = outDir;
+        op.intArg1 = qual;
+        op.intArg2 = (fmt == ".jpg" || fmt == ".jpeg") ? 1 : (fmt == ".zps" ? 2 : 0);
+        this.ops.Add(op);
+        this.notes.Add("文件夹批处理导出: " + inDir + " -> " + outDir);
+        return "{\"ok\":true}";
+    }
+
+    string ToolLensCorrection(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("lens_correction");
+        op.intArg1 = Clamp(GetInt(args, "distortion", -18), -100, 100);
+        op.intArg2 = Clamp(GetInt(args, "ca_red", 20), -100, 100);
+        op.intArg3 = Clamp(GetInt(args, "ca_blue", -20), -100, 100);
+        op.intArg4 = Clamp(GetInt(args, "vignette_fix", 25), -100, 100);
+        op.intArg5 = GetFlag(args, "auto_scale", 1);
+        this.ops.Add(op);
+        this.notes.Add("光学镜头校正");
+        return "{\"ok\":true}";
+    }
+
+    string ToolDenoisePro(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("denoise_pro");
+        op.intArg1 = Clamp(GetInt(args, "luma", 35), 0, 100);
+        op.intArg2 = Clamp(GetInt(args, "chroma", 80), 0, 100);
+        op.intArg3 = Clamp(GetInt(args, "detail", 75), 0, 100);
+        this.ops.Add(op);
+        this.notes.Add("YCbCr 专业保边降噪");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSetTextWarp(Dictionary<string, string> args) {
+        string st = GetStr(args, "style", "arc").ToLower();
+        int sid = 1;
+        if (st == "none") { sid = 0; }
+        else if (st == "wave") { sid = 2; }
+        else if (st == "flag") { sid = 3; }
+        else if (st == "bulge") { sid = 4; }
+        PsAiOp op = new PsAiOp("set_text_warp");
+        op.intArg1 = sid;
+        op.intArg2 = Clamp(GetInt(args, "bend", 55), -100, 100);
+        this.ops.Add(op);
+        this.notes.Add("文字变形: " + st);
+        return "{\"ok\":true}";
+    }
+
+    string ToolSetLayerFxV3(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("set_layer_fx_v3");
+        op.intArg1 = GetFlag(args, "bevel_enabled", 1);
+        op.intArg2 = Clamp(GetInt(args, "bevel_depth", 70), 1, 100);
+        op.intArg3 = Clamp(GetInt(args, "bevel_size", 4), 1, 24);
+        op.intArg4 = Clamp(GetInt(args, "bevel_angle", 135), -180, 180);
+        op.intArg5 = GetFlag(args, "grad_enabled", 1);
+        op.intArg6 = ParseHexArgb(GetStr(args, "grad_start_hex", "#f59e0b"));
+        op.intArg7 = ParseHexArgb(GetStr(args, "grad_end_hex", "#ef4444"));
+        op.intArg8 = Clamp(GetInt(args, "grad_angle", 45), -180, 180);
+        op.intArg9 = Clamp(GetInt(args, "grad_opacity", 85), 0, 100);
+        this.ops.Add(op);
+        this.notes.Add("图层样式 v3 (浮雕斜面+渐变叠加)");
+        return "{\"ok\":true}";
+    }
+
+    string ToolMeshWarp(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("mesh_warp");
+        op.intArg1 = Clamp(GetInt(args, "center_dx", 12), -200, 200);
+        op.intArg2 = Clamp(GetInt(args, "center_dy", 0), -200, 200);
+        this.ops.Add(op);
+        this.notes.Add("3x3 网格变形");
+        return "{\"ok\":true}";
+    }
+
+    string ToolExposureFusion(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("exposure_fusion");
+        op.intArg1 = Clamp(GetInt(args, "contrast_w", 50), 0, 100);
+        op.intArg2 = Clamp(GetInt(args, "sat_w", 50), 0, 100);
+        op.intArg3 = Clamp(GetInt(args, "exposed_w", 100), 0, 100);
+        this.ops.Add(op);
+        this.notes.Add("Mertens 多曝光 HDR 融合");
+        return "{\"ok\":true}";
+    }
+
+    string ToolFocusStack(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("focus_stack");
+        op.intArg1 = Clamp(GetInt(args, "smooth_radius", 4), 1, 16);
+        this.ops.Add(op);
+        this.notes.Add("拉普拉斯景深合成");
+        return "{\"ok\":true}";
+    }
+
+    string ToolAdjustHsl(Dictionary<string, string> args) {
+        int hue = Clamp(GetInt(args, "hue_deg", 0), -180, 180);
+        int sat = Clamp(GetInt(args, "sat_pct", 0), -100, 100);
+        int lit = Clamp(GetInt(args, "light_pct", 0), -100, 100);
+        PsAiOp op = new PsAiOp("adjust_hsl");
+        op.intArg1 = hue;
+        op.intArg2 = sat;
+        op.intArg3 = lit;
+        this.ops.Add(op);
+        this.notes.Add("HSL: 色相" + Convert.ToString(hue) + "° 饱和" + Convert.ToString(sat) + " 明度" + Convert.ToString(lit));
+        return "{\"ok\":true}";
+    }
+
+    string ToolUnsharpMask(Dictionary<string, string> args) {
+        int r = Clamp(GetInt(args, "radius", 2), 1, 10);
+        int amt = Clamp(GetInt(args, "amount_pct", 110), 10, 300);
+        int th = Clamp(GetInt(args, "threshold", 4), 0, 64);
+        PsAiOp op = new PsAiOp("unsharp_mask");
+        op.intArg1 = r;
+        op.intArg2 = amt;
+        op.intArg3 = th;
+        this.ops.Add(op);
+        this.notes.Add("USM 锐化: " + Convert.ToString(amt) + "% (r=" + Convert.ToString(r) + ")");
+        return "{\"ok\":true}";
+    }
+
+    string ToolApplyLevels(Dictionary<string, string> args) {
+        int ib = Clamp(GetInt(args, "in_black", 0), 0, 220);
+        int iw = Clamp(GetInt(args, "in_white", 255), ib + 10, 255);
+        int gm = Clamp(GetInt(args, "gamma_pct", 100), 40, 250);
+        PsAiOp op = new PsAiOp("apply_levels");
+        op.intArg1 = ib;
+        op.intArg2 = iw;
+        op.intArg3 = gm;
+        this.ops.Add(op);
+        this.notes.Add("色阶: [" + Convert.ToString(ib) + " .. " + Convert.ToString(iw) + "] γ=" + Convert.ToString(gm) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolInvertColors(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("invert_colors");
+        this.ops.Add(op);
+        this.notes.Add("反相");
+        return "{\"ok\":true}";
+    }
+
+    string ToolDesaturateLayer(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("desaturate_layer");
+        this.ops.Add(op);
+        this.notes.Add("去色");
+        return "{\"ok\":true}";
+    }
+
+    string ToolAddLayerMask(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("add_layer_mask");
+        this.ops.Add(op);
+        this.notes.Add("添加图层蒙版");
+        return "{\"ok\":true}";
+    }
+
+    string ToolAutoLevels(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("auto_levels");
+        this.ops.Add(op);
+        this.notes.Add("自动色阶");
+        return "{\"ok\":true}";
+    }
+
+    string ToolVignette(Dictionary<string, string> args) {
+        int str = Clamp(GetInt(args, "strength_pct", 55), 10, 100);
+        int mid = Clamp(GetInt(args, "midpoint_pct", 45), 15, 85);
+        PsAiOp op = new PsAiOp("vignette");
+        op.intArg1 = str;
+        op.intArg2 = mid;
+        this.ops.Add(op);
+        this.notes.Add("电影暗角: " + Convert.ToString(str) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolMosaicPixelate(Dictionary<string, string> args) {
+        int blk = Clamp(GetInt(args, "block_size", 12), 2, 64);
+        PsAiOp op = new PsAiOp("mosaic_pixelate");
+        op.intArg1 = blk;
+        this.ops.Add(op);
+        this.notes.Add("马赛克: " + Convert.ToString(blk) + "px");
+        return "{\"ok\":true}";
+    }
+
+    string ToolColorBalance(Dictionary<string, string> args) {
+        int cr = Clamp(GetInt(args, "cyan_red", 0), -100, 100);
+        int mg = Clamp(GetInt(args, "magenta_green", 0), -100, 100);
+        int yb = Clamp(GetInt(args, "yellow_blue", 0), -100, 100);
+        PsAiOp op = new PsAiOp("color_balance");
+        op.intArg1 = cr;
+        op.intArg2 = mg;
+        op.intArg3 = yb;
+        this.ops.Add(op);
+        this.notes.Add("色彩平衡: CR=" + Convert.ToString(cr) + " MG=" + Convert.ToString(mg) + " YB=" + Convert.ToString(yb));
+        return "{\"ok\":true}";
+    }
+
+    string ToolStrokeSelection(Dictionary<string, string> args) {
+        string hex = GetStr(args, "hex_color", "#ffffff");
+        int w = Clamp(GetInt(args, "width_px", 3), 1, 24);
+        PsAiOp op = new PsAiOp("stroke_selection");
+        op.strArg = hex;
+        op.intArg1 = ParseHexArgb(hex);
+        op.intArg2 = w;
+        this.ops.Add(op);
+        this.notes.Add("选区描边: " + hex + " " + Convert.ToString(w) + "px");
+        return "{\"ok\":true}";
+    }
+
+    string ToolLoadLayerSelection(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("load_layer_selection");
+        this.ops.Add(op);
+        this.notes.Add("从图层/蒙版载入选区");
+        return "{\"ok\":true}";
+    }
+
+    string ToolExpandContractSelection(Dictionary<string, string> args) {
+        int delta = Clamp(GetInt(args, "delta_px", 4), -32, 32);
+        PsAiOp op = new PsAiOp("expand_contract_selection");
+        op.intArg1 = delta;
+        this.ops.Add(op);
+        this.notes.Add((delta >= 0 ? "扩展选区 +" : "收缩选区 ") + Convert.ToString(delta) + "px");
+        return "{\"ok\":true}";
+    }
+
+    string ToolApplyLayerMask(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("apply_layer_mask");
+        this.ops.Add(op);
+        this.notes.Add("应用图层蒙版");
+        return "{\"ok\":true}";
+    }
+
+    string ToolToggleClippingMask(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("toggle_clipping_mask");
+        this.ops.Add(op);
+        this.notes.Add("切换剪贴蒙版");
+        return "{\"ok\":true}";
+    }
+
+    string ToolRotateActiveLayer(Dictionary<string, string> args) {
+        string dir = GetStr(args, "direction", "cw").ToLower();
+        PsAiOp op = new PsAiOp("rotate_active_layer");
+        op.strArg = dir;
+        op.intArg1 = (dir == "ccw") ? 0 : 1;
+        this.ops.Add(op);
+        this.notes.Add(dir == "ccw" ? "逆时针旋转图层 90°" : "顺时针旋转图层 90°");
+        return "{\"ok\":true}";
+    }
+
+    string ToolUndo(Dictionary<string, string> args) {
+        int steps = Clamp(GetInt(args, "steps", 1), 1, 20);
+        PsAiOp op = new PsAiOp("undo_last");
+        op.intArg1 = steps;
+        this.ops.Add(op);
+        this.notes.Add("撤销 " + Convert.ToString(steps) + " 步");
+        return "{\"ok\":true}";
+    }
+
+    static string GetStr(Dictionary<string, string> args, string key, string fallback) {
+        if (args == null || !args.ContainsKey(key)) { return fallback; }
+        string v = args[key];
+        return (v == null || v == "") ? fallback : v;
+    }
+
+    static int GetInt(Dictionary<string, string> args, string key, int fallback) {
+        if (args == null || !args.ContainsKey(key)) { return fallback; }
+        string v = args[key];
+        if (v == null || v == "") { return fallback; }
+        try { return Convert.ToInt32(v); }
+        catch (Exception ex) { return fallback; }
+    }
+
+    static int GetFlag(Dictionary<string, string> args, string key, int fallback) {
+        if (args == null || !args.ContainsKey(key)) { return fallback; }
+        string v = args[key];
+        if (v == null || v == "") { return fallback; }
+        string lv = v.Trim().ToLower();
+        if (lv == "true" || lv == "1") { return 1; }
+        if (lv == "false" || lv == "0") { return 0; }
+        return fallback;
+    }
+
+    static int Clamp(int v, int lo, int hi) {
+        if (v < lo) { return lo; }
+        if (v > hi) { return hi; }
+        return v;
+    }
+
+    public static int ParseHexArgb(string hex) {
+        if (hex == null || hex == "") { return unchecked((int)0xFF3B82F6); }
+        string s = hex.Trim();
+        if (s.StartsWith("#")) { s = s.Substring(1); }
+        if (s.Length == 6) {
+            int r = HexByte(s.Substring(0, 2));
+            int g = HexByte(s.Substring(2, 2));
+            int b = HexByte(s.Substring(4, 2));
+            return unchecked((int)0xFF000000) | (r << 16) | (g << 8) | b;
+        }
+        return unchecked((int)0xFF3B82F6);
+    }
+
+    static int HexByte(string two) {
+        int hi = HexNibble(two.Substring(0, 1));
+        int lo = HexNibble(two.Substring(1, 1));
+        return (hi << 4) | lo;
+    }
+
+    static int HexNibble(string ch) {
+        string lower = ch.ToLower();
+        string digits = "0123456789abcdef";
+        int idx = digits.IndexOf(lower);
+        return idx >= 0 ? idx : 0;
+    }
+}

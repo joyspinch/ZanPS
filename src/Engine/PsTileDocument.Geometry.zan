@@ -1,0 +1,986 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+public partial class PsTileDocument {
+    public bool CropDocument(int cx, int cy, int cw, int ch) {
+        if (cw <= 0 || ch <= 0) { return false; }
+        int x0 = cx < 0 ? 0 : cx;
+        int y0 = cy < 0 ? 0 : cy;
+        int x1 = cx + cw;
+        int y1 = cy + ch;
+        if (x1 > this.width) { x1 = this.width; }
+        if (y1 > this.height) { y1 = this.height; }
+        int nw = x1 - x0;
+        int nh = y1 - y0;
+        if (nw < 16 || nh < 16) { return false; }
+        if (x0 == 0 && y0 == 0 && nw == this.width && nh == this.height) { return false; }
+
+        int oldW = this.width;
+        int oldH = this.height;
+        int oldBytes = oldW * oldH * 4;
+        int newBytes = nw * nh * 4;
+        int nLayers = this.layers.Count;
+        List<nint> croppedBufs = new List<nint>();
+        List<nint> croppedMasks = new List<nint>();
+        nint oldTmp = NativeMemory.Alloc(oldBytes);
+        if (oldTmp == 0) { return false; }
+
+        for (int i = 0; i < nLayers; i = i + 1) {
+            nint dst = NativeMemory.Alloc(newBytes);
+            if (dst == 0) {
+                NativeMemory.Free(oldTmp);
+                for (int j = 0; j < croppedBufs.Count; j = j + 1) {
+                    NativeMemory.Free(croppedBufs[j]);
+                }
+                for (int j = 0; j < croppedMasks.Count; j = j + 1) {
+                    if (croppedMasks[j] != 0) { NativeMemory.Free(croppedMasks[j]); }
+                }
+                return false;
+            }
+            NativeMemory.Fill(dst, 0, newBytes);
+            this.MaterializeLayer(this.layers[i], oldTmp);
+            for (int ny = 0; ny < nh; ny = ny + 1) {
+                nint sPtr = oldTmp + ((y0 + ny) * oldW + x0) * 4;
+                nint dPtr = dst + (ny * nw) * 4;
+                NativeMemory.Copy(dPtr, sPtr, nw * 4);
+            }
+            croppedBufs.Add(dst);
+
+            PsTileLayer srcL = this.layers[i];
+            nint mDst = 0;
+            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                mDst = NativeMemory.Alloc(nw * nh);
+                if (mDst != 0) {
+                    for (int ny = 0; ny < nh; ny = ny + 1) {
+                        NativeMemory.Copy(mDst + (nint)(ny * nw), srcL.maskBuf.ptr + (nint)((y0 + ny) * oldW + x0), nw);
+                    }
+                }
+            }
+            croppedMasks.Add(mDst);
+        }
+        NativeMemory.Free(oldTmp);
+
+        this.ClearSelection();
+        while (this.history.Count > 0) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+        }
+        this.historyIndex = -1;
+        this.historyGeneration = this.historyGeneration + 1;
+
+        this.width = nw;
+        this.height = nh;
+        this.cols = (nw + this.tileSize - 1) / this.tileSize;
+        this.rows = (nh + this.tileSize - 1) / this.tileSize;
+
+        for (int i = 0; i < nLayers; i = i + 1) {
+            PsTileLayer oldL = this.layers[i];
+            PsTileLayer newL = new PsTileLayer(oldL.id, oldL.name, this.tileSize, this.cols, this.rows);
+            newL.visible = oldL.visible;
+            newL.alphaLocked = oldL.alphaLocked;
+            newL.clippedToBelow = oldL.clippedToBelow;
+            newL.maskEnabled = oldL.maskEnabled;
+            newL.editingMask = oldL.editingMask;
+            newL.opacity = oldL.opacity;
+            newL.blendMode = oldL.blendMode;
+            newL.CopyAdjFrom(oldL);
+            newL.CopyFxFrom(oldL);
+            this.CommitLayerFromBuffer(newL, croppedBufs[i]);
+            NativeMemory.Free(croppedBufs[i]);
+            if (croppedMasks[i] != 0) {
+                PsMaskBuffer mb = newL.EnsureWritableMask(nw, nh);
+                if (mb != null && mb.ptr != 0) {
+                    NativeMemory.Copy(mb.ptr, croppedMasks[i], nw * nh);
+                }
+                NativeMemory.Free(croppedMasks[i]);
+            }
+            oldL.Dispose();
+            this.layers[i] = newL;
+        }
+        this.CommitHistory("裁剪画布 " + Convert.ToString(nw) + "×" + Convert.ToString(nh), false);
+        return true;
+    }
+
+    public int InvertSelection() {
+        int total = this.width * this.height;
+        if (!this.hasSelection || this.selectionMask == 0) {
+            this.SelectAll();
+            return total;
+        }
+        Span<byte> m = new Span<byte>(this.selectionMask, total);
+        int count = 0;
+        for (int i = 0; i < total; i = i + 1) {
+            int nv = 255 - (int)m[i];
+            m[i] = (byte)nv;
+            if (nv > 0) { count = count + 1; }
+        }
+        if (count == 0) {
+            this.ClearSelection();
+            return 0;
+        }
+        this.hasSelection = true;
+        return count;
+    }
+
+    public bool DeleteSelectionPixels() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || !this.hasSelection || this.selectionMask == 0) { return false; }
+        if (layer.editingMask && layer.maskBuf != null && layer.maskBuf.ptr != 0) {
+            PsMaskBuffer mb = layer.EnsureWritableMask(this.width, this.height);
+            if (mb == null || mb.ptr == 0) { return false; }
+            int total = this.width * this.height;
+            Span<byte> mask = new Span<byte>(mb.ptr, total);
+            Span<byte> sel = new Span<byte>(this.selectionMask, total);
+            bool mChanged = false;
+            for (int i = 0; i < total; i = i + 1) {
+                int sv = sel[i] & 255;
+                if (sv <= 0) { continue; }
+                int cur = mask[i] & 255;
+                if (cur <= 0) { continue; }
+                mChanged = true;
+                mask[i] = sv >= 255 ? (byte)0 : (byte)(cur * (255 - sv) / 255);
+            }
+            if (mChanged) {
+                this.CommitHistory("清除蒙版选区", false);
+            }
+            return mChanged;
+        }
+        if (layer.IsAdjustment()) { return false; }
+        int ts = this.tileSize;
+        int pixCount = ts * ts;
+        bool changed = false;
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                if (layer.GetTile(tx, ty) == null) { continue; }
+                nint slice = this.AllocTileMaskSlice(tx, ty);
+                if (slice == 0) { continue; }
+                PsTileBuffer tile = layer.EnsureWritableTile(tx, ty);
+                if (tile != null) {
+                    Span<int> px = new Span<int>(tile.ptr, pixCount);
+                    Span<byte> ms = new Span<byte>(slice, pixCount);
+                    for (int i = 0; i < pixCount; i = i + 1) {
+                        int mv = (int)ms[i];
+                        if (mv <= 0) { continue; }
+                        int p = px[i];
+                        int a = (p >> 24) & 255;
+                        if (a == 0) { continue; }
+                        changed = true;
+                        if (mv >= 255) {
+                            px[i] = 0;
+                        } else {
+                            int na = a * (255 - mv) / 255;
+                            px[i] = na <= 0 ? 0 : ((na << 24) | (p & 0x00FFFFFF));
+                        }
+                    }
+                }
+                NativeMemory.Free(slice);
+            }
+        }
+        if (changed) {
+            this.CommitHistory("清除选区内容", false);
+        }
+        return changed;
+    }
+
+    public bool MergeDownActiveLayer() {
+        if (this.activeLayerIndex < 0 || this.activeLayerIndex + 1 >= this.layers.Count) { return false; }
+        PsTileLayer top = this.layers[this.activeLayerIndex];
+        PsTileLayer below = this.layers[this.activeLayerIndex + 1];
+        if (top == null || below == null || below.IsAdjustment()) { return false; }
+        bool clipToBase = top.clippedToBelow && !below.clippedToBelow;
+        int ts = this.tileSize;
+        if (top.visible && top.opacity > 0) {
+            int op255 = Math.Min(255, Math.Max(0, top.opacity * 255 / 100));
+            if (top.IsAdjustment()) {
+                int pixCount = ts * ts;
+                nint adjTile = this.EnsureScratchAdjTile();
+                if (adjTile != 0) {
+                    for (int ty = 0; ty < this.rows; ty = ty + 1) {
+                        for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                            if (below.GetTile(tx, ty) == null) { continue; }
+                            PsTileBuffer dstTile = below.EnsureWritableTile(tx, ty);
+                            if (dstTile == null || dstTile.ptr == 0) { continue; }
+                            NativeMemory.Copy(adjTile, dstTile.ptr, pixCount * 4);
+                            top.ApplyAdjustmentToBuffer(adjTile, pixCount, 0);
+                            nint lmask = this.SliceLayerMaskScratch(top, tx, ty);
+                            PsNativeKernel.BlendAdjustment(dstTile.ptr, adjTile, ts, ts, top.blendMode, op255, lmask);
+                        }
+                    }
+                }
+            } else if (top.NeedsAdvancedComposite()) {
+                int w = this.width;
+                int h = this.height;
+                int pixCount = w * h;
+                int totalBytes = pixCount * 4;
+                nint belowBuf = NativeMemory.Alloc(totalBytes);
+                nint topBuf = NativeMemory.Alloc(totalBytes);
+                if (belowBuf != 0 && topBuf != 0) {
+                    this.MaterializeLayer(below, belowBuf);
+                    this.MaterializeLayer(top, topBuf);
+                    nint lmask = (top.maskEnabled && top.maskBuf != null && top.maskBuf.ptr != 0 && top.maskBuf.bytes == pixCount)
+                        ? top.maskBuf.ptr : 0;
+                    int pda = clipToBase ? 1 : 0;
+                    this.CompositeLayerPixelsWithFx(top, belowBuf, topBuf, lmask, op255, pda);
+                    this.CommitLayerFromBuffer(below, belowBuf);
+                }
+                if (belowBuf != 0) { NativeMemory.Free(belowBuf); }
+                if (topBuf != 0) { NativeMemory.Free(topBuf); }
+            } else {
+                for (int ty = 0; ty < this.rows; ty = ty + 1) {
+                    for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                        PsTileBuffer srcTile = top.GetTile(tx, ty);
+                        if (srcTile == null || srcTile.ptr == 0) { continue; }
+                        if (clipToBase && below.GetTile(tx, ty) == null) { continue; }
+                        PsTileBuffer dstTile = below.EnsureWritableTile(tx, ty);
+                        if (dstTile == null || dstTile.ptr == 0) { continue; }
+                        nint lmask = this.SliceLayerMaskScratch(top, tx, ty);
+                        if (clipToBase) {
+                            PsNativeKernel.TileBlendEx(dstTile.ptr, srcTile.ptr, ts, ts, top.blendMode, op255, lmask, 1);
+                        } else {
+                            PsNativeKernel.TileBlend(dstTile.ptr, srcTile.ptr, ts, ts, top.blendMode, op255, lmask);
+                        }
+                    }
+                }
+            }
+        }
+        string topName = top.name;
+        top.Dispose();
+        this.layers.RemoveAt(this.activeLayerIndex);
+        if (this.activeLayerIndex >= this.layers.Count) {
+            this.activeLayerIndex = this.layers.Count - 1;
+        }
+        this.NormalizeClippingMasks();
+        this.CommitHistory("向下合并 " + topName, false);
+        return true;
+    }
+
+    public bool FlattenDocument() {
+        if (this.layers.Count <= 1) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.CompositeToBuffer(flat);
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            this.layers[i].Dispose();
+        }
+        this.layers.Clear();
+        PsTileLayer bg = new PsTileLayer("layer-flat", "背景", this.tileSize, this.cols, this.rows);
+        this.CommitLayerFromBuffer(bg, flat);
+        NativeMemory.Free(flat);
+        this.layers.Add(bg);
+        this.activeLayerIndex = 0;
+        this.CommitHistory("拼合图像", false);
+        return true;
+    }
+
+    public bool FlipDocumentHorizontal() {
+        int w = this.width;
+        int h = this.height;
+        int totalBytes = w * h * 4;
+        nint src = NativeMemory.Alloc(totalBytes);
+        nint dst = NativeMemory.Alloc(totalBytes);
+        if (src == 0 || dst == 0) {
+            if (src != 0) { NativeMemory.Free(src); }
+            if (dst != 0) { NativeMemory.Free(dst); }
+            return false;
+        }
+        Span<int> srcSpan = new Span<int>(src, w * h);
+        Span<int> dstSpan = new Span<int>(dst, w * h);
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            PsTileLayer l = this.layers[i];
+            this.MaterializeLayer(l, src);
+            for (int y = 0; y < h; y = y + 1) {
+                int row = y * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    dstSpan[row + (w - 1 - x)] = srcSpan[row + x];
+                }
+            }
+            this.CommitLayerFromBuffer(l, dst);
+
+            if (l.maskBuf != null && l.maskBuf.ptr != 0 && l.maskBuf.bytes == w * h) {
+                PsMaskBuffer mb = l.EnsureWritableMask(w, h);
+                if (mb != null && mb.ptr != 0) {
+                    Span<byte> lm = new Span<byte>(mb.ptr, w * h);
+                    for (int y = 0; y < h; y = y + 1) {
+                        int row = y * w;
+                        for (int x = 0; x < w / 2; x = x + 1) {
+                            byte tmp = lm[row + x];
+                            lm[row + x] = lm[row + (w - 1 - x)];
+                            lm[row + (w - 1 - x)] = tmp;
+                        }
+                    }
+                }
+            }
+        }
+        NativeMemory.Free(src);
+        NativeMemory.Free(dst);
+
+        if (this.hasSelection && this.selectionMask != 0) {
+            Span<byte> m = new Span<byte>(this.selectionMask, w * h);
+            for (int y = 0; y < h; y = y + 1) {
+                int row = y * w;
+                for (int x = 0; x < w / 2; x = x + 1) {
+                    byte tmp = m[row + x];
+                    m[row + x] = m[row + (w - 1 - x)];
+                    m[row + (w - 1 - x)] = tmp;
+                }
+            }
+        }
+        this.CommitHistory("水平翻转画布", false);
+        return true;
+    }
+
+    public bool RotateDocument90CW() {
+        int oldW = this.width;
+        int oldH = this.height;
+        int nw = oldH;
+        int nh = oldW;
+        int totalBytes = oldW * oldH * 4;
+        nint oldTmp = NativeMemory.Alloc(totalBytes);
+        if (oldTmp == 0) { return false; }
+
+        int nLayers = this.layers.Count;
+        List<nint> rotBufs = new List<nint>();
+        List<nint> rotMasks = new List<nint>();
+        for (int i = 0; i < nLayers; i = i + 1) {
+            nint dst = NativeMemory.Alloc(totalBytes);
+            if (dst == 0) {
+                NativeMemory.Free(oldTmp);
+                for (int j = 0; j < rotBufs.Count; j = j + 1) {
+                    NativeMemory.Free(rotBufs[j]);
+                }
+                for (int j = 0; j < rotMasks.Count; j = j + 1) {
+                    if (rotMasks[j] != 0) { NativeMemory.Free(rotMasks[j]); }
+                }
+                return false;
+            }
+            PsTileLayer srcL = this.layers[i];
+            this.MaterializeLayer(srcL, oldTmp);
+            Span<int> srcSpan = new Span<int>(oldTmp, oldW * oldH);
+            Span<int> dstSpan = new Span<int>(dst, nw * nh);
+            for (int y = 0; y < oldH; y = y + 1) {
+                int sRow = y * oldW;
+                int nx = oldH - 1 - y;
+                for (int x = 0; x < oldW; x = x + 1) {
+                    dstSpan[x * nw + nx] = srcSpan[sRow + x];
+                }
+            }
+            rotBufs.Add(dst);
+
+            nint mDst = 0;
+            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                mDst = NativeMemory.Alloc(nw * nh);
+                if (mDst != 0) {
+                    Span<byte> ms = new Span<byte>(srcL.maskBuf.ptr, oldW * oldH);
+                    Span<byte> md = new Span<byte>(mDst, nw * nh);
+                    for (int y = 0; y < oldH; y = y + 1) {
+                        int sRow = y * oldW;
+                        int nx = oldH - 1 - y;
+                        for (int x = 0; x < oldW; x = x + 1) {
+                            md[x * nw + nx] = ms[sRow + x];
+                        }
+                    }
+                }
+            }
+            rotMasks.Add(mDst);
+        }
+        NativeMemory.Free(oldTmp);
+
+        this.ClearSelection();
+        while (this.history.Count > 0) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+        }
+        this.historyIndex = -1;
+        this.historyGeneration = this.historyGeneration + 1;
+
+        this.width = nw;
+        this.height = nh;
+        this.cols = (nw + this.tileSize - 1) / this.tileSize;
+        this.rows = (nh + this.tileSize - 1) / this.tileSize;
+
+        for (int i = 0; i < nLayers; i = i + 1) {
+            PsTileLayer oldL = this.layers[i];
+            PsTileLayer newL = new PsTileLayer(oldL.id, oldL.name, this.tileSize, this.cols, this.rows);
+            newL.visible = oldL.visible;
+            newL.alphaLocked = oldL.alphaLocked;
+            newL.clippedToBelow = oldL.clippedToBelow;
+            newL.maskEnabled = oldL.maskEnabled;
+            newL.editingMask = oldL.editingMask;
+            newL.opacity = oldL.opacity;
+            newL.blendMode = oldL.blendMode;
+            newL.CopyAdjFrom(oldL);
+            newL.CopyFxFrom(oldL);
+            this.CommitLayerFromBuffer(newL, rotBufs[i]);
+            NativeMemory.Free(rotBufs[i]);
+            if (rotMasks[i] != 0) {
+                PsMaskBuffer mb = newL.EnsureWritableMask(nw, nh);
+                if (mb != null && mb.ptr != 0) {
+                    NativeMemory.Copy(mb.ptr, rotMasks[i], nw * nh);
+                }
+                NativeMemory.Free(rotMasks[i]);
+            }
+            oldL.Dispose();
+            this.layers[i] = newL;
+        }
+        this.CommitHistory("顺时针旋转 90°", false);
+        return true;
+    }
+
+    public bool RotateDocument90CCW() {
+        int oldW = this.width;
+        int oldH = this.height;
+        int nw = oldH;
+        int nh = oldW;
+        int totalBytes = oldW * oldH * 4;
+        nint oldTmp = NativeMemory.Alloc(totalBytes);
+        if (oldTmp == 0) { return false; }
+
+        int nLayers = this.layers.Count;
+        List<nint> rotBufs = new List<nint>();
+        List<nint> rotMasks = new List<nint>();
+        for (int i = 0; i < nLayers; i = i + 1) {
+            nint dst = NativeMemory.Alloc(totalBytes);
+            if (dst == 0) {
+                NativeMemory.Free(oldTmp);
+                for (int j = 0; j < rotBufs.Count; j = j + 1) {
+                    NativeMemory.Free(rotBufs[j]);
+                }
+                for (int j = 0; j < rotMasks.Count; j = j + 1) {
+                    if (rotMasks[j] != 0) { NativeMemory.Free(rotMasks[j]); }
+                }
+                return false;
+            }
+            PsTileLayer srcL = this.layers[i];
+            this.MaterializeLayer(srcL, oldTmp);
+            Span<int> srcSpan = new Span<int>(oldTmp, oldW * oldH);
+            Span<int> dstSpan = new Span<int>(dst, nw * nh);
+            for (int y = 0; y < oldH; y = y + 1) {
+                int sRow = y * oldW;
+                for (int x = 0; x < oldW; x = x + 1) {
+                    int ny = oldW - 1 - x;
+                    dstSpan[ny * nw + y] = srcSpan[sRow + x];
+                }
+            }
+            rotBufs.Add(dst);
+
+            nint mDst = 0;
+            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                mDst = NativeMemory.Alloc(nw * nh);
+                if (mDst != 0) {
+                    Span<byte> ms = new Span<byte>(srcL.maskBuf.ptr, oldW * oldH);
+                    Span<byte> md = new Span<byte>(mDst, nw * nh);
+                    for (int y = 0; y < oldH; y = y + 1) {
+                        int sRow = y * oldW;
+                        for (int x = 0; x < oldW; x = x + 1) {
+                            int ny = oldW - 1 - x;
+                            md[ny * nw + y] = ms[sRow + x];
+                        }
+                    }
+                }
+            }
+            rotMasks.Add(mDst);
+        }
+        NativeMemory.Free(oldTmp);
+
+        this.ClearSelection();
+        while (this.history.Count > 0) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+        }
+        this.historyIndex = -1;
+        this.historyGeneration = this.historyGeneration + 1;
+
+        this.width = nw;
+        this.height = nh;
+        this.cols = (nw + this.tileSize - 1) / this.tileSize;
+        this.rows = (nh + this.tileSize - 1) / this.tileSize;
+
+        for (int i = 0; i < nLayers; i = i + 1) {
+            PsTileLayer oldL = this.layers[i];
+            PsTileLayer newL = new PsTileLayer(oldL.id, oldL.name, this.tileSize, this.cols, this.rows);
+            newL.visible = oldL.visible;
+            newL.alphaLocked = oldL.alphaLocked;
+            newL.clippedToBelow = oldL.clippedToBelow;
+            newL.maskEnabled = oldL.maskEnabled;
+            newL.editingMask = oldL.editingMask;
+            newL.opacity = oldL.opacity;
+            newL.blendMode = oldL.blendMode;
+            newL.CopyAdjFrom(oldL);
+            newL.CopyFxFrom(oldL);
+            this.CommitLayerFromBuffer(newL, rotBufs[i]);
+            NativeMemory.Free(rotBufs[i]);
+            if (rotMasks[i] != 0) {
+                PsMaskBuffer mb = newL.EnsureWritableMask(nw, nh);
+                if (mb != null && mb.ptr != 0) {
+                    NativeMemory.Copy(mb.ptr, rotMasks[i], nw * nh);
+                }
+                NativeMemory.Free(rotMasks[i]);
+            }
+            oldL.Dispose();
+            this.layers[i] = newL;
+        }
+        this.CommitHistory("逆时针旋转 90°", false);
+        return true;
+    }
+
+    public bool FlipDocumentVertical() {
+        int w = this.width;
+        int h = this.height;
+        int totalBytes = w * h * 4;
+        nint src = NativeMemory.Alloc(totalBytes);
+        nint dst = NativeMemory.Alloc(totalBytes);
+        if (src == 0 || dst == 0) {
+            if (src != 0) { NativeMemory.Free(src); }
+            if (dst != 0) { NativeMemory.Free(dst); }
+            return false;
+        }
+        int rowBytes = w * 4;
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            PsTileLayer l = this.layers[i];
+            this.MaterializeLayer(l, src);
+            for (int y = 0; y < h; y = y + 1) {
+                nint sPtr = src + (nint)(y * rowBytes);
+                nint dPtr = dst + (nint)((h - 1 - y) * rowBytes);
+                NativeMemory.Copy(dPtr, sPtr, rowBytes);
+            }
+            this.CommitLayerFromBuffer(l, dst);
+
+            if (l.maskBuf != null && l.maskBuf.ptr != 0 && l.maskBuf.bytes == w * h) {
+                PsMaskBuffer mb = l.EnsureWritableMask(w, h);
+                if (mb != null && mb.ptr != 0) {
+                    Span<byte> lm = new Span<byte>(mb.ptr, w * h);
+                    for (int y = 0; y < h / 2; y = y + 1) {
+                        int r0 = y * w;
+                        int r1 = (h - 1 - y) * w;
+                        for (int x = 0; x < w; x = x + 1) {
+                            byte tmp = lm[r0 + x];
+                            lm[r0 + x] = lm[r1 + x];
+                            lm[r1 + x] = tmp;
+                        }
+                    }
+                }
+            }
+        }
+        NativeMemory.Free(src);
+        NativeMemory.Free(dst);
+
+        if (this.hasSelection && this.selectionMask != 0) {
+            Span<byte> m = new Span<byte>(this.selectionMask, w * h);
+            for (int y = 0; y < h / 2; y = y + 1) {
+                int r0 = y * w;
+                int r1 = (h - 1 - y) * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    byte tmp = m[r0 + x];
+                    m[r0 + x] = m[r1 + x];
+                    m[r1 + x] = tmp;
+                }
+            }
+        }
+        this.CommitHistory("垂直翻转画布", false);
+        return true;
+    }
+
+    static nint ResizeGrayscaleMaskBilinear(nint srcMask, int oldW, int oldH, int newW, int newH) {
+        if (srcMask == 0 || oldW <= 0 || oldH <= 0 || newW <= 0 || newH <= 0) { return 0; }
+        nint dst = NativeMemory.Alloc(newW * newH);
+        if (dst == 0) { return 0; }
+        Span<byte> src = new Span<byte>(srcMask, oldW * oldH);
+        Span<byte> outM = new Span<byte>(dst, newW * newH);
+        for (int ny = 0; ny < newH; ny = ny + 1) {
+            double gy = (double)ny * (double)oldH / (double)newH;
+            int y0 = (int)gy;
+            if (y0 >= oldH) { y0 = oldH - 1; }
+            int y1 = y0 + 1 < oldH ? y0 + 1 : oldH - 1;
+            double fy = gy - (double)y0;
+            double ify = 1.0 - fy;
+            int r0 = y0 * oldW;
+            int r1 = y1 * oldW;
+            int dRow = ny * newW;
+            for (int nx = 0; nx < newW; nx = nx + 1) {
+                double gx = (double)nx * (double)oldW / (double)newW;
+                int x0 = (int)gx;
+                if (x0 >= oldW) { x0 = oldW - 1; }
+                int x1 = x0 + 1 < oldW ? x0 + 1 : oldW - 1;
+                double fx = gx - (double)x0;
+                double ifx = 1.0 - fx;
+                double v00 = (double)(src[r0 + x0] & 255);
+                double v10 = (double)(src[r0 + x1] & 255);
+                double v01 = (double)(src[r1 + x0] & 255);
+                double v11 = (double)(src[r1 + x1] & 255);
+                double v = (v00 * ifx + v10 * fx) * ify + (v01 * ifx + v11 * fx) * fy;
+                int iv = (int)(v + 0.5);
+                if (iv < 0) { iv = 0; }
+                if (iv > 255) { iv = 255; }
+                outM[dRow + nx] = (byte)iv;
+            }
+        }
+        return dst;
+    }
+
+    public bool ResizeDocument(int newW, int newH) {
+        if (newW < 16 || newH < 16 || newW > 8192 || newH > 8192) { return false; }
+        if (newW == this.width && newH == this.height) { return false; }
+        int oldW = this.width;
+        int oldH = this.height;
+        int oldBytes = oldW * oldH * 4;
+        int newBytes = newW * newH * 4;
+        nint oldTmp = NativeMemory.Alloc(oldBytes);
+        if (oldTmp == 0) { return false; }
+
+        int nLayers = this.layers.Count;
+        List<nint> scaledBufs = new List<nint>();
+        List<nint> scaledMasks = new List<nint>();
+        for (int i = 0; i < nLayers; i = i + 1) {
+            nint dst = NativeMemory.Alloc(newBytes);
+            if (dst == 0) {
+                NativeMemory.Free(oldTmp);
+                for (int j = 0; j < scaledBufs.Count; j = j + 1) {
+                    NativeMemory.Free(scaledBufs[j]);
+                }
+                for (int j = 0; j < scaledMasks.Count; j = j + 1) {
+                    if (scaledMasks[j] != 0) { NativeMemory.Free(scaledMasks[j]); }
+                }
+                return false;
+            }
+            PsTileLayer srcL = this.layers[i];
+            this.MaterializeLayer(srcL, oldTmp);
+            if (PsNativeKernel.ResizeLanczos3(dst, newW, newH, oldTmp, oldW, oldH) != 0) {
+                PsNativeKernel.ResizeBilinear(dst, newW, newH, oldTmp, oldW, oldH);
+            }
+            scaledBufs.Add(dst);
+            nint mDst = 0;
+            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                mDst = PsTileDocument.ResizeGrayscaleMaskBilinear(srcL.maskBuf.ptr, oldW, oldH, newW, newH);
+            }
+            scaledMasks.Add(mDst);
+        }
+        NativeMemory.Free(oldTmp);
+
+        this.ClearSelection();
+        while (this.history.Count > 0) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+        }
+        this.historyIndex = -1;
+        this.historyGeneration = this.historyGeneration + 1;
+
+        this.width = newW;
+        this.height = newH;
+        this.cols = (newW + this.tileSize - 1) / this.tileSize;
+        this.rows = (newH + this.tileSize - 1) / this.tileSize;
+
+        for (int i = 0; i < nLayers; i = i + 1) {
+            PsTileLayer oldL = this.layers[i];
+            PsTileLayer newL = new PsTileLayer(oldL.id, oldL.name, this.tileSize, this.cols, this.rows);
+            newL.visible = oldL.visible;
+            newL.alphaLocked = oldL.alphaLocked;
+            newL.clippedToBelow = oldL.clippedToBelow;
+            newL.maskEnabled = oldL.maskEnabled;
+            newL.editingMask = oldL.editingMask;
+            newL.opacity = oldL.opacity;
+            newL.blendMode = oldL.blendMode;
+            newL.CopyAdjFrom(oldL);
+            newL.CopyFxFrom(oldL);
+            this.CommitLayerFromBuffer(newL, scaledBufs[i]);
+            NativeMemory.Free(scaledBufs[i]);
+            if (scaledMasks[i] != 0) {
+                PsMaskBuffer mb = newL.EnsureWritableMask(newW, newH);
+                if (mb != null && mb.ptr != 0) {
+                    NativeMemory.Copy(mb.ptr, scaledMasks[i], newW * newH);
+                }
+                NativeMemory.Free(scaledMasks[i]);
+            }
+            oldL.Dispose();
+            this.layers[i] = newL;
+        }
+        this.CommitHistory("图像大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
+        return true;
+    }
+
+    // 居中扩展或裁剪画布尺寸（不做像素重采样），保留各图层已有像素与蒙版。
+    public bool ResizeCanvasDocument(int newW, int newH) {
+        if (newW < 16 || newH < 16 || newW > 8192 || newH > 8192) { return false; }
+        if (newW == this.width && newH == this.height) { return false; }
+        int oldW = this.width;
+        int oldH = this.height;
+        int offX = (newW - oldW) / 2;
+        int offY = (newH - oldH) / 2;
+        int sx0 = offX < 0 ? (0 - offX) : 0;
+        int sy0 = offY < 0 ? (0 - offY) : 0;
+        int dx0 = offX > 0 ? offX : 0;
+        int dy0 = offY > 0 ? offY : 0;
+        int copyW = Math.Min(oldW - sx0, newW - dx0);
+        int copyH = Math.Min(oldH - sy0, newH - dy0);
+
+        int oldBytes = oldW * oldH * 4;
+        int newBytes = newW * newH * 4;
+        nint oldTmp = NativeMemory.Alloc(oldBytes);
+        if (oldTmp == 0) { return false; }
+
+        int nLayers = this.layers.Count;
+        List<nint> bufs = new List<nint>();
+        List<nint> masks = new List<nint>();
+        for (int i = 0; i < nLayers; i = i + 1) {
+            nint dst = NativeMemory.Alloc(newBytes);
+            if (dst == 0) {
+                NativeMemory.Free(oldTmp);
+                for (int j = 0; j < bufs.Count; j = j + 1) { NativeMemory.Free(bufs[j]); }
+                for (int j = 0; j < masks.Count; j = j + 1) {
+                    if (masks[j] != 0) { NativeMemory.Free(masks[j]); }
+                }
+                return false;
+            }
+            NativeMemory.Fill(dst, 0, newBytes);
+            PsTileLayer srcL = this.layers[i];
+            this.MaterializeLayer(srcL, oldTmp);
+            if (copyW > 0 && copyH > 0) {
+                NativeMemory.Copy2D(
+                    dst + (nint)((dy0 * newW + dx0) * 4), newW * 4,
+                    oldTmp + (nint)((sy0 * oldW + sx0) * 4), oldW * 4,
+                    copyW * 4, copyH);
+            }
+            bufs.Add(dst);
+
+            nint mDst = 0;
+            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                mDst = NativeMemory.Alloc(newW * newH);
+                if (mDst != 0) {
+                    NativeMemory.Fill(mDst, (byte)255, newW * newH);
+                    if (copyW > 0 && copyH > 0) {
+                        NativeMemory.Copy2D(
+                            mDst + (nint)(dy0 * newW + dx0), newW,
+                            srcL.maskBuf.ptr + (nint)(sy0 * oldW + sx0), oldW,
+                            copyW, copyH);
+                    }
+                }
+            }
+            masks.Add(mDst);
+        }
+        NativeMemory.Free(oldTmp);
+
+        this.ClearSelection();
+        while (this.history.Count > 0) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+        }
+        this.historyIndex = -1;
+        this.historyGeneration = this.historyGeneration + 1;
+
+        this.width = newW;
+        this.height = newH;
+        this.cols = (newW + this.tileSize - 1) / this.tileSize;
+        this.rows = (newH + this.tileSize - 1) / this.tileSize;
+
+        for (int i = 0; i < nLayers; i = i + 1) {
+            PsTileLayer oldL = this.layers[i];
+            PsTileLayer newL = new PsTileLayer(oldL.id, oldL.name, this.tileSize, this.cols, this.rows);
+            newL.visible = oldL.visible;
+            newL.alphaLocked = oldL.alphaLocked;
+            newL.clippedToBelow = oldL.clippedToBelow;
+            newL.maskEnabled = oldL.maskEnabled;
+            newL.editingMask = oldL.editingMask;
+            newL.opacity = oldL.opacity;
+            newL.blendMode = oldL.blendMode;
+            newL.CopyAdjFrom(oldL);
+            newL.CopyFxFrom(oldL);
+            this.CommitLayerFromBuffer(newL, bufs[i]);
+            NativeMemory.Free(bufs[i]);
+            if (masks[i] != 0) {
+                PsMaskBuffer mb = newL.EnsureWritableMask(newW, newH);
+                if (mb != null && mb.ptr != 0) {
+                    NativeMemory.Copy(mb.ptr, masks[i], newW * newH);
+                }
+                NativeMemory.Free(masks[i]);
+            }
+            oldL.Dispose();
+            this.layers[i] = newL;
+        }
+        this.CommitHistory("画布大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
+        return true;
+    }
+
+    // 生成式扩图准备（Outpainting）：按四边扩充像素量无损扩大画布、平移所有图层/蒙版/参考线/路径，
+    // 并自动创建覆盖新扩边界（含 8px 内部上下文重叠羽化带）的选区，供 AI 生成式扩图无缝填补。
+    public bool PrepareOutpaintCanvas(int expandLeft, int expandTop, int expandRight, int expandBottom) {
+        int eL = Math.Max(0, expandLeft);
+        int eT = Math.Max(0, expandTop);
+        int eR = Math.Max(0, expandRight);
+        int eB = Math.Max(0, expandBottom);
+        if (eL == 0 && eT == 0 && eR == 0 && eB == 0) { return false; }
+        int oldW = this.width;
+        int oldH = this.height;
+        int newW = oldW + eL + eR;
+        int newH = oldH + eT + eB;
+        if (newW < 16 || newH < 16 || newW > 8192 || newH > 8192) { return false; }
+
+        int oldBytes = oldW * oldH * 4;
+        int newBytes = newW * newH * 4;
+        nint oldTmp = NativeMemory.Alloc(oldBytes);
+        if (oldTmp == 0) { return false; }
+
+        int nLayers = this.layers.Count;
+        List<nint> bufs = new List<nint>();
+        List<nint> masks = new List<nint>();
+        for (int i = 0; i < nLayers; i = i + 1) {
+            nint dst = NativeMemory.Alloc(newBytes);
+            if (dst == 0) {
+                NativeMemory.Free(oldTmp);
+                for (int j = 0; j < bufs.Count; j = j + 1) { NativeMemory.Free(bufs[j]); }
+                for (int j = 0; j < masks.Count; j = j + 1) {
+                    if (masks[j] != 0) { NativeMemory.Free(masks[j]); }
+                }
+                return false;
+            }
+            NativeMemory.Fill(dst, 0, newBytes);
+            PsTileLayer srcL = this.layers[i];
+            if (!srcL.IsGroupMarker() && !srcL.IsAdjustment()) {
+                this.MaterializeLayer(srcL, oldTmp);
+                NativeMemory.Copy2D(
+                    dst + (nint)((eT * newW + eL) * 4), newW * 4,
+                    oldTmp, oldW * 4,
+                    oldW * 4, oldH);
+            }
+            bufs.Add(dst);
+
+            nint mDst = 0;
+            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                mDst = NativeMemory.Alloc(newW * newH);
+                if (mDst != 0) {
+                    NativeMemory.Fill(mDst, (byte)255, newW * newH);
+                    NativeMemory.Copy2D(
+                        mDst + (nint)(eT * newW + eL), newW,
+                        srcL.maskBuf.ptr, oldW,
+                        oldW, oldH);
+                }
+            }
+            masks.Add(mDst);
+        }
+        NativeMemory.Free(oldTmp);
+
+        this.ClearSelection();
+        while (this.history.Count > 0) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+        }
+        this.historyIndex = -1;
+        this.historyGeneration = this.historyGeneration + 1;
+
+        this.width = newW;
+        this.height = newH;
+        this.cols = (newW + this.tileSize - 1) / this.tileSize;
+        this.rows = (newH + this.tileSize - 1) / this.tileSize;
+
+        for (int i = 0; i < nLayers; i = i + 1) {
+            PsTileLayer oldL = this.layers[i];
+            PsTileLayer newL = new PsTileLayer(oldL.id, oldL.name, this.tileSize, this.cols, this.rows);
+            newL.visible = oldL.visible;
+            newL.alphaLocked = oldL.alphaLocked;
+            newL.clippedToBelow = oldL.clippedToBelow;
+            newL.maskEnabled = oldL.maskEnabled;
+            newL.editingMask = oldL.editingMask;
+            newL.opacity = oldL.opacity;
+            newL.blendMode = oldL.blendMode;
+            newL.CopyAdjFrom(oldL);
+            newL.CopyFxFrom(oldL);
+            if (newL.isTextLayer) {
+                newL.textX = newL.textX + eL;
+                newL.textY = newL.textY + eT;
+            }
+            if (!newL.IsGroupMarker() && !newL.IsAdjustment()) {
+                this.CommitLayerFromBuffer(newL, bufs[i]);
+            }
+            NativeMemory.Free(bufs[i]);
+            if (masks[i] != 0) {
+                PsMaskBuffer mb = newL.EnsureWritableMask(newW, newH);
+                if (mb != null && mb.ptr != 0) {
+                    NativeMemory.Copy(mb.ptr, masks[i], newW * newH);
+                }
+                NativeMemory.Free(masks[i]);
+            }
+            oldL.Dispose();
+            this.layers[i] = newL;
+        }
+
+        // 平移参考线与已保存矢量路径
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                if (g.isVertical) { g.posPx = g.posPx + eL; }
+                else { g.posPx = g.posPx + eT; }
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.xs.Count; k = k + 1) {
+                    p.xs[k] = p.xs[k] + eL;
+                    p.ys[k] = p.ys[k] + eT;
+                }
+            }
+        }
+
+        // 构造扩图选区：覆盖四边新扩区域，并向旧画布边缘内收 overlap 像素以便无缝过渡
+        int overlap = Math.Min(8, Math.Min(oldW / 8, oldH / 8));
+        int innerX0 = eL + (eL > 0 ? overlap : 0);
+        int innerY0 = eT + (eT > 0 ? overlap : 0);
+        int innerX1 = eL + oldW - (eR > 0 ? overlap : 0);
+        int innerY1 = eT + oldH - (eB > 0 ? overlap : 0);
+        this.EnsureSelectionMask();
+        if (this.selectionMask != 0) {
+            Span<byte> ms = new Span<byte>(this.selectionMask, newW * newH);
+            for (int y = 0; y < newH; y = y + 1) {
+                int row = y * newW;
+                bool inInnerY = y >= innerY0 && y < innerY1;
+                for (int x = 0; x < newW; x = x + 1) {
+                    bool inInner = inInnerY && x >= innerX0 && x < innerX1;
+                    ms[row + x] = inInner ? (byte)0 : (byte)255;
+                }
+            }
+            this.hasSelection = true;
+        }
+
+        this.CommitHistory("画布扩图准备 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
+        return true;
+    }
+
+    public bool CopySelectionToNewLayer() {
+        PsTileLayer src = this.ActiveLayer();
+        if (src == null || !this.hasSelection || this.selectionMask == 0) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(src, flat);
+        Span<int> px = new Span<int>(flat, total);
+        Span<byte> mask = new Span<byte>(this.selectionMask, total);
+        int kept = 0;
+        for (int i = 0; i < total; i = i + 1) {
+            int mv = (int)mask[i];
+            if (mv <= 0) {
+                px[i] = 0;
+                continue;
+            }
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+            kept = kept + 1;
+            if (mv < 255) {
+                int na = a * mv / 255;
+                px[i] = na <= 0 ? 0 : ((na << 24) | (p & 0x00FFFFFF));
+            }
+        }
+        if (kept == 0) {
+            NativeMemory.Free(flat);
+            return false;
+        }
+        string id = "layer-copy-" + Convert.ToString(this.layers.Count + 1);
+        PsTileLayer copy = new PsTileLayer(id, src.name + " (选区拷贝)", this.tileSize, this.cols, this.rows);
+        this.CommitLayerFromBuffer(copy, flat);
+        NativeMemory.Free(flat);
+        this.layers.Insert(this.activeLayerIndex, copy);
+        this.CommitHistory("通过拷贝的图层", false);
+        return true;
+    }
+}

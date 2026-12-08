@@ -1,0 +1,572 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using Gui;
+using Gui.Backend;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+public delegate void PsCanvasStatusCb();
+public delegate void PsCanvasCmdCb(int cmdId);
+
+// 中央画布视口控件：驱动 128x128 COW 瓦片引擎 (PsTileDocument)、实时合成到 ImageBuffer、
+// 选区蚂蚁线预览、画笔圆圈光标、滚轮缩放与抓手拖拽、Ctrl+Z / Ctrl+Shift+Z 历史栈。
+public partial class PsCanvasControl : Control {
+    public PsEditorState state;
+    public PsTileDocument doc;
+    public PsPixelClipboard clipboard;
+    public PsCanvasStatusCb onStatusChanged;
+    public PsCanvasStatusCb onDocumentMutated;
+    public PsCanvasStatusCb onSaveRequested;
+    public PsCanvasCmdCb onCommandIdRequested;
+
+    private ImageBuffer compositeBuffer;
+    private string memKey;
+    private bool bufferDirty;
+    private ImageBuffer moveBgBuffer;
+    private ImageBuffer moveFgBuffer;
+    private string moveBgKey;
+    private string moveFgKey;
+    private nint previewSrcPtr;
+    private nint previewDstPtr;
+    private int previewW;
+    private int previewH;
+    private int previewLayerIdx;
+    private bool previewActive;
+    private bool draggingTransformMove;
+    private int draggingTransformCorner;
+    private bool draggingTransformRotate;
+    private int transformStartTx;
+    private int transformStartTy;
+    private int transformStartAngle;
+    private int transformDragStartDeg;
+    private bool hasLastPaintDoc;
+    private int lastPaintDocX;
+    private int lastPaintDocY;
+    private nint cloneSrcFlatPtr;
+    private bool draggingClone;
+    private int cloneStrokeOffX;
+    private int cloneStrokeOffY;
+    private nint spotHealSrcFlatPtr;
+    private nint spotHealWorkFlatPtr;
+    private bool draggingSpotHeal;
+    private nint retouchWorkFlatPtr;
+    private bool draggingRetouch;
+    private nint liquifyWorkFlatPtr;
+    private bool draggingLiquify;
+    private bool draggingShape;
+    private int shapeX0;
+    private int shapeY0;
+    private int shapeX1;
+    private int shapeY1;
+    private bool draggingDodgeBurn;
+    private bool draggingSponge;
+    private bool draggingGradient;
+    private int gradX0;
+    private int gradY0;
+    private int gradX1;
+    private int gradY1;
+    private ImageBuffer selectionOverlayBuffer;
+    private string selMemKey;
+    private bool selectionDirty;
+    private int marchPhase;
+    private int lastMarchPhase;
+    private bool draggingNewGuide;
+    private bool draggingNewGuideVertical;
+    private int draggingNewGuidePos;
+
+    private int panX;
+    private int panY;
+    private bool draggingPan;
+    private bool draggingStroke;
+    private bool draggingMarquee;
+    private int marqueeDragX;
+    private int marqueeDragY;
+    private int marqueeDragW;
+    private int marqueeDragH;
+    private int dragSelectionOp;
+    private bool draggingMove;
+    private bool draggingLasso;
+    private bool draggingCrop;
+    private bool draggingEyedropper;
+    private bool spaceHeld;
+    private int dragStartMouseX;
+    private int dragStartMouseY;
+    private int dragStartPanX;
+    private int dragStartPanY;
+    private int strokePrevDocX;
+    private int strokePrevDocY;
+    private int moveDeltaX;
+    private int moveDeltaY;
+    private List<int> lassoXs;
+    private List<int> lassoYs;
+    private List<int> penAxQ8;
+    private List<int> penAyQ8;
+    private List<int> penInxQ8;
+    private List<int> penInyQ8;
+    private List<int> penOutxQ8;
+    private List<int> penOutyQ8;
+    private bool draggingPenHandle;
+    private int penDragAnchorIdx;
+    private int penDragMode; // 0=none, 1=move anchor, 2=symmetric handle, 3=break out-handle (Alt)
+
+    public PsCanvasControl(PsEditorState state) {
+        this.InitControl("pscanvas");
+        this.state = state;
+        this.clipboard = new PsPixelClipboard();
+        this.memKey = "mem:zanps_doc";
+        this.bufferDirty = true;
+        this.moveBgKey = "mem:zanps_move_bg";
+        this.moveFgKey = "mem:zanps_move_fg";
+        this.previewSrcPtr = 0;
+        this.previewDstPtr = 0;
+        this.previewW = 0;
+        this.previewH = 0;
+        this.previewLayerIdx = -1;
+        this.previewActive = false;
+        this.draggingTransformMove = false;
+        this.draggingTransformCorner = 0;
+        this.draggingTransformRotate = false;
+        this.transformStartTx = 0;
+        this.transformStartTy = 0;
+        this.transformStartAngle = 0;
+        this.transformDragStartDeg = 0;
+        this.hasLastPaintDoc = false;
+        this.lastPaintDocX = 0;
+        this.lastPaintDocY = 0;
+        this.cloneSrcFlatPtr = 0;
+        this.draggingClone = false;
+        this.cloneStrokeOffX = 0;
+        this.cloneStrokeOffY = 0;
+        this.draggingGradient = false;
+        this.gradX0 = 0;
+        this.gradY0 = 0;
+        this.gradX1 = 0;
+        this.gradY1 = 0;
+        this.selMemKey = "mem:zanps_sel";
+        this.selectionDirty = false;
+        this.marchPhase = 0;
+        this.lastMarchPhase = -1;
+        this.draggingNewGuide = false;
+        this.draggingNewGuideVertical = false;
+        this.draggingNewGuidePos = 0;
+        this.panX = 0;
+        this.panY = 0;
+        this.draggingPan = false;
+        this.draggingStroke = false;
+        this.draggingRetouch = false;
+        this.draggingLiquify = false;
+        this.draggingShape = false;
+        this.shapeX0 = 0;
+        this.shapeY0 = 0;
+        this.shapeX1 = 0;
+        this.shapeY1 = 0;
+        this.draggingDodgeBurn = false;
+        this.draggingSponge = false;
+        this.draggingMarquee = false;
+        this.draggingMove = false;
+        this.draggingLasso = false;
+        this.draggingCrop = false;
+        this.draggingEyedropper = false;
+        this.spaceHeld = false;
+        this.dragStartMouseX = 0;
+        this.dragStartMouseY = 0;
+        this.dragStartPanX = 0;
+        this.dragStartPanY = 0;
+        this.strokePrevDocX = -1;
+        this.strokePrevDocY = -1;
+        this.moveDeltaX = 0;
+        this.moveDeltaY = 0;
+        this.lassoXs = new List<int>();
+        this.lassoYs = new List<int>();
+        this.penAxQ8 = new List<int>();
+        this.penAyQ8 = new List<int>();
+        this.penInxQ8 = new List<int>();
+        this.penInyQ8 = new List<int>();
+        this.penOutxQ8 = new List<int>();
+        this.penOutyQ8 = new List<int>();
+        this.draggingPenHandle = false;
+        this.penDragAnchorIdx = -1;
+        this.penDragMode = 0;
+        this.fillW = true;
+        this.fillH = true;
+        this.SetProp("style", "flex:1;min-width:0;min-height:0;");
+        this.InitDemoDocument(state.docWidth, state.docHeight);
+    }
+
+    public override void OnMeasure(App app) {
+        if (this.prefW <= 0) { this.prefW = 320; }
+        if (this.prefH <= 0) { this.prefH = 240; }
+    }
+
+    public override int InputFocusCapabilities() { return 1; }
+    public override int PointerCursor() {
+        if (this.spaceHeld || this.state.activeTool == PsToolId.Hand()) { return 1; }
+        if (this.state.activeTool == PsToolId.Marquee()
+            || this.state.activeTool == PsToolId.EllipseMarquee()
+            || this.state.activeTool == PsToolId.Lasso()
+            || this.state.activeTool == PsToolId.Wand()
+            || this.state.activeTool == PsToolId.Crop()
+            || this.state.activeTool == PsToolId.Shape()
+            || this.state.activeTool == PsToolId.Pen()
+            || this.state.activeTool == PsToolId.Eyedropper()) { return 5; }
+        return 0;
+    }
+
+    public void InitDemoDocument(int w, int h) {
+        PsTileDocument demo = PsDocumentIo.NewStudioArtworkDocument(w, h, 128, 50);
+        this.SetDocument(demo, "未命名-1.zps");
+    }
+
+    public void SetDocument(PsTileDocument newDoc, string docName) {
+        this.SetDocument(newDoc, docName, true);
+    }
+
+    public nint CompositePixelsPtr() {
+        return (this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) ? this.compositeBuffer.Pixels : 0;
+    }
+
+    public int CompositePixelCount() {
+        return (this.compositeBuffer != null && !this.compositeBuffer.IsEmpty)
+            ? (this.compositeBuffer.Width * this.compositeBuffer.Height) : 0;
+    }
+
+    public bool IsPreviewActive() {
+        return this.previewActive;
+    }
+
+    public bool HasPendingEdit() {
+        return this.previewActive || this.draggingStroke || this.draggingClone || this.draggingSpotHeal
+            || this.draggingRetouch || this.draggingLiquify || this.draggingDodgeBurn || this.draggingSponge
+            || this.draggingShape || this.draggingGradient || this.draggingMove || this.draggingMarquee
+            || this.draggingLasso || (this.state != null && (this.state.transformPending || this.state.cropPending));
+    }
+
+    public void SetDocument(PsTileDocument newDoc, string docName, bool disposeOld) {
+        if (newDoc == null) { return; }
+        this.ReleaseMovePreviewBuffers();
+        this.ReleaseSpotHealBuffers();
+        this.ReleaseRetouchBuffer();
+        this.ReleaseLiquifyBuffer();
+        if (this.cloneSrcFlatPtr != 0) {
+            NativeMemory.Free(this.cloneSrcFlatPtr);
+            this.cloneSrcFlatPtr = 0;
+        }
+        this.draggingMove = false;
+        this.draggingStroke = false;
+        this.draggingSpotHeal = false;
+        this.draggingRetouch = false;
+        this.draggingLiquify = false;
+        this.draggingClone = false;
+        this.draggingShape = false;
+        this.draggingGradient = false;
+        this.draggingPan = false;
+        this.draggingTransformMove = false;
+        this.draggingTransformCorner = 0;
+        this.draggingTransformRotate = false;
+        this.PenClearPath();
+        this.ClearLayerPreview(false);
+        this.hasLastPaintDoc = false;
+        if (this.state != null) { this.state.transformPending = false; }
+        if (disposeOld && this.doc != null && this.doc != newDoc) {
+            this.doc.Dispose();
+        }
+        this.doc = newDoc;
+        this.state.docName = docName;
+        this.state.docWidth = newDoc.width;
+        this.state.docHeight = newDoc.height;
+        this.state.hasSelection = newDoc.hasSelection;
+        this.state.cropPending = false;
+        if (newDoc.hasSelection) {
+            List<int> box = newDoc.SelectionBounds();
+            this.state.selX = box[0];
+            this.state.selY = box[1];
+            this.state.selW = box[2];
+            this.state.selH = box[3];
+        } else {
+            this.state.selX = 0;
+            this.state.selY = 0;
+            this.state.selW = 0;
+            this.state.selH = 0;
+        }
+        this.panX = 0;
+        this.panY = 0;
+
+        if (this.compositeBuffer != null) {
+            this.compositeBuffer.Dispose();
+        }
+        this.compositeBuffer = new ImageBuffer(newDoc.width, newDoc.height);
+        if (this.selectionOverlayBuffer != null) {
+            this.selectionOverlayBuffer.Dispose();
+            this.selectionOverlayBuffer = null;
+        }
+        this.selectionDirty = newDoc.hasSelection;
+        this.CompositeRefresh();
+        this.FitToViewport();
+        this.NotifyMutated();
+    }
+
+    public void CompositeRefresh() {
+        if (this.doc == null || this.compositeBuffer == null || this.compositeBuffer.IsEmpty) { return; }
+        this.doc.CompositeToBuffer(this.compositeBuffer.Pixels);
+        this.bufferDirty = true;
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    public void CompositeDirtyRectRefresh(int x0, int y0, int x1, int y1) {
+        if (this.doc == null || this.compositeBuffer == null || this.compositeBuffer.IsEmpty) { return; }
+        this.doc.CompositeDirtyRect(this.compositeBuffer.Pixels, x0, y0, x1, y1);
+        this.bufferDirty = true;
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    public bool PerformUndo() {
+        if (this.previewActive) { this.ClearLayerPreview(false); }
+        if (this.state != null) {
+            this.state.transformPending = false;
+            this.state.cropPending = false;
+        }
+        if (this.doc == null || !this.doc.Undo()) { return false; }
+        this.CompositeRefresh();
+        this.NotifyMutated();
+        return true;
+    }
+
+    public bool PerformRedo() {
+        if (this.previewActive) { this.ClearLayerPreview(false); }
+        if (this.state != null) {
+            this.state.transformPending = false;
+            this.state.cropPending = false;
+        }
+        if (this.doc == null || !this.doc.Redo()) { return false; }
+        this.CompositeRefresh();
+        this.NotifyMutated();
+        return true;
+    }
+
+    public void JumpToHistory(int idx) {
+        if (this.previewActive) { this.ClearLayerPreview(false); }
+        if (this.state != null) {
+            this.state.transformPending = false;
+            this.state.cropPending = false;
+        }
+        if (this.doc == null || !this.doc.JumpToHistory(idx)) { return; }
+        this.CompositeRefresh();
+        this.NotifyMutated();
+    }
+
+    public void MarkSelectionDirty() {
+        this.selectionDirty = true;
+    }
+
+    void SyncSelectionOverlay() {
+        if (!this.selectionDirty) { return; }
+        this.selectionDirty = false;
+        if (this.doc == null || !this.doc.hasSelection || this.doc.selectionMask == 0) {
+            return;
+        }
+        int w = this.doc.width;
+        int h = this.doc.height;
+        if (w <= 0 || h <= 0) { return; }
+        if (this.selectionOverlayBuffer == null || this.selectionOverlayBuffer.Width != w || this.selectionOverlayBuffer.Height != h) {
+            if (this.selectionOverlayBuffer != null) { this.selectionOverlayBuffer.Dispose(); }
+            this.selectionOverlayBuffer = new ImageBuffer(w, h);
+        }
+        this.selectionOverlayBuffer.Clear(0);
+        Span<byte> m = new Span<byte>(this.doc.selectionMask, w * h);
+        Span<int> outPx = new Span<int>(this.selectionOverlayBuffer.Pixels, w * h);
+        int white = unchecked((int)0xFFFFFFFF);
+        int dark = unchecked((int)0xFF111827);
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                if (m[row + x] == 0) { continue; }
+                bool edge = x == 0 || y == 0 || x == w - 1 || y == h - 1
+                    || m[row + x - 1] == 0 || m[row + x + 1] == 0
+                    || m[row - w + x] == 0 || m[row + w + x] == 0;
+                if (edge) {
+                    bool dash = ((((x + y + this.marchPhase) / 5)) & 1) == 0;
+                    outPx[row + x] = dash ? white : dark;
+                }
+            }
+        }
+        this.selectionOverlayBuffer.RegisterAsImageKey(this.selMemKey);
+    }
+
+    public void ClearSelection() {
+        if (this.doc != null) { this.doc.ClearSelection(); }
+        this.state.hasSelection = false;
+        this.state.selX = 0;
+        this.state.selY = 0;
+        this.state.selW = 0;
+        this.state.selH = 0;
+        this.selectionDirty = false;
+        this.NotifyStatus();
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    public bool CopySelection() {
+        if (this.doc == null || this.clipboard == null) { return false; }
+        return this.doc.CopySelectionOrLayer(this.clipboard);
+    }
+
+    public bool CutSelection() {
+        if (this.doc == null || this.clipboard == null) { return false; }
+        if (this.doc.CutSelectionOrLayer(this.clipboard)) {
+            this.CompositeRefresh();
+            this.NotifyMutated();
+            return true;
+        }
+        return false;
+    }
+
+    public bool PasteClipboard() {
+        if (this.doc == null || this.clipboard == null) { return false; }
+        if (this.doc.PasteClipboardAsLayer(this.clipboard)) {
+            this.CompositeRefresh();
+            this.NotifyMutated();
+            return true;
+        }
+        return false;
+    }
+
+    public bool LoadSelectionFromLayerOrMask() {
+        if (this.doc == null || this.state == null) { return false; }
+        int cnt = this.doc.LoadSelectionFromLayerOrMask();
+        if (cnt > 0) {
+            List<int> box = this.doc.SelectionBounds();
+            this.state.hasSelection = true;
+            this.state.selX = box[0];
+            this.state.selY = box[1];
+            this.state.selW = box[2];
+            this.state.selH = box[3];
+            this.MarkSelectionDirty();
+            this.NotifyStatus();
+            App a = this.FindApp();
+            if (a != null) { a.RequestRedraw(); }
+            return true;
+        }
+        this.ClearSelection();
+        return false;
+    }
+
+    public void SyncDocumentSizeChange() {
+        if (this.doc == null || this.state == null) { return; }
+        this.ReleaseMovePreviewBuffers();
+        this.ClearLayerPreview(false);
+        this.state.transformPending = false;
+        this.state.docWidth = this.doc.width;
+        this.state.docHeight = this.doc.height;
+        this.state.hasSelection = this.doc.hasSelection;
+        if (this.doc.hasSelection) {
+            List<int> box = this.doc.SelectionBounds();
+            this.state.selX = box[0];
+            this.state.selY = box[1];
+            this.state.selW = box[2];
+            this.state.selH = box[3];
+        } else {
+            this.state.selX = 0;
+            this.state.selY = 0;
+            this.state.selW = 0;
+            this.state.selH = 0;
+        }
+        if (this.compositeBuffer != null) { this.compositeBuffer.Dispose(); }
+        this.compositeBuffer = new ImageBuffer(this.doc.width, this.doc.height);
+        if (this.selectionOverlayBuffer != null) {
+            this.selectionOverlayBuffer.Dispose();
+            this.selectionOverlayBuffer = null;
+        }
+        this.selectionDirty = this.doc.hasSelection;
+        this.CompositeRefresh();
+        this.FitToViewport();
+        this.NotifyMutated();
+    }
+
+    public bool ApplyPendingCrop() {
+        if (this.doc == null || this.state == null || !this.state.cropPending) { return false; }
+        bool ok = this.doc.CropDocument(this.state.cropX, this.state.cropY, this.state.cropW, this.state.cropH);
+        this.state.cropPending = false;
+        if (!ok) {
+            this.NotifyStatus();
+            App aFail = this.FindApp();
+            if (aFail != null) { aFail.RequestRedraw(); }
+            return false;
+        }
+        this.SyncDocumentSizeChange();
+        return true;
+    }
+
+    public void CancelPendingCrop() {
+        if (this.state != null) {
+            this.state.cropPending = false;
+        }
+        this.NotifyStatus();
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    static int UnpremultiplyPixel(int p) {
+        int a = (p >> 24) & 255;
+        if (a <= 0) { return 0; }
+        if (a >= 255) { return p; }
+        int r = ((p >> 16) & 255) * 255 / a;
+        int g = ((p >> 8) & 255) * 255 / a;
+        int b = (p & 255) * 255 / a;
+        if (r > 255) { r = 255; }
+        if (g > 255) { g = 255; }
+        if (b > 255) { b = 255; }
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    public static bool RasterizeTextWithCanvas(nint dstArgb, int docW, int docH, PsTileLayer layer) {
+        if (dstArgb == 0 || docW <= 0 || docH <= 0 || layer == null || layer.textContent == null || layer.textContent == "") {
+            return false;
+        }
+        int fs = Math.Max(10, Math.Min(240, layer.textFontSize));
+        int tw = Math.Max(32, Canvas.MeasureText(layer.textContent, fs) + 16);
+        int th = Math.Max(24, Canvas.FontHeight(fs) + 12);
+        if (tw > docW) { tw = docW; }
+        if (th > docH) { th = docH; }
+        Canvas off = new Canvas(tw, th);
+        off.ClearRect(0, 0, tw, th, 0);
+        int opaqueCol = layer.textColor | unchecked((int)0xFF000000);
+        if (layer.textBold) {
+            off.DrawTextBold(4, 4, layer.textContent, opaqueCol, fs);
+        } else {
+            off.DrawText(4, 4, layer.textContent, opaqueCol, fs);
+        }
+        int dstX = Math.Max(0, Math.Min(docW - tw, layer.textX));
+        int dstY = Math.Max(0, Math.Min(docH - th, layer.textY));
+        Span<int> dstSpan = new Span<int>(dstArgb, docW * docH);
+        for (int y = 0; y < th; y = y + 1) {
+            int dyRow = (dstY + y) * docW + dstX;
+            for (int x = 0; x < tw; x = x + 1) {
+                int up = PsCanvasControl.UnpremultiplyPixel(off.GetPixel(x, y));
+                if (((up >> 24) & 255) > 0) {
+                    dstSpan[dyRow + x] = up;
+                }
+            }
+        }
+        off.Destroy();
+        return true;
+    }
+
+    public bool StampTextAt(int dx, int dy, string text, int fontSize, int argb) {
+        if (this.doc == null || text == null || text.Trim() == "") { return false; }
+        this.ClearLayerPreview(false);
+        this.doc.textRasterizer = PsCanvasControl.RasterizeTextWithCanvas;
+        int fs = Math.Max(10, Math.Min(240, fontSize));
+        int th = Math.Max(24, Canvas.FontHeight(fs) + 12);
+        int dstX = Math.Max(0, Math.Min(this.doc.width - 16, dx));
+        int dstY = Math.Max(0, Math.Min(this.doc.height - 16, dy - th / 2));
+        int idx = this.doc.AddTextLayer(text, dstX, dstY, fs, argb | unchecked((int)0xFF000000), false, 0, 0, 125);
+        if (idx < 0) { return false; }
+        this.CompositeRefresh();
+        this.NotifyMutated();
+        return true;
+    }
+}

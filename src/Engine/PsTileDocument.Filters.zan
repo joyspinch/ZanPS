@@ -1,0 +1,933 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+public partial class PsTileDocument {
+    public bool ApplyMotionBlurActiveLayer(int angleDeg, int distancePx) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || distancePx <= 0) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.MotionBlur(flat, this.width, this.height, angleDeg, distancePx, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("动感模糊 (" + Convert.ToString(distancePx) + "px)", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplyHighPassActiveLayer(int radius) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || radius <= 0) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.HighPass(flat, this.width, this.height, radius, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("高反差保留 (" + Convert.ToString(radius) + "px)", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplyShadowsHighlightsActiveLayer(int shadowsPct, int highlightsPct, int radius) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        if (shadowsPct == 0 && highlightsPct == 0) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.ShadowsHighlights(flat, this.width, this.height, shadowsPct, highlightsPct, radius, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("阴影/高光 (" + Convert.ToString(shadowsPct) + "/" + Convert.ToString(highlightsPct) + ")", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplyVibranceActiveLayer(int vibrance) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || vibrance == 0) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.Vibrance(flat, total, vibrance, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("自然饱和度 (" + Convert.ToString(vibrance) + ")", false);
+        return true;
+    }
+
+    public bool ApplyPosterizeActiveLayer(int levels) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || levels < 2) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.Posterize(flat, total, levels, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("色调分离 (" + Convert.ToString(levels) + "级)", false);
+        return true;
+    }
+
+    public bool ApplyRadialBlurActiveLayer(int mode, int amount, int cxPct, int cyPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || amount <= 0) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.RadialBlur(flat, this.width, this.height, mode, amount, cxPct, cyPct, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            string kind = mode == 1 ? "旋转" : "缩放";
+            this.CommitHistory("径向模糊 (" + kind + " " + Convert.ToString(amount) + ")", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplyEmbossActiveLayer(int angleDeg, int heightPx, int amountPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.Emboss(flat, this.width, this.height, angleDeg, heightPx, amountPct, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("浮雕 (" + Convert.ToString(angleDeg) + "°)", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplyFindEdgesActiveLayer(int strength, bool invert) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.FindEdges(flat, this.width, this.height, strength, invert ? 1 : 0, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory(invert ? "霓虹轮廓 (反相)" : "查找边缘", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplySurfaceBlurActiveLayer(int radius, int threshold) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || radius <= 0) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.SurfaceBlur(flat, this.width, this.height, radius, threshold, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("表面模糊 (r=" + Convert.ToString(radius) + ", th=" + Convert.ToString(threshold) + ")", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplyDehazeActiveLayer(int amount) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || amount == 0) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.Dehaze(flat, this.width, this.height, amount, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("去雾霾 (" + Convert.ToString(amount) + ")", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplySplitToningActiveLayer(int hiHue, int hiSat, int shHue, int shSat, int balance) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || (hiSat <= 0 && shSat <= 0)) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.SplitToning(flat, total, hiHue, hiSat, shHue, shSat, balance, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("分离色调 (" + Convert.ToString(hiHue) + "°/" + Convert.ToString(shHue) + "°)", false);
+        return true;
+    }
+
+    public int RefineSelectionOrMask(int smoothPx, int featherPx, int contrastPct, int shiftPx) {
+        int total = this.width * this.height;
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer != null && layer.editingMask && layer.maskBuf != null && layer.maskBuf.ptr != 0 && layer.maskBuf.bytes == total) {
+            PsMaskBuffer mb = layer.EnsureWritableMask(this.width, this.height);
+            if (mb == null || mb.ptr == 0) { return 0; }
+            int cnt = PsNativeKernel.RefineMask(mb.ptr, this.width, this.height, smoothPx, featherPx, contrastPct, shiftPx);
+            if (cnt >= 0) {
+                this.CommitHistory("选择并遮住 (精修蒙版)", false);
+            }
+            return cnt;
+        }
+        if (!this.hasSelection || this.selectionMask == 0) { return 0; }
+        int rem = PsNativeKernel.RefineMask(this.selectionMask, this.width, this.height, smoothPx, featherPx, contrastPct, shiftPx);
+        if (rem <= 0) {
+            this.ClearSelection();
+            return 0;
+        }
+        return rem;
+    }
+
+    public bool ApplyBlackWhiteMixActiveLayer(int reds, int yellows, int greens, int cyans, int blues, int magentas) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.BlackWhiteMix(flat, total, reds, yellows, greens, cyans, blues, magentas, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("黑白六色混合", false);
+        return true;
+    }
+
+    public bool ApplyPhotoFilterActiveLayer(int tintArgb, int densityPct, bool preserveLuma) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || densityPct <= 0) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.PhotoFilter(flat, total, tintArgb, densityPct, preserveLuma, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("照片滤镜 (" + Convert.ToString(densityPct) + "%)", false);
+        return true;
+    }
+
+    public bool ApplyChannelMixerActiveLayer(int rr, int rg, int rb, int gr, int gg, int gb, int br, int bg, int bb, bool monochrome) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.ChannelMixer(flat, total, rr, rg, rb, gr, gg, gb, br, bg, bb, monochrome, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory(monochrome ? "通道混合器 (单色)" : "通道混合器", false);
+        return true;
+    }
+
+    public bool ApplyEqualizeActiveLayer() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.Equalize(flat, total, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("色调均化 (Equalize)", false);
+        return true;
+    }
+
+    public bool ApplyMedianFilterActiveLayer(int radius) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || radius <= 0) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint flat = NativeMemory.Alloc(totalBytes);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.MedianFilter(flat, this.width, this.height, radius, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            this.CommitHistory("中间值去噪 (r=" + Convert.ToString(radius) + ")", false);
+        }
+        NativeMemory.Free(flat);
+        return rc == 0;
+    }
+
+    public bool ApplyPerspectiveTransformActiveLayer(int x0Q8, int y0Q8, int x1Q8, int y1Q8,
+                                                     int x2Q8, int y2Q8, int x3Q8, int y3Q8) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int totalBytes = this.width * this.height * 4;
+        nint srcFlat = NativeMemory.Alloc(totalBytes);
+        nint dstFlat = NativeMemory.Alloc(totalBytes);
+        if (srcFlat == 0 || dstFlat == 0) {
+            if (srcFlat != 0) { NativeMemory.Free(srcFlat); }
+            if (dstFlat != 0) { NativeMemory.Free(dstFlat); }
+            return false;
+        }
+        this.MaterializeLayer(layer, srcFlat);
+        int rc = PsNativeKernel.TransformPerspective(dstFlat, this.width, this.height,
+            srcFlat, this.width, this.height,
+            x0Q8, y0Q8, x1Q8, y1Q8, x2Q8, y2Q8, x3Q8, y3Q8);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, dstFlat);
+            this.CommitHistory("透视四点变换", false);
+        }
+        NativeMemory.Free(srcFlat);
+        NativeMemory.Free(dstFlat);
+        return rc == 0;
+    }
+
+    public bool ApplyGradientMapActiveLayer(int shadowArgb, int midArgb, int highlightArgb, int midpointPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.GradientMap(flat, total, shadowArgb, midArgb, highlightArgb, midpointPct, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("渐变映射", false);
+        return true;
+    }
+
+    public bool ApplyExposureActiveLayer(int exposureX100, int offsetX100, int gammaX100) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.Exposure(flat, total, exposureX100, offsetX100, gammaX100, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("摄影曝光校正", false);
+        return true;
+    }
+
+    static double ParseCubeFloat(string s) {
+        if (s == null || s == "") { return 0.0; }
+        int i = 0;
+        int n = s.Length;
+        bool neg = false;
+        if (i < n && s[i] == '-') { neg = true; i = i + 1; }
+        else if (i < n && s[i] == '+') { i = i + 1; }
+        double val = 0.0;
+        while (i < n && s[i] >= '0' && s[i] <= '9') {
+            val = val * 10.0 + (double)(s[i] - '0');
+            i = i + 1;
+        }
+        if (i < n && s[i] == '.') {
+            i = i + 1;
+            double place = 0.1;
+            while (i < n && s[i] >= '0' && s[i] <= '9') {
+                val = val + (double)(s[i] - '0') * place;
+                place = place * 0.1;
+                i = i + 1;
+            }
+        }
+        return neg ? (0.0 - val) : val;
+    }
+
+    public bool ApplyLut3dCubeTextActiveLayer(string cubeText, int intensityPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker() || cubeText == null || cubeText == "") {
+            return false;
+        }
+        List<string> lines = cubeText.Split('\n');
+        int lutSize = 0;
+        List<double> vals = new List<double>();
+        for (int i = 0; i < lines.Count; i = i + 1) {
+            string line = lines[i].Trim();
+            if (line == "" || line.StartsWith("#") || line.StartsWith("TITLE") || line.StartsWith("DOMAIN_")) {
+                continue;
+            }
+            if (line.StartsWith("LUT_3D_SIZE")) {
+                string rest = line.Substring(11).Trim();
+                lutSize = (int)PsTileDocument.ParseCubeFloat(rest);
+                continue;
+            }
+            List<string> parts = line.Split(' ');
+            int found = 0;
+            for (int j = 0; j < parts.Count && found < 3; j = j + 1) {
+                string tk = parts[j].Trim();
+                if (tk == "") { continue; }
+                vals.Add(PsTileDocument.ParseCubeFloat(tk));
+                found = found + 1;
+            }
+        }
+        if (lutSize < 2 || lutSize > 65) { return false; }
+        int needFloats = lutSize * lutSize * lutSize * 3;
+        if (vals.Count < needFloats) { return false; }
+
+        nint lutPtr = NativeMemory.Alloc(needFloats * 4);
+        if (lutPtr == 0) { return false; }
+        Span<float> lutSpan = new Span<float>(lutPtr, needFloats);
+        for (int i = 0; i < needFloats; i = i + 1) {
+            lutSpan[i] = (float)vals[i];
+        }
+
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) {
+            NativeMemory.Free(lutPtr);
+            return false;
+        }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.ApplyLut3d(flat, total, lutPtr, lutSize, intensityPct, maskPtr);
+        NativeMemory.Free(lutPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            NativeMemory.Free(flat);
+            this.CommitHistory("3D LUT 电影调色 (.cube)", false);
+            return true;
+        }
+        NativeMemory.Free(flat);
+        return false;
+    }
+
+    public bool ApplyLut3dPresetActiveLayer(string presetName, int intensityPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        string p = (presetName != null && presetName != "") ? presetName.ToLower() : "teal_orange";
+        int N = 9;
+        int needFloats = N * N * N * 3;
+        nint lutPtr = NativeMemory.Alloc(needFloats * 4);
+        if (lutPtr == 0) { return false; }
+        Span<float> lut = new Span<float>(lutPtr, needFloats);
+        for (int bi = 0; bi < N; bi = bi + 1) {
+            double b = (double)bi / (double)(N - 1);
+            for (int gi = 0; gi < N; gi = gi + 1) {
+                double g = (double)gi / (double)(N - 1);
+                for (int ri = 0; ri < N; ri = ri + 1) {
+                    double r = (double)ri / (double)(N - 1);
+                    double y = 0.299 * r + 0.587 * g + 0.114 * b;
+                    double nr = r;
+                    double ng = g;
+                    double nb = b;
+                    if (p == "kodak_warm") {
+                        nr = Math.Min(1.0, r * 1.07 + 0.03 * y);
+                        ng = Math.Min(1.0, g * 1.02 + 0.015 * (1.0 - y));
+                        nb = Math.Max(0.0, b * 0.90 + 0.02 * (1.0 - y));
+                    } else if (p == "matte_film") {
+                        nr = 0.06 + r * 0.88;
+                        ng = 0.055 + g * 0.885;
+                        nb = 0.07 + b * 0.86;
+                    } else if (p == "bleach_bypass") {
+                        double sc = y < 0.5 ? (2.0 * y * y) : (1.0 - 2.0 * (1.0 - y) * (1.0 - y));
+                        nr = r * 0.45 + sc * 0.55;
+                        ng = g * 0.45 + sc * 0.55;
+                        nb = b * 0.45 + sc * 0.55;
+                    } else {
+                        /* teal_orange: shadows -> cool teal, highlights -> warm golden orange */
+                        double sh = (1.0 - y) * (1.0 - y);
+                        double hi = y * y;
+                        nr = Math.Max(0.0, Math.Min(1.0, r - 0.14 * sh + 0.16 * hi));
+                        ng = Math.Max(0.0, Math.Min(1.0, g + 0.04 * sh + 0.04 * hi));
+                        nb = Math.Max(0.0, Math.Min(1.0, b + 0.18 * sh - 0.14 * hi));
+                    }
+                    int idx = ((bi * N + gi) * N + ri) * 3;
+                    lut[idx + 0] = (float)Math.Max(0.0, Math.Min(1.0, nr));
+                    lut[idx + 1] = (float)Math.Max(0.0, Math.Min(1.0, ng));
+                    lut[idx + 2] = (float)Math.Max(0.0, Math.Min(1.0, nb));
+                }
+            }
+        }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) {
+            NativeMemory.Free(lutPtr);
+            return false;
+        }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.ApplyLut3d(flat, total, lutPtr, N, intensityPct, maskPtr);
+        NativeMemory.Free(lutPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            NativeMemory.Free(flat);
+            this.CommitHistory("3D LUT 预设 (" + p + ")", false);
+            return true;
+        }
+        NativeMemory.Free(flat);
+        return false;
+    }
+
+    public bool ApplySelectiveColorActiveLayer(int rangeIdx, int cyan, int magenta, int yellow, int black, bool absoluteMode) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.SelectiveColor(flat, total, rangeIdx, cyan, magenta, yellow, black, absoluteMode, maskPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("可选颜色 (Selective Color)", false);
+        return true;
+    }
+
+    public bool ApplyClarityTextureActiveLayer(int clarity, int texture) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.ClarityTexture(flat, this.width, this.height, clarity, texture, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            NativeMemory.Free(flat);
+            this.CommitHistory("清晰度/纹理 (Clarity & Texture)", false);
+            return true;
+        }
+        NativeMemory.Free(flat);
+        return false;
+    }
+
+    public bool ApplyHsl8BandActiveLayer(int bandIdx, int hue, int sat, int lum) {
+        if (bandIdx < 0 || bandIdx > 7) { return false; }
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        nint hPtr = NativeMemory.Alloc(8 * 4);
+        nint sPtr = NativeMemory.Alloc(8 * 4);
+        nint lPtr = NativeMemory.Alloc(8 * 4);
+        if (hPtr == 0 || sPtr == 0 || lPtr == 0) {
+            if (hPtr != 0) { NativeMemory.Free(hPtr); }
+            if (sPtr != 0) { NativeMemory.Free(sPtr); }
+            if (lPtr != 0) { NativeMemory.Free(lPtr); }
+            return false;
+        }
+        NativeMemory.Fill(hPtr, 0, 32);
+        NativeMemory.Fill(sPtr, 0, 32);
+        NativeMemory.Fill(lPtr, 0, 32);
+        Span<int> hs = new Span<int>(hPtr, 8);
+        Span<int> ss = new Span<int>(sPtr, 8);
+        Span<int> ls = new Span<int>(lPtr, 8);
+        hs[bandIdx] = hue;
+        ss[bandIdx] = sat;
+        ls[bandIdx] = lum;
+
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) {
+            NativeMemory.Free(hPtr);
+            NativeMemory.Free(sPtr);
+            NativeMemory.Free(lPtr);
+            return false;
+        }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        PsNativeKernel.Hsl8Band(flat, total, hPtr, sPtr, lPtr, maskPtr);
+        NativeMemory.Free(hPtr);
+        NativeMemory.Free(sPtr);
+        NativeMemory.Free(lPtr);
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory("8频段分区 HSL", false);
+        return true;
+    }
+
+    // ==================== Stage 35: Alpha Channels + Saved Paths + Decontaminate + Sponge/Heal/Symmetry ====================
+
+    public int SaveSelectionAsChannel(string name) {
+        if (!this.hasSelection || this.selectionMask == 0) { return -1; }
+        string nm = (name != null && name != "") ? name : ("Alpha " + Convert.ToString(this.alphaChannels.Count + 1));
+        PsAlphaChannel ch = new PsAlphaChannel(nm, this.width, this.height);
+        if (ch.mask == 0) { return -1; }
+        NativeMemory.Copy(ch.mask, this.selectionMask, this.width * this.height);
+        this.alphaChannels.Add(ch);
+        return this.alphaChannels.Count - 1;
+    }
+
+    public bool LoadChannelToSelection(int idx) {
+        if (idx < 0 || idx >= this.alphaChannels.Count) { return false; }
+        PsAlphaChannel ch = this.alphaChannels[idx];
+        if (ch == null || ch.mask == 0 || ch.width != this.width || ch.height != this.height) { return false; }
+        int total = this.width * this.height;
+        if (this.selectionMask == 0) {
+            this.selectionMask = NativeMemory.Alloc(total);
+            if (this.selectionMask == 0) { return false; }
+        }
+        NativeMemory.Copy(this.selectionMask, ch.mask, total);
+        this.hasSelection = true;
+        return true;
+    }
+
+    public bool DeleteAlphaChannel(int idx) {
+        if (idx < 0 || idx >= this.alphaChannels.Count) { return false; }
+        this.alphaChannels[idx].Dispose();
+        this.alphaChannels.RemoveAt(idx);
+        return true;
+    }
+
+    public int SavePath(string name, List<int> xs, List<int> ys, bool closed) {
+        if (xs == null || ys == null || xs.Count < 2 || ys.Count < 2) { return -1; }
+        string nm = (name != null && name != "") ? name : ("路径 " + Convert.ToString(this.savedPaths.Count + 1));
+        PsSavedPath p = new PsSavedPath(nm, xs, ys, closed);
+        this.savedPaths.Add(p);
+        return this.savedPaths.Count - 1;
+    }
+
+    public int LoadPathToSelection(int idx) {
+        if (idx < 0 || idx >= this.savedPaths.Count) { return 0; }
+        PsSavedPath p = this.savedPaths[idx];
+        if (p == null || p.xs.Count < 3) { return 0; }
+        return this.SelectPolygon(p.xs, p.ys);
+    }
+
+    public bool StrokePathActiveLayer(int idx, int argb, int radius, int hardness) {
+        if (idx < 0 || idx >= this.savedPaths.Count) { return false; }
+        PsSavedPath p = this.savedPaths[idx];
+        PsTileLayer layer = this.ActiveLayer();
+        if (p == null || p.xs.Count < 2 || layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        int r = Math.Max(1, Math.Min(120, radius));
+        int h = Math.Max(0, Math.Min(100, hardness));
+        for (int i = 0; i + 1 < p.xs.Count; i = i + 1) {
+            this.PaintBrushStroke(p.xs[i], p.ys[i], p.xs[i + 1], p.ys[i + 1], r, h, argb, 255, false);
+        }
+        if (p.closed && p.xs.Count >= 3) {
+            int last = p.xs.Count - 1;
+            this.PaintBrushStroke(p.xs[last], p.ys[last], p.xs[0], p.ys[0], r, h, argb, 255, false);
+        }
+        this.CommitHistory("描边路径 (" + p.name + ")", false);
+        return true;
+    }
+
+    public bool DeleteSavedPath(int idx) {
+        if (idx < 0 || idx >= this.savedPaths.Count) { return false; }
+        this.savedPaths.RemoveAt(idx);
+        return true;
+    }
+
+    public bool DecontaminateColorsActiveLayer(int amountPct, int radius) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.DecontaminateColors(flat, this.width, this.height, amountPct, radius, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            NativeMemory.Free(flat);
+            this.CommitHistory("净化颜色去边 (" + Convert.ToString(amountPct) + "%)", false);
+            return true;
+        }
+        NativeMemory.Free(flat);
+        return false;
+    }
+
+    public bool ApplySpongeStrokeActiveLayer(int x0, int y0, int x1, int y1, int radius, int hardness, int flowPct, bool saturateMode) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int r = Math.Max(1, Math.Min(180, radius));
+        double dx = (double)(x1 - x0);
+        double dy = (double)(y1 - y0);
+        double dist = Math.Sqrt(dx * dx + dy * dy);
+        double step = Math.Max(1.0, (double)r * 0.35);
+        int steps = Math.Max(1, (int)(dist / step));
+        for (int s = 0; s <= steps; s = s + 1) {
+            double t = (steps > 0) ? ((double)s / (double)steps) : 0.0;
+            int px = x0 + (int)(dx * t + 0.5);
+            int py = y0 + (int)(dy * t + 0.5);
+            PsNativeKernel.BrushSpongeDab(flat, this.width, this.height, px, py, r, hardness, flowPct, saturateMode, maskPtr);
+        }
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory(saturateMode ? "海绵工具 (增加饱和)" : "海绵工具 (降低饱和)", false);
+        return true;
+    }
+
+    public bool ApplyHealFreqStrokeActiveLayer(int srcX, int srcY, int dstX, int dstY, int radius, int hardness, int flowPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+        int rc = PsNativeKernel.BrushHealFreqDab(flat, this.width, this.height, srcX, srcY, dstX, dstY, radius, hardness, flowPct, maskPtr);
+        if (rc == 0) {
+            this.CommitLayerFromBuffer(layer, flat);
+            NativeMemory.Free(flat);
+            this.CommitHistory("频率分离修复画笔", false);
+            return true;
+        }
+        NativeMemory.Free(flat);
+        return false;
+    }
+
+    public void PaintSymmetryBrushStroke(int x0, int y0, int x1, int y1, int radius, int hardness, int argb, int flow, bool isEraser, int symmetryMode) {
+        this.PaintBrushStroke(x0, y0, x1, y1, radius, hardness, argb, flow, isEraser);
+        if (symmetryMode <= 0) { return; }
+        int mw = this.width - 1;
+        int mh = this.height - 1;
+        if (symmetryMode == 1) {
+            this.PaintBrushStroke(mw - x0, y0, mw - x1, y1, radius, hardness, argb, flow, isEraser);
+        } else if (symmetryMode == 2) {
+            this.PaintBrushStroke(x0, mh - y0, x1, mh - y1, radius, hardness, argb, flow, isEraser);
+        } else if (symmetryMode == 3) {
+            this.PaintBrushStroke(mw - x0, y0, mw - x1, y1, radius, hardness, argb, flow, isEraser);
+            this.PaintBrushStroke(x0, mh - y0, x1, mh - y1, radius, hardness, argb, flow, isEraser);
+            this.PaintBrushStroke(mw - x0, mh - y0, mw - x1, mh - y1, radius, hardness, argb, flow, isEraser);
+        } else if (symmetryMode == 4) {
+            double cx = (double)this.width * 0.5;
+            double cy = (double)this.height * 0.5;
+            double dx0 = (double)x0 - cx; double dy0 = (double)y0 - cy;
+            double dx1 = (double)x1 - cx; double dy1 = (double)y1 - cy;
+            for (int k = 1; k < 6; k = k + 1) {
+                double ang = (double)k * 6.283185307179586 / 6.0;
+                double ca = Math.Cos(ang);
+                double sa = Math.Sin(ang);
+                int rx0 = (int)(cx + dx0 * ca - dy0 * sa + 0.5);
+                int ry0 = (int)(cy + dx0 * sa + dy0 * ca + 0.5);
+                int rx1 = (int)(cx + dx1 * ca - dy1 * sa + 0.5);
+                int ry1 = (int)(cy + dx1 * sa + dy1 * ca + 0.5);
+                this.PaintBrushStroke(rx0, ry0, rx1, ry1, radius, hardness, argb, flow, isEraser);
+            }
+        }
+    }
+
+    // ==================== Stage 36: Guides & Snapping + Named History Snapshots + Win32 System Clipboard ====================
+
+    public int AddGuide(bool isVertical, int posPx) {
+        int lim = isVertical ? this.width : this.height;
+        int clamped = Math.Max(0, Math.Min(lim, posPx));
+        this.guides.Add(new PsGuide(isVertical, clamped));
+        return this.guides.Count - 1;
+    }
+
+    public bool RemoveGuide(int idx) {
+        if (idx < 0 || idx >= this.guides.Count) { return false; }
+        this.guides.RemoveAt(idx);
+        return true;
+    }
+
+    public void ClearGuides() {
+        this.guides.Clear();
+    }
+
+    static int AbsInt(int v) {
+        return v < 0 ? (0 - v) : v;
+    }
+
+    public List<int> SnapPoint(int x, int y) {
+        int sx = x;
+        int sy = y;
+        if (this.snapToGuides && this.snapTolerancePx > 0) {
+            int tol = this.snapTolerancePx;
+            int bestDx = tol + 1;
+            int bestDy = tol + 1;
+            // Canvas edges & center
+            int cx = this.width / 2;
+            int cy = this.height / 2;
+            int dx0 = PsTileDocument.AbsInt(x);
+            if (dx0 < bestDx) { bestDx = dx0; sx = 0; }
+            int dxc = PsTileDocument.AbsInt(x - cx);
+            if (dxc < bestDx) { bestDx = dxc; sx = cx; }
+            int dxw = PsTileDocument.AbsInt(x - this.width);
+            if (dxw < bestDx) { bestDx = dxw; sx = this.width; }
+            int dy0 = PsTileDocument.AbsInt(y);
+            if (dy0 < bestDy) { bestDy = dy0; sy = 0; }
+            int dyc = PsTileDocument.AbsInt(y - cy);
+            if (dyc < bestDy) { bestDy = dyc; sy = cy; }
+            int dyh = PsTileDocument.AbsInt(y - this.height);
+            if (dyh < bestDy) { bestDy = dyh; sy = this.height; }
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                if (g.isVertical) {
+                    int d = PsTileDocument.AbsInt(x - g.posPx);
+                    if (d < bestDx) { bestDx = d; sx = g.posPx; }
+                } else {
+                    int d = PsTileDocument.AbsInt(y - g.posPx);
+                    if (d < bestDy) { bestDy = d; sy = g.posPx; }
+                }
+            }
+        }
+        List<int> res = new List<int>();
+        res.Add(sx);
+        res.Add(sy);
+        return res;
+    }
+
+    public int CreateNamedSnapshot(string name) {
+        string nm = (name != null && name != "") ? name : ("快照 " + Convert.ToString(this.namedSnapshots.Count + 1));
+        PsDocSnapshot snap = new PsDocSnapshot(nm, false, this.activeLayerIndex, this.layers);
+        this.namedSnapshots.Add(snap);
+        return this.namedSnapshots.Count - 1;
+    }
+
+    public bool RestoreNamedSnapshot(int idx) {
+        if (idx < 0 || idx >= this.namedSnapshots.Count) { return false; }
+        PsDocSnapshot snap = this.namedSnapshots[idx];
+        if (snap == null || snap.layers == null || snap.layers.Count == 0) { return false; }
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            this.layers[i].Dispose();
+        }
+        this.layers.Clear();
+        for (int i = 0; i < snap.layers.Count; i = i + 1) {
+            this.layers.Add(snap.layers[i].CloneShallow());
+        }
+        this.activeLayerIndex = Math.Max(0, Math.Min(this.layers.Count - 1, snap.activeLayerIndex));
+        this.CommitHistory("恢复快照: " + snap.actionName, false);
+        return true;
+    }
+
+    public bool DeleteNamedSnapshot(int idx) {
+        if (idx < 0 || idx >= this.namedSnapshots.Count) { return false; }
+        this.namedSnapshots[idx].Dispose();
+        this.namedSnapshots.RemoveAt(idx);
+        return true;
+    }
+
+    public bool CopySelectionOrLayerToSystemClipboard(bool copyMerged) {
+        int total = this.width * this.height;
+        nint full = NativeMemory.Alloc(total * 4);
+        if (full == 0) { return false; }
+        if (copyMerged) {
+            this.CompositeToBuffer(full);
+        } else {
+            PsTileLayer layer = this.ActiveLayer();
+            if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) {
+                this.CompositeToBuffer(full);
+            } else {
+                this.MaterializeLayer(layer, full);
+            }
+        }
+        int rx = 0; int ry = 0; int rw = this.width; int rh = this.height;
+        if (this.hasSelection && this.selectionMask != 0) {
+            List<int> box = this.SelectionBounds();
+            if (box.Count >= 4 && box[2] > 0 && box[3] > 0) {
+                rx = box[0]; ry = box[1]; rw = box[2]; rh = box[3];
+            }
+        }
+        int rc = -1;
+        if (rx == 0 && ry == 0 && rw == this.width && rh == this.height && (!this.hasSelection || this.selectionMask == 0)) {
+            rc = PsNativeKernel.ClipboardWriteArgb(full, this.width, this.height);
+        } else {
+            nint crop = NativeMemory.Alloc(rw * rh * 4);
+            if (crop != 0) {
+                Span<int> src = new Span<int>(full, total);
+                Span<int> dst = new Span<int>(crop, rw * rh);
+                bool useMask = this.hasSelection && this.selectionMask != 0;
+                Span<byte> mask = useMask ? new Span<byte>(this.selectionMask, total) : new Span<byte>(full, 1);
+                for (int y = 0; y < rh; y = y + 1) {
+                    int sy = ry + y;
+                    for (int x = 0; x < rw; x = x + 1) {
+                        int sidx = sy * this.width + (rx + x);
+                        int px = src[sidx];
+                        if (useMask) {
+                            int mv = mask[sidx] & 255;
+                            int oa = (px >> 24) & 255;
+                            int na = (oa * mv + 127) / 255;
+                            px = (na << 24) | (px & 0x00FFFFFF);
+                        }
+                        dst[y * rw + x] = px;
+                    }
+                }
+                rc = PsNativeKernel.ClipboardWriteArgb(crop, rw, rh);
+                NativeMemory.Free(crop);
+            }
+        }
+        NativeMemory.Free(full);
+        return rc == 0;
+    }
+
+    public bool PasteFromSystemClipboardAsLayer(string layerName) {
+        nint whPtr = NativeMemory.Alloc(8);
+        if (whPtr == 0) { return false; }
+        Span<int> wh = new Span<int>(whPtr, 2);
+        wh[0] = 0; wh[1] = 0;
+        int qrc = PsNativeKernel.ClipboardReadArgb(0, 0, whPtr, whPtr + 4);
+        int cw = wh[0];
+        int ch = wh[1];
+        if (qrc != 0 || cw <= 0 || ch <= 0 || cw > 16384 || ch > 16384) {
+            NativeMemory.Free(whPtr);
+            return false;
+        }
+        int cTotal = cw * ch;
+        nint cBuf = NativeMemory.Alloc(cTotal * 4);
+        if (cBuf == 0) {
+            NativeMemory.Free(whPtr);
+            return false;
+        }
+        int rrc = PsNativeKernel.ClipboardReadArgb(cBuf, cTotal, whPtr, whPtr + 4);
+        NativeMemory.Free(whPtr);
+        if (rrc != 0) {
+            NativeMemory.Free(cBuf);
+            return false;
+        }
+        string nm = (layerName != null && layerName != "") ? layerName : "剪贴板图层";
+        int total = this.width * this.height;
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) {
+            NativeMemory.Free(cBuf);
+            return false;
+        }
+        NativeMemory.Fill(flat, 0, total * 4);
+        Span<int> src = new Span<int>(cBuf, cTotal);
+        Span<int> dst = new Span<int>(flat, total);
+        int copyW = Math.Min(cw, this.width);
+        int copyH = Math.Min(ch, this.height);
+        for (int y = 0; y < copyH; y = y + 1) {
+            for (int x = 0; x < copyW; x = x + 1) {
+                dst[y * this.width + x] = src[y * cw + x];
+            }
+        }
+        NativeMemory.Free(cBuf);
+        string id = "layer-clip-" + Convert.ToString(this.layers.Count + 1);
+        PsTileLayer nl = new PsTileLayer(id, nm, this.tileSize, this.cols, this.rows);
+        this.CommitLayerFromBuffer(nl, flat);
+        NativeMemory.Free(flat);
+        this.layers.Insert(0, nl);
+        this.activeLayerIndex = 0;
+        this.CommitHistory("粘贴系统剪贴板图像", false);
+        return true;
+    }
+
+}

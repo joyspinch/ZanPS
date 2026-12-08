@@ -1,0 +1,517 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+// 单图层瓦片网格（稀疏存储：全透明 128x128 瓦片保持 null 零内存占用）。
+public class PsTileLayer {
+    public string id;
+    public string name;
+    public bool visible;
+    public bool alphaLocked;
+    public bool clippedToBelow;
+    public bool maskEnabled;
+    public bool editingMask;
+    public PsMaskBuffer maskBuf;
+    public int opacity;    // 0..100
+    public int fillOpacity; // 0..100 (仅影响像素填充，不影响 fx 样式)
+    public int blendMode;  // PsBlendMode.*
+    public int blendIfSrcLo;   // 0..255 本图层暗部裁切
+    public int blendIfSrcHi;   // 0..255 本图层亮部裁切
+    public int blendIfDstLo;   // 0..255 下一图层暗部穿透
+    public int blendIfDstHi;   // 0..255 下一图层亮部穿透
+    public int blendIfFeather; // 0..128 羽化过渡宽度
+    public int adjKind;    // PsAdjKind.* (0 = 普通像素图层, >0 = 非破坏性调整图层)
+    public int adjP1;
+    public int adjP2;
+    public int adjP3;
+    public int adjP4;
+    public bool fxShadowEnabled;
+    public int fxShadowColor;
+    public int fxShadowOpacity; // 0..100
+    public int fxShadowOffX;
+    public int fxShadowOffY;
+    public int fxShadowBlur;
+    public bool fxStrokeEnabled;
+    public int fxStrokeColor;
+    public int fxStrokeSize;
+    public int fxStrokeOpacity; // 0..100
+    public bool fxGlowEnabled;
+    public int fxGlowColor;
+    public int fxGlowOpacity;   // 0..100
+    public int fxGlowRadius;    // 0..48
+    public bool fxInnerShadowEnabled;
+    public int fxInnerShadowColor;
+    public int fxInnerShadowOpacity; // 0..100
+    public int fxInnerShadowOffX;
+    public int fxInnerShadowOffY;
+    public int fxInnerShadowBlur;
+    public bool fxColorOverlayEnabled;
+    public int fxColorOverlayColor;
+    public int fxColorOverlayOpacity; // 0..100
+    public int groupKind;             // PsGroupKind.* (0=普通, 1=组头, 2=组尾边界)
+    public bool groupExpanded;
+    public bool groupPassThrough;     // true=穿透(Pass-Through), false=隔离(Normal)
+    public bool isTextLayer;
+    public string textContent;
+    public int textX;
+    public int textY;
+    public int textFontSize;
+    public int textColor;
+    public int textLetterSpacing;
+    public int textLineHeightPct;
+    public bool textBold;
+    public bool textItalic;
+    public string textFontFamily;
+    public int textWarpStyle;         // 0=None, 1=Arc, 2=Wave, 3=Flag, 4=Bulge
+    public int textWarpBend;          // -100..100
+    public int textAlign;             // 0=Left, 1=Center, 2=Right
+    public bool fxBevelEnabled;
+    public int fxBevelDepth;          // 1..100
+    public int fxBevelSize;           // 1..24
+    public int fxBevelAngleDeg;       // -180..180
+    public int fxBevelHiColor;
+    public int fxBevelHiOpacity;      // 0..100
+    public int fxBevelShColor;
+    public int fxBevelShOpacity;      // 0..100
+    public bool fxGradOverlayEnabled;
+    public int fxGradStartColor;
+    public int fxGradEndColor;
+    public int fxGradAngleDeg;        // -180..180
+    public int fxGradOpacity;         // 0..100
+    public PsSmartSource smartSource; // 非 null 表示智能对象，保存不可变原图
+    public int smartScaleX;           // 5..800 (%)
+    public int smartScaleY;           // 5..800 (%)
+    public int smartAngleDeg;         // -360..360
+    public int smartTx;               // 像素平移 X
+    public int smartTy;               // 像素平移 Y
+    public int smartBlurRadius;       // 智能高斯模糊半径 0..48
+    public int smartSharpenAmount;    // 智能 USM 锐化强度 0..300
+    public int smartClarity;          // 智能清晰度 -100..100
+    public int smartVignette;         // 智能暗角强度 0..100
+    public int tileSize;
+    public int cols;
+    public int rows;
+    public List<PsTileBuffer> tiles;
+
+    public PsTileLayer(string id, string name, int tileSize, int cols, int rows) {
+        this.id = id;
+        this.name = name;
+        this.visible = true;
+        this.alphaLocked = false;
+        this.clippedToBelow = false;
+        this.maskEnabled = true;
+        this.editingMask = false;
+        this.maskBuf = null;
+        this.opacity = 100;
+        this.fillOpacity = 100;
+        this.blendMode = PsBlendMode.Normal();
+        this.blendIfSrcLo = 0;
+        this.blendIfSrcHi = 255;
+        this.blendIfDstLo = 0;
+        this.blendIfDstHi = 255;
+        this.blendIfFeather = 0;
+        this.adjKind = 0;
+        this.adjP1 = 0;
+        this.adjP2 = 0;
+        this.adjP3 = 0;
+        this.adjP4 = 0;
+        this.fxShadowEnabled = false;
+        this.fxShadowColor = unchecked((int)0xFF000000);
+        this.fxShadowOpacity = 65;
+        this.fxShadowOffX = 4;
+        this.fxShadowOffY = 6;
+        this.fxShadowBlur = 8;
+        this.fxStrokeEnabled = false;
+        this.fxStrokeColor = unchecked((int)0xFFFFFFFF);
+        this.fxStrokeSize = 3;
+        this.fxStrokeOpacity = 100;
+        this.fxGlowEnabled = false;
+        this.fxGlowColor = unchecked((int)0xFFFFFF99);
+        this.fxGlowOpacity = 75;
+        this.fxGlowRadius = 10;
+        this.fxInnerShadowEnabled = false;
+        this.fxInnerShadowColor = unchecked((int)0xFF000000);
+        this.fxInnerShadowOpacity = 60;
+        this.fxInnerShadowOffX = 2;
+        this.fxInnerShadowOffY = 3;
+        this.fxInnerShadowBlur = 6;
+        this.fxColorOverlayEnabled = false;
+        this.fxColorOverlayColor = unchecked((int)0xFF3B82F6);
+        this.fxColorOverlayOpacity = 70;
+        this.groupKind = PsGroupKind.None();
+        this.groupExpanded = true;
+        this.groupPassThrough = true;
+        this.isTextLayer = false;
+        this.textContent = "";
+        this.textX = 0;
+        this.textY = 0;
+        this.textFontSize = 32;
+        this.textColor = unchecked((int)0xFFFFFFFF);
+        this.textLetterSpacing = 0;
+        this.textLineHeightPct = 125;
+        this.textBold = false;
+        this.textItalic = false;
+        this.textFontFamily = "Microsoft YaHei UI";
+        this.textWarpStyle = 0;
+        this.textWarpBend = 0;
+        this.textAlign = 0;
+        this.fxBevelEnabled = false;
+        this.fxBevelDepth = 65;
+        this.fxBevelSize = 4;
+        this.fxBevelAngleDeg = 135;
+        this.fxBevelHiColor = unchecked((int)0xFFFFFFFF);
+        this.fxBevelHiOpacity = 75;
+        this.fxBevelShColor = unchecked((int)0xFF000000);
+        this.fxBevelShOpacity = 75;
+        this.fxGradOverlayEnabled = false;
+        this.fxGradStartColor = unchecked((int)0xFFF59E0B);
+        this.fxGradEndColor = unchecked((int)0xFFEF4444);
+        this.fxGradAngleDeg = 90;
+        this.fxGradOpacity = 85;
+        this.smartSource = null;
+        this.smartScaleX = 100;
+        this.smartScaleY = 100;
+        this.smartAngleDeg = 0;
+        this.smartTx = 0;
+        this.smartTy = 0;
+        this.smartBlurRadius = 0;
+        this.smartSharpenAmount = 0;
+        this.smartClarity = 0;
+        this.smartVignette = 0;
+        this.tileSize = tileSize;
+        this.cols = cols;
+        this.rows = rows;
+        this.tiles = new List<PsTileBuffer>();
+        int total = cols * rows;
+        for (int i = 0; i < total; i = i + 1) {
+            this.tiles.Add(null);
+        }
+    }
+
+    public bool HasBlendIf() {
+        return this.blendIfSrcLo > 0 || this.blendIfSrcHi < 255
+            || this.blendIfDstLo > 0 || this.blendIfDstHi < 255;
+    }
+
+    public bool HasFxExtra() {
+        if (this.adjKind != 0) { return false; }
+        return (this.fxGlowEnabled && this.fxGlowOpacity > 0 && this.fxGlowRadius > 0)
+            || (this.fxInnerShadowEnabled && this.fxInnerShadowOpacity > 0)
+            || (this.fxColorOverlayEnabled && this.fxColorOverlayOpacity > 0);
+    }
+
+    public bool HasFxV3() {
+        if (this.adjKind != 0) { return false; }
+        return (this.fxBevelEnabled && (this.fxBevelHiOpacity > 0 || this.fxBevelShOpacity > 0))
+            || (this.fxGradOverlayEnabled && this.fxGradOpacity > 0);
+    }
+
+    public bool HasFx() {
+        if (this.adjKind != 0) { return false; }
+        return (this.fxShadowEnabled && this.fxShadowOpacity > 0)
+            || (this.fxStrokeEnabled && this.fxStrokeOpacity > 0 && this.fxStrokeSize > 0)
+            || this.HasFxExtra()
+            || this.HasFxV3();
+    }
+
+    public bool NeedsAdvancedComposite() {
+        return this.HasFx() || this.HasBlendIf() || (this.adjKind == 0 && this.fillOpacity < 100);
+    }
+
+    public bool IsGroupStart() {
+        return this.groupKind == PsGroupKind.Start();
+    }
+
+    public bool IsGroupEnd() {
+        return this.groupKind == PsGroupKind.End();
+    }
+
+    public bool IsGroupMarker() {
+        return this.groupKind != PsGroupKind.None();
+    }
+
+    public bool IsText() {
+        return this.isTextLayer && this.groupKind == PsGroupKind.None() && this.adjKind == 0;
+    }
+
+    public bool IsSmartObject() {
+        return this.smartSource != null && this.smartSource.ptr != 0
+            && this.groupKind == PsGroupKind.None() && this.adjKind == 0;
+    }
+
+    public bool IsIsolatedGroup() {
+        if (this.groupKind != PsGroupKind.Start()) { return false; }
+        return !this.groupPassThrough
+            || this.blendMode != PsBlendMode.Normal()
+            || this.opacity < 100
+            || this.fillOpacity < 100
+            || this.HasFx()
+            || this.HasBlendIf()
+            || (this.maskEnabled && this.maskBuf != null);
+    }
+
+    public bool IsAdjustment() {
+        return this.adjKind != 0;
+    }
+
+    public void CopyAdjFrom(PsTileLayer src) {
+        if (src == null) { return; }
+        this.adjKind = src.adjKind;
+        this.adjP1 = src.adjP1;
+        this.adjP2 = src.adjP2;
+        this.adjP3 = src.adjP3;
+        this.adjP4 = src.adjP4;
+    }
+
+    public void ApplyAdjustmentToBuffer(nint buf, int pixCount, nint mask) {
+        if (buf == 0 || pixCount <= 0 || this.adjKind == 0) { return; }
+        if (this.adjKind == PsAdjKind.Color()) {
+            PsNativeKernel.AdjustColor(buf, pixCount, this.adjP1, this.adjP2, this.adjP3, this.adjP4, mask);
+        } else if (this.adjKind == PsAdjKind.Hsl()) {
+            PsNativeKernel.AdjustHsl(buf, pixCount, this.adjP1, this.adjP2, this.adjP3, mask);
+        } else if (this.adjKind == PsAdjKind.Invert()) {
+            Span<int> px = new Span<int>(buf, pixCount);
+            for (int i = 0; i < pixCount; i = i + 1) {
+                int p = px[i];
+                int a = (p >> 24) & 255;
+                if (a == 0) { continue; }
+                int r = 255 - ((p >> 16) & 255);
+                int g = 255 - ((p >> 8) & 255);
+                int b = 255 - (p & 255);
+                px[i] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+        } else if (this.adjKind == PsAdjKind.BlackWhite()) {
+            Span<int> px = new Span<int>(buf, pixCount);
+            for (int i = 0; i < pixCount; i = i + 1) {
+                int p = px[i];
+                int a = (p >> 24) & 255;
+                if (a == 0) { continue; }
+                int r = (p >> 16) & 255;
+                int g = (p >> 8) & 255;
+                int b = p & 255;
+                int y = (77 * r + 150 * g + 29 * b) >> 8;
+                px[i] = (a << 24) | (y << 16) | (y << 8) | y;
+            }
+        } else if (this.adjKind == PsAdjKind.Threshold()) {
+            int lv = Math.Max(1, Math.Min(254, this.adjP1 > 0 ? this.adjP1 : 128));
+            PsNativeKernel.Threshold(buf, pixCount, lv, mask);
+        } else if (this.adjKind == PsAdjKind.Exposure()) {
+            int gam = this.adjP3 > 0 ? this.adjP3 : 100;
+            PsNativeKernel.Exposure(buf, pixCount, this.adjP1, this.adjP2, gam, mask);
+        } else if (this.adjKind == PsAdjKind.Vibrance()) {
+            PsNativeKernel.Vibrance(buf, pixCount, this.adjP1, mask);
+        } else if (this.adjKind == PsAdjKind.ColorBalance()) {
+            PsNativeKernel.ColorBalance(buf, pixCount, this.adjP1, this.adjP2, this.adjP3, this.adjP4 != 0, mask);
+        } else if (this.adjKind == PsAdjKind.Posterize()) {
+            int lv = Math.Max(2, Math.Min(64, this.adjP1 >= 2 ? this.adjP1 : 6));
+            PsNativeKernel.Posterize(buf, pixCount, lv, mask);
+        } else if (this.adjKind == PsAdjKind.PhotoFilter()) {
+            int tint = this.adjP1 != 0 ? this.adjP1 : unchecked((int)0xFFEC8A00);
+            int dens = Math.Max(1, Math.Min(100, this.adjP2 > 0 ? this.adjP2 : 25));
+            PsNativeKernel.PhotoFilter(buf, pixCount, tint, dens, this.adjP3 != 0, mask);
+        } else if (this.adjKind == PsAdjKind.GradientMap()) {
+            int sh = this.adjP1 != 0 ? this.adjP1 : unchecked((int)0xFF0F1C3F);
+            int md = this.adjP2 != 0 ? this.adjP2 : unchecked((int)0xFF8C3B6B);
+            int hi = this.adjP3 != 0 ? this.adjP3 : unchecked((int)0xFFF7D99C);
+            int mp = Math.Max(10, Math.Min(90, this.adjP4 > 0 ? this.adjP4 : 50));
+            PsNativeKernel.GradientMap(buf, pixCount, sh, md, hi, mp, mask);
+        }
+    }
+
+    public void CopyFxFrom(PsTileLayer src) {
+        if (src == null) { return; }
+        this.fillOpacity = src.fillOpacity;
+        this.blendIfSrcLo = src.blendIfSrcLo;
+        this.blendIfSrcHi = src.blendIfSrcHi;
+        this.blendIfDstLo = src.blendIfDstLo;
+        this.blendIfDstHi = src.blendIfDstHi;
+        this.blendIfFeather = src.blendIfFeather;
+        this.fxShadowEnabled = src.fxShadowEnabled;
+        this.fxShadowColor = src.fxShadowColor;
+        this.fxShadowOpacity = src.fxShadowOpacity;
+        this.fxShadowOffX = src.fxShadowOffX;
+        this.fxShadowOffY = src.fxShadowOffY;
+        this.fxShadowBlur = src.fxShadowBlur;
+        this.fxStrokeEnabled = src.fxStrokeEnabled;
+        this.fxStrokeColor = src.fxStrokeColor;
+        this.fxStrokeSize = src.fxStrokeSize;
+        this.fxStrokeOpacity = src.fxStrokeOpacity;
+        this.fxGlowEnabled = src.fxGlowEnabled;
+        this.fxGlowColor = src.fxGlowColor;
+        this.fxGlowOpacity = src.fxGlowOpacity;
+        this.fxGlowRadius = src.fxGlowRadius;
+        this.fxInnerShadowEnabled = src.fxInnerShadowEnabled;
+        this.fxInnerShadowColor = src.fxInnerShadowColor;
+        this.fxInnerShadowOpacity = src.fxInnerShadowOpacity;
+        this.fxInnerShadowOffX = src.fxInnerShadowOffX;
+        this.fxInnerShadowOffY = src.fxInnerShadowOffY;
+        this.fxInnerShadowBlur = src.fxInnerShadowBlur;
+        this.fxColorOverlayEnabled = src.fxColorOverlayEnabled;
+        this.fxColorOverlayColor = src.fxColorOverlayColor;
+        this.fxColorOverlayOpacity = src.fxColorOverlayOpacity;
+        this.groupKind = src.groupKind;
+        this.groupExpanded = src.groupExpanded;
+        this.groupPassThrough = src.groupPassThrough;
+        this.isTextLayer = src.isTextLayer;
+        this.textContent = src.textContent;
+        this.textX = src.textX;
+        this.textY = src.textY;
+        this.textFontSize = src.textFontSize;
+        this.textColor = src.textColor;
+        this.textLetterSpacing = src.textLetterSpacing;
+        this.textLineHeightPct = src.textLineHeightPct;
+        this.textBold = src.textBold;
+        this.textItalic = src.textItalic;
+        this.textFontFamily = src.textFontFamily != null ? src.textFontFamily : "Microsoft YaHei UI";
+        this.textWarpStyle = src.textWarpStyle;
+        this.textWarpBend = src.textWarpBend;
+        this.textAlign = src.textAlign;
+        this.fxBevelEnabled = src.fxBevelEnabled;
+        this.fxBevelDepth = src.fxBevelDepth;
+        this.fxBevelSize = src.fxBevelSize;
+        this.fxBevelAngleDeg = src.fxBevelAngleDeg;
+        this.fxBevelHiColor = src.fxBevelHiColor;
+        this.fxBevelHiOpacity = src.fxBevelHiOpacity;
+        this.fxBevelShColor = src.fxBevelShColor;
+        this.fxBevelShOpacity = src.fxBevelShOpacity;
+        this.fxGradOverlayEnabled = src.fxGradOverlayEnabled;
+        this.fxGradStartColor = src.fxGradStartColor;
+        this.fxGradEndColor = src.fxGradEndColor;
+        this.fxGradAngleDeg = src.fxGradAngleDeg;
+        this.fxGradOpacity = src.fxGradOpacity;
+        if (this.smartSource != src.smartSource) {
+            if (this.smartSource != null) { this.smartSource.Release(); }
+            this.smartSource = src.smartSource;
+            if (this.smartSource != null) { this.smartSource.Retain(); }
+        }
+        this.smartScaleX = src.smartScaleX;
+        this.smartScaleY = src.smartScaleY;
+        this.smartAngleDeg = src.smartAngleDeg;
+        this.smartTx = src.smartTx;
+        this.smartTy = src.smartTy;
+        this.smartBlurRadius = src.smartBlurRadius;
+        this.smartSharpenAmount = src.smartSharpenAmount;
+        this.smartClarity = src.smartClarity;
+        this.smartVignette = src.smartVignette;
+    }
+
+    public PsMaskBuffer EnsureWritableMask(int docW, int docH) {
+        int need = docW * docH;
+        if (this.maskBuf == null || this.maskBuf.bytes != need) {
+            if (this.maskBuf != null) { this.maskBuf.Release(); }
+            this.maskBuf = new PsMaskBuffer(need, (byte)255);
+            return this.maskBuf;
+        }
+        if (this.maskBuf.shareCount > 1) {
+            PsMaskBuffer forked = this.maskBuf.CloneCopy();
+            this.maskBuf.Release();
+            this.maskBuf = forked;
+            return forked;
+        }
+        return this.maskBuf;
+    }
+
+    public PsTileBuffer GetTile(int tx, int ty) {
+        if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) { return null; }
+        return this.tiles[ty * this.cols + tx];
+    }
+
+    // 写入前确保独占可写（COW 分叉）。
+    public PsTileBuffer EnsureWritableTile(int tx, int ty) {
+        if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) { return null; }
+        int idx = ty * this.cols + tx;
+        PsTileBuffer cur = this.tiles[idx];
+        if (cur == null) {
+            cur = new PsTileBuffer(this.tileSize);
+            this.tiles[idx] = cur;
+            return cur;
+        }
+        if (cur.shareCount > 1) {
+            PsTileBuffer forked = cur.CloneCopy(this.tileSize);
+            cur.Release();
+            this.tiles[idx] = forked;
+            return forked;
+        }
+        return cur;
+    }
+
+    public void ClearTile(int tx, int ty) {
+        if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) { return; }
+        int idx = ty * this.cols + tx;
+        PsTileBuffer cur = this.tiles[idx];
+        if (cur != null) {
+            cur.Release();
+            this.tiles[idx] = null;
+        }
+    }
+
+    // O(瓦片数) 浅克隆：仅增加共享计数，零像素内存拷贝。
+    public PsTileLayer CloneShallow() {
+        PsTileLayer snap = new PsTileLayer(this.id, this.name, this.tileSize, this.cols, this.rows);
+        snap.visible = this.visible;
+        snap.alphaLocked = this.alphaLocked;
+        snap.clippedToBelow = this.clippedToBelow;
+        snap.maskEnabled = this.maskEnabled;
+        snap.editingMask = this.editingMask;
+        if (this.maskBuf != null) {
+            this.maskBuf.Retain();
+            snap.maskBuf = this.maskBuf;
+        }
+        snap.opacity = this.opacity;
+        snap.blendMode = this.blendMode;
+        snap.CopyAdjFrom(this);
+        snap.CopyFxFrom(this);
+        int total = this.tiles.Count;
+        for (int i = 0; i < total; i = i + 1) {
+            PsTileBuffer t = this.tiles[i];
+            if (t != null) {
+                t.Retain();
+                snap.tiles[i] = t;
+            }
+        }
+        return snap;
+    }
+
+    public void FillAll(int argb) {
+        if (argb == 0) {
+            for (int ty = 0; ty < this.rows; ty = ty + 1) {
+                for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                    this.ClearTile(tx, ty);
+                }
+            }
+            return;
+        }
+        int pixCount = this.tileSize * this.tileSize;
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                PsTileBuffer buf = this.EnsureWritableTile(tx, ty);
+                if (buf == null) { continue; }
+                Span<int> sp = new Span<int>(buf.ptr, pixCount);
+                for (int i = 0; i < pixCount; i = i + 1) {
+                    sp[i] = argb;
+                }
+            }
+        }
+    }
+
+    public void Dispose() {
+        if (this.smartSource != null) {
+            this.smartSource.Release();
+            this.smartSource = null;
+        }
+        if (this.maskBuf != null) {
+            this.maskBuf.Release();
+            this.maskBuf = null;
+        }
+        if (this.tiles == null) { return; }
+        for (int i = 0; i < this.tiles.Count; i = i + 1) {
+            PsTileBuffer t = this.tiles[i];
+            if (t != null) {
+                t.Release();
+                this.tiles[i] = null;
+            }
+        }
+        this.tiles.Clear();
+    }
+}

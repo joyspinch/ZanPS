@@ -1,0 +1,311 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Json;
+using System.Net.External;
+using System.Net.Http;
+using System.Net.Http.Client;
+using System.Net.Sockets;
+using Ai;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.AiBridge;
+
+// 结构化修图指令：由 ToolAgent 在后台线程收集，最终在 UI 线程原子应用到 PsTileDocument。
+public class PsAiOp {
+    public string op;
+    public string strArg;
+    public string strArg2;
+    public int intArg1;
+    public int intArg2;
+    public int intArg3;
+    public int intArg4;
+    public int intArg5;
+    public int intArg6;
+    public int intArg7;
+    public int intArg8;
+    public int intArg9;
+    public int intArg10;
+    public int intArg11;
+    public int intArg12;
+
+    public PsAiOp(string op) {
+        this.op = op;
+        this.strArg = "";
+        this.strArg2 = "";
+        this.intArg1 = 0;
+        this.intArg2 = 0;
+        this.intArg3 = 0;
+        this.intArg4 = 0;
+        this.intArg5 = 0;
+        this.intArg6 = 0;
+        this.intArg7 = 0;
+        this.intArg8 = 0;
+        this.intArg9 = 0;
+        this.intArg10 = 0;
+        this.intArg11 = 0;
+        this.intArg12 = 0;
+    }
+}
+
+public class PsAiRunResult {
+    public bool ok;
+    public bool cancelled;
+    public string replyText;
+    public string errorText;
+    public List<PsAiOp> ops;
+    public List<string> toolNotes;
+
+    public PsAiRunResult() {
+        this.ok = false;
+        this.cancelled = false;
+        this.replyText = "";
+        this.errorText = "";
+        this.ops = new List<PsAiOp>();
+        this.toolNotes = new List<string>();
+    }
+}
+
+public class PsAiChatTurn {
+    public string role; // "user" | "assistant"
+    public string content;
+
+    public PsAiChatTurn(string role, string content) {
+        this.role = role != null ? role : "user";
+        this.content = content != null ? content : "";
+    }
+}
+
+// 多轮对话上下文管理器：支持滑动窗口裁剪，同时保证最新动态 System Prompt 永远置顶不被裁剪。
+public class PsAiConversation {
+    public List<PsAiChatTurn> turns;
+    public int maxTurns; // 按消息条数上限（默认 24 条 = 12 轮问答）
+
+    public PsAiConversation() {
+        this.turns = new List<PsAiChatTurn>();
+        this.maxTurns = 24;
+    }
+
+    public PsAiConversation(int maxTurns) {
+        this.turns = new List<PsAiChatTurn>();
+        this.maxTurns = Math.Max(2, maxTurns);
+    }
+
+    public void AddUser(string content) {
+        if (content == null || content == "") { return; }
+        this.turns.Add(new PsAiChatTurn("user", content));
+        this.TrimWindow();
+    }
+
+    public void AddAssistant(string content) {
+        if (content == null || content == "") { return; }
+        this.turns.Add(new PsAiChatTurn("assistant", content));
+        this.TrimWindow();
+    }
+
+    public void Clear() {
+        this.turns.Clear();
+    }
+
+    public int Count() {
+        return this.turns.Count;
+    }
+
+    void TrimWindow() {
+        while (this.turns.Count > this.maxTurns) {
+            this.turns.RemoveAt(0);
+        }
+    }
+
+    public List<AiMessage> BuildMessages(string systemPrompt, string currentUserPrompt) {
+        List<AiMessage> msgs = new List<AiMessage>();
+        if (systemPrompt != null && systemPrompt != "") {
+            msgs.Add(AiMessage.System(systemPrompt));
+        }
+        for (int i = 0; i < this.turns.Count; i = i + 1) {
+            PsAiChatTurn t = this.turns[i];
+            if (t.role == "assistant") {
+                msgs.Add(AiMessage.Assistant(t.content));
+            } else {
+                msgs.Add(AiMessage.User(t.content));
+            }
+        }
+        if (currentUserPrompt != null && currentUserPrompt != "") {
+            msgs.Add(AiMessage.User(currentUserPrompt));
+        }
+        return msgs;
+    }
+}
+
+public class PsOfficialLoginResult {
+    public bool ok;
+    public string errorText;
+    public string accessToken;
+    public string displayName;
+    public string plan;
+    public string chatModel;
+    public string imageModel;
+
+    public PsOfficialLoginResult() {
+        this.ok = false;
+        this.errorText = "";
+        this.accessToken = "";
+        this.displayName = "";
+        this.plan = "free";
+        this.chatModel = "";
+        this.imageModel = "";
+    }
+}
+
+// Photoshop Actions 动作宏与批处理引擎：基于 PsAiOp 零重复覆盖全站 70+ 修图算子，支持录制、JSON 导出导入与批量回放。
+public class PsActionMacro {
+    public string name;
+    public List<PsAiOp> steps;
+
+    public PsActionMacro(string name) {
+        this.name = (name != null && name != "") ? name : "未命名动作";
+        this.steps = new List<PsAiOp>();
+    }
+
+    public void RecordStep(PsAiOp op) {
+        if (op != null) { this.steps.Add(op); }
+    }
+
+    public int PlayOnDocument(PsTileDocument doc, PsEditorState state) {
+        if (doc == null || this.steps == null || this.steps.Count == 0) { return 0; }
+        return PsAiService.ApplyOpsToDocument(doc, state, this.steps);
+    }
+
+    public int BatchPlayDocuments(List<PsTileDocument> docs, PsEditorState state) {
+        if (docs == null || docs.Count == 0) { return 0; }
+        int totalOps = 0;
+        for (int i = 0; i < docs.Count; i = i + 1) {
+            if (docs[i] != null) {
+                totalOps = totalOps + this.PlayOnDocument(docs[i], state);
+            }
+        }
+        return totalOps;
+    }
+
+    static bool IsSupportedBatchImage(string path) {
+        if (path == null || path == "") { return false; }
+        string ext = Path.GetExtension(path);
+        if (ext == null) { return false; }
+        string low = ext.ToLower();
+        return low == ".png" || low == ".jpg" || low == ".jpeg" || low == ".bmp" || low == ".tga" || low == ".psd" || low == ".zps";
+    }
+
+    // 真实磁盘文件夹批处理：扫描 inputDir 下所有图片，逐张加载 -> 回放本动作宏 -> 导出到 outputDir -> 严格释放文档内存。
+    public int BatchProcessFolder(string inputDir, string outputDir, string outExt, int quality) {
+        if (inputDir == null || inputDir == "" || outputDir == null || outputDir == "") { return 0; }
+        if (!Directory.Exists(inputDir)) { return 0; }
+        if (!Directory.Exists(outputDir)) { Directory.CreateDirectory(outputDir); }
+        string ext = (outExt != null && outExt != "") ? outExt : ".png";
+        if (!ext.StartsWith(".")) { ext = "." + ext; }
+        int q = quality > 0 ? Math.Max(60, Math.Min(100, quality)) : 92;
+
+        List<string> files = Directory.GetFiles(inputDir);
+        if (files == null || files.Count == 0) { return 0; }
+        int processed = 0;
+        for (int i = 0; i < files.Count; i = i + 1) {
+            string inPath = files[i];
+            if (!PsActionMacro.IsSupportedBatchImage(inPath)) { continue; }
+            PsTileDocument doc = PsDocumentIo.ImportImageAsDocument(inPath, 128, 12);
+            if (doc == null) { continue; }
+            this.PlayOnDocument(doc, null);
+            string stem = Path.GetFileNameWithoutExtension(inPath);
+            if (stem == null || stem == "") { stem = "batch_" + Convert.ToString(i + 1); }
+            string outPath = Path.Combine(outputDir, stem + ext);
+            bool ok = PsDocumentIo.ExportComposite(doc, outPath, q);
+            doc.Dispose();
+            if (ok) { processed = processed + 1; }
+        }
+        return processed;
+    }
+
+    public string ToJson() {
+        JsonValue root = JsonValue.NewObject();
+        root.Set("name", JsonValue.NewStr(this.name));
+        JsonValue arr = JsonValue.NewArray();
+        for (int i = 0; i < this.steps.Count; i = i + 1) {
+            PsAiOp s = this.steps[i];
+            JsonValue o = JsonValue.NewObject();
+            o.Set("op", JsonValue.NewStr(s.op != null ? s.op : ""));
+            o.Set("strArg", JsonValue.NewStr(s.strArg != null ? s.strArg : ""));
+            o.Set("strArg2", JsonValue.NewStr(s.strArg2 != null ? s.strArg2 : ""));
+            o.Set("i1", JsonValue.NewInt(s.intArg1));
+            o.Set("i2", JsonValue.NewInt(s.intArg2));
+            o.Set("i3", JsonValue.NewInt(s.intArg3));
+            o.Set("i4", JsonValue.NewInt(s.intArg4));
+            o.Set("i5", JsonValue.NewInt(s.intArg5));
+            o.Set("i6", JsonValue.NewInt(s.intArg6));
+            o.Set("i7", JsonValue.NewInt(s.intArg7));
+            o.Set("i8", JsonValue.NewInt(s.intArg8));
+            o.Set("i9", JsonValue.NewInt(s.intArg9));
+            o.Set("i10", JsonValue.NewInt(s.intArg10));
+            o.Set("i11", JsonValue.NewInt(s.intArg11));
+            o.Set("i12", JsonValue.NewInt(s.intArg12));
+            arr.Append(o);
+        }
+        root.Set("steps", arr);
+        return root.PrettyToJson();
+    }
+
+    static string JStr(JsonValue obj, string k, string fb) {
+        JsonValue v = obj.Get(k);
+        if (v == null || !v.IsString()) { return fb; }
+        return v.strVal != null ? v.strVal : fb;
+    }
+
+    static int JInt(JsonValue obj, string k, int fb) {
+        JsonValue v = obj.Get(k);
+        if (v == null || !v.IsNumber()) { return fb; }
+        return (int)v.numI;
+    }
+
+    public static PsActionMacro FromJson(string jsonText) {
+        if (jsonText == null || jsonText.Trim() == "") { return null; }
+        JsonValue root = JsonValue.Parse(jsonText);
+        if (root == null || !root.IsObject()) { return null; }
+        PsActionMacro m = new PsActionMacro(PsActionMacro.JStr(root, "name", "导入动作"));
+        JsonValue arr = root.Get("steps");
+        if (arr != null && arr.IsArray()) {
+            int n = arr.Count();
+            for (int i = 0; i < n; i = i + 1) {
+                JsonValue it = arr.At(i);
+                if (it == null || !it.IsObject()) { continue; }
+                string opName = PsActionMacro.JStr(it, "op", "");
+                if (opName == "") { continue; }
+                PsAiOp op = new PsAiOp(opName);
+                op.strArg = PsActionMacro.JStr(it, "strArg", "");
+                op.strArg2 = PsActionMacro.JStr(it, "strArg2", "");
+                op.intArg1 = PsActionMacro.JInt(it, "i1", 0);
+                op.intArg2 = PsActionMacro.JInt(it, "i2", 0);
+                op.intArg3 = PsActionMacro.JInt(it, "i3", 0);
+                op.intArg4 = PsActionMacro.JInt(it, "i4", 0);
+                op.intArg5 = PsActionMacro.JInt(it, "i5", 0);
+                op.intArg6 = PsActionMacro.JInt(it, "i6", 0);
+                op.intArg7 = PsActionMacro.JInt(it, "i7", 0);
+                op.intArg8 = PsActionMacro.JInt(it, "i8", 0);
+                op.intArg9 = PsActionMacro.JInt(it, "i9", 0);
+                op.intArg10 = PsActionMacro.JInt(it, "i10", 0);
+                op.intArg11 = PsActionMacro.JInt(it, "i11", 0);
+                op.intArg12 = PsActionMacro.JInt(it, "i12", 0);
+                m.steps.Add(op);
+            }
+        }
+        return m;
+    }
+
+    public static PsActionMacro PresetTealOrangeRetouch() {
+        PsActionMacro m = new PsActionMacro("电影青橙一键精修");
+        PsAiOp s1 = new PsAiOp("apply_lut3d"); s1.strArg = "teal_orange"; s1.intArg1 = 75;
+        PsAiOp s2 = new PsAiOp("clarity_texture"); s2.intArg1 = 28; s2.intArg2 = 18;
+        PsAiOp s3 = new PsAiOp("vignette"); s3.intArg1 = 35; s3.intArg2 = 45;
+        m.RecordStep(s1);
+        m.RecordStep(s2);
+        m.RecordStep(s3);
+        return m;
+    }
+}

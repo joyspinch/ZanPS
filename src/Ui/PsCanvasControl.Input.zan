@@ -1,0 +1,898 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using Gui;
+using Gui.Backend;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+public partial class PsCanvasControl : Control {
+    public override void OnPointerDown(RoutedEventArgs e) {
+        base.OnPointerDown(e);
+        App a = this.FindApp();
+        if (a != null) {
+            this.Focus(a);
+            a.CapturePointer(this, true);
+        }
+        if (this.spaceHeld || this.state.activeTool == PsToolId.Hand() || e.button == 2) {
+            this.draggingPan = true;
+            this.dragStartMouseX = e.x;
+            this.dragStartMouseY = e.y;
+            this.dragStartPanX = this.panX;
+            this.dragStartPanY = this.panY;
+            return;
+        }
+
+        int dx = this.ScreenToDocX(e.x);
+        int dy = this.ScreenToDocY(e.y);
+        this.state.cursorDocX = dx;
+        this.state.cursorDocY = dy;
+
+        if (this.doc == null) { return; }
+
+        // 从顶部/左侧标尺拖拽创建参考线（Photoshop 标准交互）
+        int rThick = this.RulerThickness();
+        if (rThick > 0 && e.button != 2) {
+            bool onTopRuler = e.y >= this.by && e.y < this.by + rThick && e.x >= this.bx + rThick;
+            bool onLeftRuler = e.x >= this.bx && e.x < this.bx + rThick && e.y >= this.by + rThick;
+            if (onTopRuler || onLeftRuler) {
+                this.draggingNewGuide = true;
+                this.draggingNewGuideVertical = onLeftRuler;
+                this.draggingNewGuidePos = onLeftRuler ? dx : dy;
+                if (a != null) { a.RequestRedraw(); }
+                return;
+            }
+        }
+
+        if (this.state.transformPending) {
+            int cx = this.doc.width / 2 + this.state.transformTx;
+            int cy = this.doc.height / 2 + this.state.transformTy;
+            int halfW = Math.Max(4, this.doc.width * this.state.transformScaleX / 200);
+            int halfH = Math.Max(4, this.doc.height * this.state.transformScaleY / 200);
+            int tol = Math.Max(12, 1800 / Math.Max(1, this.state.zoomPercent));
+            int rotY = cy - halfH - 24 * 100 / Math.Max(1, this.state.zoomPercent);
+            int rdx = dx >= cx ? (dx - cx) : (cx - dx);
+            int rdy = dy >= rotY ? (dy - rotY) : (rotY - dy);
+            if (rdx <= tol && rdy <= tol) {
+                this.draggingTransformRotate = true;
+                this.draggingTransformCorner = 0;
+                this.draggingTransformMove = false;
+                this.transformStartAngle = this.state.transformAngle;
+                this.transformDragStartDeg = (int)(Math.Atan2((double)(dy - cy), (double)(dx - cx)) * 57.2957795);
+                return;
+            }
+            int corner = 0;
+            if (Math.Abs(dx - (cx - halfW)) <= tol && Math.Abs(dy - (cy - halfH)) <= tol) { corner = 1; }
+            else if (Math.Abs(dx - (cx + halfW)) <= tol && Math.Abs(dy - (cy - halfH)) <= tol) { corner = 2; }
+            else if (Math.Abs(dx - (cx - halfW)) <= tol && Math.Abs(dy - (cy + halfH)) <= tol) { corner = 3; }
+            else if (Math.Abs(dx - (cx + halfW)) <= tol && Math.Abs(dy - (cy + halfH)) <= tol) { corner = 4; }
+            else if (Math.Abs(dx - cx) <= tol && Math.Abs(dy - (cy - halfH)) <= tol) { corner = 5; } // 顶边中点
+            else if (Math.Abs(dx - cx) <= tol && Math.Abs(dy - (cy + halfH)) <= tol) { corner = 6; } // 底边中点
+            else if (Math.Abs(dx - (cx - halfW)) <= tol && Math.Abs(dy - cy) <= tol) { corner = 7; } // 左边中点
+            else if (Math.Abs(dx - (cx + halfW)) <= tol && Math.Abs(dy - cy) <= tol) { corner = 8; } // 右边中点
+            if (corner != 0) {
+                this.draggingTransformCorner = corner;
+                this.draggingTransformMove = false;
+                this.draggingTransformRotate = false;
+            } else {
+                this.draggingTransformCorner = 0;
+                this.draggingTransformRotate = false;
+                this.draggingTransformMove = true;
+                this.dragStartMouseX = dx;
+                this.dragStartMouseY = dy;
+                this.transformStartTx = this.state.transformTx;
+                this.transformStartTy = this.state.transformTy;
+            }
+            return;
+        }
+
+        if (this.state.activeTool == PsToolId.Move()) {
+            this.draggingMove = true;
+            this.dragStartMouseX = dx;
+            this.dragStartMouseY = dy;
+            this.moveDeltaX = 0;
+            this.moveDeltaY = 0;
+            PsTileLayer activeL = this.doc.ActiveLayer();
+            if (activeL != null && activeL.visible && activeL.opacity > 0) {
+                this.ReleaseMovePreviewBuffers();
+                this.moveBgBuffer = new ImageBuffer(this.doc.width, this.doc.height);
+                this.moveFgBuffer = new ImageBuffer(this.doc.width, this.doc.height);
+                if (!this.moveBgBuffer.IsEmpty && !this.moveFgBuffer.IsEmpty) {
+                    this.doc.CompositeExcludingActiveLayer(this.moveBgBuffer.Pixels);
+                    this.doc.MaterializeLayer(activeL, this.moveFgBuffer.Pixels);
+                    this.moveBgBuffer.RegisterAsImageKey(this.moveBgKey);
+                    this.moveFgBuffer.RegisterAsImageKey(this.moveFgKey);
+                } else {
+                    this.ReleaseMovePreviewBuffers();
+                }
+            }
+        } else if (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser()) {
+            this.draggingStroke = true;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            bool isEraser = this.state.activeTool == PsToolId.Eraser();
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int flow = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            bool shiftHeld = (e.modifiers & 1) != 0;
+            if (shiftHeld && this.hasLastPaintDoc) {
+                int sx0 = this.lastPaintDocX;
+                int sy0 = this.lastPaintDocY;
+                if (this.state.symmetryMode > 0) {
+                    this.doc.PaintSymmetryBrushStroke(
+                        sx0, sy0, dx, dy,
+                        radius, this.state.brushHardness * 10, this.state.fgColor, flow, isEraser, this.state.symmetryMode);
+                    this.CompositeRefresh();
+                } else {
+                    this.doc.PaintBrushStroke(
+                        sx0, sy0, dx, dy,
+                        radius, this.state.brushHardness * 10, this.state.fgColor, flow, isEraser);
+                    int dX0 = Math.Min(sx0, dx) - radius - 2;
+                    int dY0 = Math.Min(sy0, dy) - radius - 2;
+                    int dX1 = Math.Max(sx0, dx) + radius + 2;
+                    int dY1 = Math.Max(sy0, dy) + radius + 2;
+                    this.CompositeDirtyRectRefresh(dX0, dY0, dX1, dY1);
+                }
+            } else {
+                if (this.state.symmetryMode > 0) {
+                    this.doc.PaintSymmetryBrushStroke(
+                        dx, dy, dx, dy,
+                        radius, this.state.brushHardness * 10, this.state.fgColor, flow, isEraser, this.state.symmetryMode);
+                    this.CompositeRefresh();
+                } else {
+                    this.doc.PaintBrushDab(dx, dy, radius, this.state.brushHardness * 10, this.state.fgColor, flow, isEraser);
+                    this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
+                }
+            }
+            this.hasLastPaintDoc = true;
+            this.lastPaintDocX = dx;
+            this.lastPaintDocY = dy;
+        } else if (this.state.activeTool == PsToolId.SpotHeal()) {
+            PsTileLayer activeH = this.doc.ActiveLayer();
+            if (activeH != null) {
+                this.ReleaseSpotHealBuffers();
+                int bytes = this.doc.width * this.doc.height * 4;
+                this.spotHealSrcFlatPtr = NativeMemory.Alloc(bytes);
+                this.spotHealWorkFlatPtr = NativeMemory.Alloc(bytes);
+                if (this.spotHealSrcFlatPtr != 0 && this.spotHealWorkFlatPtr != 0) {
+                    this.doc.MaterializeLayer(activeH, this.spotHealSrcFlatPtr);
+                    NativeMemory.Copy(this.spotHealWorkFlatPtr, this.spotHealSrcFlatPtr, bytes);
+                    this.draggingSpotHeal = true;
+                    this.strokePrevDocX = dx;
+                    this.strokePrevDocY = dy;
+                    int radius = Math.Max(1, this.state.brushSize / 2);
+                    int flow = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+                    this.doc.SpotHealDabToBuffers(
+                        this.spotHealSrcFlatPtr, this.spotHealWorkFlatPtr,
+                        dx, dy, radius, this.state.brushHardness * 10, flow);
+                    this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
+                } else {
+                    this.ReleaseSpotHealBuffers();
+                }
+            }
+        } else if (this.state.activeTool == PsToolId.DodgeBurn()) {
+            this.draggingDodgeBurn = true;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int exp = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            this.doc.DodgeBurnDab(dx, dy, radius, this.state.brushHardness * 10, exp, this.state.dodgeBurnMode);
+            this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
+        } else if (this.state.activeTool == PsToolId.Sponge()) {
+            this.draggingSponge = true;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int flowPct = Math.Max(1, Math.Min(100, this.state.brushOpacity));
+            this.doc.ApplySpongeStrokeActiveLayer(dx, dy, dx, dy, radius, this.state.brushHardness * 10, flowPct, this.state.spongeSaturate);
+            this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
+        } else if (this.state.activeTool == PsToolId.Retouch()) {
+            PsTileLayer activeR = this.doc.ActiveLayer();
+            if (activeR != null && !activeR.IsAdjustment()) {
+                this.ReleaseRetouchBuffer();
+                int bytes = this.doc.width * this.doc.height * 4;
+                this.retouchWorkFlatPtr = NativeMemory.Alloc(bytes);
+                if (this.retouchWorkFlatPtr != 0) {
+                    this.doc.MaterializeLayer(activeR, this.retouchWorkFlatPtr);
+                    this.draggingRetouch = true;
+                    this.strokePrevDocX = dx;
+                    this.strokePrevDocY = dy;
+                    int radius = Math.Max(1, this.state.brushSize / 2);
+                    int str255 = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+                    if (this.state.retouchMode != 2) {
+                        this.doc.RetouchDabToBuffer(
+                            this.retouchWorkFlatPtr, dx, dy, radius,
+                            this.state.brushHardness * 10, str255, this.state.retouchMode, 0, 0);
+                        this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
+                    }
+                }
+            }
+        } else if (this.state.activeTool == PsToolId.Liquify()) {
+            PsTileLayer activeLq = this.doc.ActiveLayer();
+            if (activeLq != null && !activeLq.IsAdjustment()) {
+                this.ReleaseLiquifyBuffer();
+                int bytes = this.doc.width * this.doc.height * 4;
+                this.liquifyWorkFlatPtr = NativeMemory.Alloc(bytes);
+                if (this.liquifyWorkFlatPtr != 0) {
+                    this.doc.MaterializeLayer(activeLq, this.liquifyWorkFlatPtr);
+                    this.draggingLiquify = true;
+                    this.strokePrevDocX = dx;
+                    this.strokePrevDocY = dy;
+                    int radius = Math.Max(4, this.state.brushSize / 2);
+                    int str255 = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+                    if (this.state.liquifyMode != 0) {
+                        this.doc.LiquifyDabToBuffer(
+                            this.liquifyWorkFlatPtr, dx, dy, radius,
+                            str255, this.state.liquifyMode, 0, 0);
+                        int pad = Math.Max(4, radius / 2 + 4);
+                        this.CompositeDirtyRectRefresh(dx - radius - pad, dy - radius - pad, dx + radius + pad, dy + radius + pad);
+                    }
+                }
+            }
+        } else if (this.state.activeTool == PsToolId.Shape()) {
+            this.draggingShape = true;
+            this.shapeX0 = dx;
+            this.shapeY0 = dy;
+            this.shapeX1 = dx;
+            this.shapeY1 = dy;
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.state.activeTool == PsToolId.Pen()) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int oxDoc = this.DocOriginX();
+            int oyDoc = this.DocOriginY();
+            bool altHeld = (e.modifiers & 4) != 0;
+            // 优先命中已有锚点：首点闭合 / Alt 断折切线手柄 / 拖拽移动锚点
+            int hitIdx = -1;
+            for (int pi = 0; pi < this.penAxQ8.Count; pi = pi + 1) {
+                int sxP = oxDoc + (this.penAxQ8[pi] >> 8) * z / 100;
+                int syP = oyDoc + (this.penAyQ8[pi] >> 8) * z / 100;
+                if (Math.Abs(e.x - sxP) <= 9 && Math.Abs(e.y - syP) <= 9) {
+                    hitIdx = pi;
+                    break;
+                }
+            }
+            if (hitIdx == 0 && !altHeld && this.penAxQ8.Count >= 2 && !this.state.penClosed) {
+                this.state.penClosed = true;
+                this.draggingPenHandle = false;
+                this.penDragAnchorIdx = -1;
+                this.penDragMode = 0;
+                if (a != null) { a.RequestRedraw(); }
+                this.NotifyStatus();
+                return;
+            }
+            if (hitIdx >= 0) {
+                this.penDragAnchorIdx = hitIdx;
+                this.draggingPenHandle = true;
+                this.penDragMode = altHeld ? 3 : 1;
+                if (a != null) { a.RequestRedraw(); }
+                this.NotifyStatus();
+                return;
+            }
+            int axQ8 = dx * 256;
+            int ayQ8 = dy * 256;
+            this.penAxQ8.Add(axQ8);
+            this.penAyQ8.Add(ayQ8);
+            this.penInxQ8.Add(axQ8);
+            this.penInyQ8.Add(ayQ8);
+            this.penOutxQ8.Add(axQ8);
+            this.penOutyQ8.Add(ayQ8);
+            this.penDragAnchorIdx = this.penAxQ8.Count - 1;
+            this.draggingPenHandle = true;
+            this.penDragMode = altHeld ? 3 : 2;
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.state.activeTool == PsToolId.CloneStamp()) {
+            bool alt = (e.modifiers & 4) != 0;
+            if (alt) {
+                this.state.cloneSourceSet = true;
+                this.state.cloneSourceX = Math.Max(0, Math.Min(this.doc.width - 1, dx));
+                this.state.cloneSourceY = Math.Max(0, Math.Min(this.doc.height - 1, dy));
+                if (a != null) { a.RequestRedraw(); }
+            } else {
+                if (!this.state.cloneSourceSet) {
+                    this.state.cloneSourceSet = true;
+                    this.state.cloneSourceX = Math.Max(0, dx - 40);
+                    this.state.cloneSourceY = Math.Max(0, dy - 40);
+                }
+                PsTileLayer activeL = this.doc.ActiveLayer();
+                if (activeL != null) {
+                    if (this.cloneSrcFlatPtr != 0) {
+                        NativeMemory.Free(this.cloneSrcFlatPtr);
+                        this.cloneSrcFlatPtr = 0;
+                    }
+                    this.cloneSrcFlatPtr = NativeMemory.Alloc(this.doc.width * this.doc.height * 4);
+                    if (this.cloneSrcFlatPtr != 0) {
+                        this.doc.MaterializeLayer(activeL, this.cloneSrcFlatPtr);
+                        this.draggingClone = true;
+                        this.strokePrevDocX = dx;
+                        this.strokePrevDocY = dy;
+                        this.cloneStrokeOffX = this.state.cloneSourceX - dx;
+                        this.cloneStrokeOffY = this.state.cloneSourceY - dy;
+                        int radius = Math.Max(1, this.state.brushSize / 2);
+                        int flow = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+                        this.doc.PaintCloneStampDab(
+                            this.cloneSrcFlatPtr, dx, dy,
+                            this.cloneStrokeOffX, this.cloneStrokeOffY,
+                            radius, this.state.brushHardness * 10, flow);
+                        this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
+                    }
+                }
+            }
+        } else if (this.state.activeTool == PsToolId.Gradient()) {
+            this.draggingGradient = true;
+            this.gradX0 = dx;
+            this.gradY0 = dy;
+            this.gradX1 = dx;
+            this.gradY1 = dy;
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.state.activeTool == PsToolId.Fill()) {
+            int tol = this.state != null ? this.state.fillTolerance : 24;
+            int filled = this.doc.FloodFillActiveLayer(dx, dy, this.state.fgColor, tol);
+            if (filled > 0) {
+                this.CompositeRefresh();
+                this.NotifyMutated();
+            }
+        } else if (this.state.activeTool == PsToolId.Wand()) {
+            int tol = this.state != null ? this.state.wandTolerance : 28;
+            int selOp = this.ResolveSelectionOp(e.modifiers);
+            int count = this.doc.SelectMagicWandActiveLayerOp(dx, dy, tol, true, selOp);
+            if (count > 0) {
+                List<int> box = this.doc.SelectionBounds();
+                this.state.hasSelection = true;
+                this.state.selX = box[0];
+                this.state.selY = box[1];
+                this.state.selW = box[2];
+                this.state.selH = box[3];
+                this.MarkSelectionDirty();
+            } else {
+                this.ClearSelection();
+            }
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.state.activeTool == PsToolId.Marquee() || this.state.activeTool == PsToolId.EllipseMarquee()) {
+            this.draggingMarquee = true;
+            this.dragSelectionOp = this.ResolveSelectionOp(e.modifiers);
+            this.marqueeDragX = Math.Max(0, Math.Min(this.state.docWidth - 1, dx));
+            this.marqueeDragY = Math.Max(0, Math.Min(this.state.docHeight - 1, dy));
+            this.marqueeDragW = 1;
+            this.marqueeDragH = 1;
+            this.dragStartMouseX = dx;
+            this.dragStartMouseY = dy;
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.state.activeTool == PsToolId.Lasso()) {
+            this.draggingLasso = true;
+            this.dragSelectionOp = this.ResolveSelectionOp(e.modifiers);
+            this.lassoXs.Clear();
+            this.lassoYs.Clear();
+            this.lassoXs.Add(dx);
+            this.lassoYs.Add(dy);
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.state.activeTool == PsToolId.Crop()) {
+            this.draggingCrop = true;
+            this.state.cropPending = true;
+            this.dragStartMouseX = dx;
+            this.dragStartMouseY = dy;
+            this.state.cropX = Math.Max(0, Math.Min(this.doc.width - 1, dx));
+            this.state.cropY = Math.Max(0, Math.Min(this.doc.height - 1, dy));
+            this.state.cropW = 1;
+            this.state.cropH = 1;
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.state.activeTool == PsToolId.Text()) {
+            this.StampTextAt(dx, dy, this.state.textContent, this.state.textSize, this.state.fgColor);
+        } else if (this.state.activeTool == PsToolId.Eyedropper()) {
+            this.draggingEyedropper = true;
+            if (this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
+                int picked = this.doc.ReadCompositePixel(dx, dy, this.compositeBuffer.Pixels);
+                if ((picked & 0xFF000000) != 0) {
+                    this.state.fgColor = picked;
+                    this.NotifyMutated();
+                }
+            }
+        } else if (this.state.activeTool == PsToolId.Zoom()) {
+            bool alt = (e.modifiers & 4) != 0;
+            this.SetZoomPercent(alt ? (this.state.zoomPercent - 25) : (this.state.zoomPercent + 25));
+        }
+        this.NotifyStatus();
+    }
+
+    public override void OnPointerMove(RoutedEventArgs e) {
+        base.OnPointerMove(e);
+        this.state.cursorInside = true;
+        int dx = this.ScreenToDocX(e.x);
+        int dy = this.ScreenToDocY(e.y);
+        this.state.cursorDocX = dx;
+        this.state.cursorDocY = dy;
+
+        App a = this.FindApp();
+        if (this.draggingNewGuide && this.doc != null) {
+            int rawPos = this.draggingNewGuideVertical ? dx : dy;
+            int lim = this.draggingNewGuideVertical ? this.doc.width : this.doc.height;
+            this.draggingNewGuidePos = Math.Max(0, Math.Min(lim, rawPos));
+            if (a != null) { a.RequestRedraw(); }
+            this.NotifyStatus();
+            return;
+        }
+        if (this.draggingPan) {
+            this.panX = this.dragStartPanX + (e.x - this.dragStartMouseX);
+            this.panY = this.dragStartPanY + (e.y - this.dragStartMouseY);
+            if (a != null) { a.RequestRedraw(); }
+            return;
+        }
+        if (this.draggingTransformRotate && this.doc != null) {
+            int cx = this.doc.width / 2 + this.state.transformTx;
+            int cy = this.doc.height / 2 + this.state.transformTy;
+            int curDeg = (int)(Math.Atan2((double)(dy - cy), (double)(dx - cx)) * 57.2957795);
+            int ang = this.transformStartAngle + (curDeg - this.transformDragStartDeg);
+            while (ang > 180) { ang = ang - 360; }
+            while (ang < -180) { ang = ang + 360; }
+            bool shiftHeld = (e.modifiers & 1) != 0;
+            if (shiftHeld) {
+                int sgn = ang >= 0 ? 1 : -1;
+                int absA = ang >= 0 ? ang : (0 - ang);
+                ang = sgn * (((absA + 7) / 15) * 15);
+            }
+            this.state.transformAngle = ang;
+            this.RefreshTransformPreview();
+            this.NotifyStatus();
+            return;
+        }
+        if (this.draggingTransformCorner != 0 && this.doc != null) {
+            int cx = this.doc.width / 2 + this.state.transformTx;
+            int cy = this.doc.height / 2 + this.state.transformTy;
+            int adx = dx >= cx ? (dx - cx) : (cx - dx);
+            int ady = dy >= cy ? (dy - cy) : (cy - dy);
+            int sx = Math.Max(10, Math.Min(400, adx * 200 / Math.Max(1, this.doc.width)));
+            int sy = Math.Max(10, Math.Min(400, ady * 200 / Math.Max(1, this.doc.height)));
+            bool shiftHeld = (e.modifiers & 1) != 0;
+            if (this.draggingTransformCorner == 5 || this.draggingTransformCorner == 6) {
+                this.state.transformScaleY = sy;
+            } else if (this.draggingTransformCorner == 7 || this.draggingTransformCorner == 8) {
+                this.state.transformScaleX = sx;
+            } else {
+                if (shiftHeld) {
+                    int uni = Math.Max(sx, sy);
+                    sx = uni;
+                    sy = uni;
+                }
+                this.state.transformScaleX = sx;
+                this.state.transformScaleY = sy;
+            }
+            this.RefreshTransformPreview();
+            this.NotifyStatus();
+            return;
+        }
+        if (this.draggingTransformMove && this.doc != null) {
+            int rawTx = this.transformStartTx + (dx - this.dragStartMouseX);
+            int rawTy = this.transformStartTy + (dy - this.dragStartMouseY);
+            bool altHeld = (e.modifiers & 4) != 0;
+            if (!altHeld) {
+                int halfW = this.doc.width / 2;
+                int halfH = this.doc.height / 2;
+                List<int> snapped = this.doc.SnapPoint(halfW + rawTx, halfH + rawTy);
+                rawTx = snapped[0] - halfW;
+                rawTy = snapped[1] - halfH;
+            }
+            this.state.transformTx = rawTx;
+            this.state.transformTy = rawTy;
+            this.RefreshTransformPreview();
+            this.NotifyStatus();
+            return;
+        }
+        if (this.draggingMove) {
+            int rawDx = dx - this.dragStartMouseX;
+            int rawDy = dy - this.dragStartMouseY;
+            bool altHeld = (e.modifiers & 4) != 0;
+            if (!altHeld && this.doc != null) {
+                int halfW = this.doc.width / 2;
+                int halfH = this.doc.height / 2;
+                List<int> snapped = this.doc.SnapPoint(halfW + rawDx, halfH + rawDy);
+                rawDx = snapped[0] - halfW;
+                rawDy = snapped[1] - halfH;
+            }
+            this.moveDeltaX = rawDx;
+            this.moveDeltaY = rawDy;
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.draggingStroke && this.doc != null) {
+            bool isEraser = this.state.activeTool == PsToolId.Eraser();
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int flow = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            int sx0 = this.strokePrevDocX;
+            int sy0 = this.strokePrevDocY;
+            if (this.state.symmetryMode > 0) {
+                this.doc.PaintSymmetryBrushStroke(
+                    sx0, sy0, dx, dy,
+                    radius, this.state.brushHardness * 10, this.state.fgColor, flow, isEraser, this.state.symmetryMode);
+                this.strokePrevDocX = dx;
+                this.strokePrevDocY = dy;
+                this.hasLastPaintDoc = true;
+                this.lastPaintDocX = dx;
+                this.lastPaintDocY = dy;
+                this.CompositeRefresh();
+            } else {
+                this.doc.PaintBrushStroke(
+                    sx0, sy0, dx, dy,
+                    radius, this.state.brushHardness * 10, this.state.fgColor, flow, isEraser);
+                int dirtyX0 = Math.Min(sx0, dx) - radius - 2;
+                int dirtyY0 = Math.Min(sy0, dy) - radius - 2;
+                int dirtyX1 = Math.Max(sx0, dx) + radius + 2;
+                int dirtyY1 = Math.Max(sy0, dy) + radius + 2;
+                this.strokePrevDocX = dx;
+                this.strokePrevDocY = dy;
+                this.hasLastPaintDoc = true;
+                this.lastPaintDocX = dx;
+                this.lastPaintDocY = dy;
+                this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
+            }
+        } else if (this.draggingSpotHeal && this.doc != null && this.spotHealSrcFlatPtr != 0 && this.spotHealWorkFlatPtr != 0) {
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int flow = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            int sx0 = this.strokePrevDocX;
+            int sy0 = this.strokePrevDocY;
+            this.doc.SpotHealStrokeToBuffers(
+                this.spotHealSrcFlatPtr, this.spotHealWorkFlatPtr,
+                sx0, sy0, dx, dy, radius, this.state.brushHardness * 10, flow);
+            int dirtyX0 = Math.Min(sx0, dx) - radius - 2;
+            int dirtyY0 = Math.Min(sy0, dy) - radius - 2;
+            int dirtyX1 = Math.Max(sx0, dx) + radius + 2;
+            int dirtyY1 = Math.Max(sy0, dy) + radius + 2;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
+        } else if (this.draggingDodgeBurn && this.doc != null) {
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int exp = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            int sx0 = this.strokePrevDocX;
+            int sy0 = this.strokePrevDocY;
+            this.doc.DodgeBurnStroke(
+                sx0, sy0, dx, dy,
+                radius, this.state.brushHardness * 10, exp, this.state.dodgeBurnMode);
+            int dirtyX0 = Math.Min(sx0, dx) - radius - 2;
+            int dirtyY0 = Math.Min(sy0, dy) - radius - 2;
+            int dirtyX1 = Math.Max(sx0, dx) + radius + 2;
+            int dirtyY1 = Math.Max(sy0, dy) + radius + 2;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
+        } else if (this.draggingSponge && this.doc != null) {
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int flowPct = Math.Max(1, Math.Min(100, this.state.brushOpacity));
+            int sx0 = this.strokePrevDocX;
+            int sy0 = this.strokePrevDocY;
+            this.doc.ApplySpongeStrokeActiveLayer(
+                sx0, sy0, dx, dy,
+                radius, this.state.brushHardness * 10, flowPct, this.state.spongeSaturate);
+            int dirtyX0 = Math.Min(sx0, dx) - radius - 2;
+            int dirtyY0 = Math.Min(sy0, dy) - radius - 2;
+            int dirtyX1 = Math.Max(sx0, dx) + radius + 2;
+            int dirtyY1 = Math.Max(sy0, dy) + radius + 2;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
+        } else if (this.draggingRetouch && this.doc != null && this.retouchWorkFlatPtr != 0) {
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int str255 = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            int sx0 = this.strokePrevDocX;
+            int sy0 = this.strokePrevDocY;
+            this.doc.RetouchStrokeToBuffer(
+                this.retouchWorkFlatPtr, sx0, sy0, dx, dy,
+                radius, this.state.brushHardness * 10, str255, this.state.retouchMode);
+            int pad = this.state.retouchMode == 2 ? 22 : 2;
+            int dirtyX0 = Math.Min(sx0, dx) - radius - pad;
+            int dirtyY0 = Math.Min(sy0, dy) - radius - pad;
+            int dirtyX1 = Math.Max(sx0, dx) + radius + pad;
+            int dirtyY1 = Math.Max(sy0, dy) + radius + pad;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
+        } else if (this.draggingLiquify && this.doc != null && this.liquifyWorkFlatPtr != 0) {
+            int radius = Math.Max(4, this.state.brushSize / 2);
+            int str255 = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            int sx0 = this.strokePrevDocX;
+            int sy0 = this.strokePrevDocY;
+            this.doc.LiquifyStrokeToBuffer(
+                this.liquifyWorkFlatPtr, sx0, sy0, dx, dy,
+                radius, str255, this.state.liquifyMode);
+            int pad = Math.Max(4, radius / 2 + 4);
+            int dirtyX0 = Math.Min(sx0, dx) - radius - pad;
+            int dirtyY0 = Math.Min(sy0, dy) - radius - pad;
+            int dirtyX1 = Math.Max(sx0, dx) + radius + pad;
+            int dirtyY1 = Math.Max(sy0, dy) + radius + pad;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
+        } else if (this.draggingShape) {
+            bool shiftHeld = (e.modifiers & 1) != 0;
+            if (shiftHeld && this.state.shapeKind != 2) {
+                int sdx = dx - this.shapeX0;
+                int sdy = dy - this.shapeY0;
+                int adx = sdx < 0 ? (0 - sdx) : sdx;
+                int ady = sdy < 0 ? (0 - sdy) : sdy;
+                int side = adx > ady ? adx : ady;
+                this.shapeX1 = this.shapeX0 + (sdx < 0 ? (0 - side) : side);
+                this.shapeY1 = this.shapeY0 + (sdy < 0 ? (0 - side) : side);
+            } else {
+                this.shapeX1 = dx;
+                this.shapeY1 = dy;
+            }
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.draggingPenHandle && this.penDragAnchorIdx >= 0 && this.penDragAnchorIdx < this.penAxQ8.Count) {
+            int idx = this.penDragAnchorIdx;
+            int ax = this.penAxQ8[idx];
+            int ay = this.penAyQ8[idx];
+            int nxQ8 = dx * 256;
+            int nyQ8 = dy * 256;
+            bool altHeld = (e.modifiers & 4) != 0;
+            if (this.penDragMode == 1) {
+                // 平移已有锚点及其入/出切线手柄
+                int ddxQ8 = nxQ8 - ax;
+                int ddyQ8 = nyQ8 - ay;
+                this.penAxQ8[idx] = nxQ8;
+                this.penAyQ8[idx] = nyQ8;
+                this.penInxQ8[idx] = this.penInxQ8[idx] + ddxQ8;
+                this.penInyQ8[idx] = this.penInyQ8[idx] + ddyQ8;
+                this.penOutxQ8[idx] = this.penOutxQ8[idx] + ddxQ8;
+                this.penOutyQ8[idx] = this.penOutyQ8[idx] + ddyQ8;
+            } else if (this.penDragMode == 3 || altHeld) {
+                // Alt 断折切线：仅拉动出切线手柄，保留入切线手柄
+                this.penOutxQ8[idx] = nxQ8;
+                this.penOutyQ8[idx] = nyQ8;
+            } else {
+                // 对称拉出平滑三次贝塞尔切线手柄
+                this.penOutxQ8[idx] = nxQ8;
+                this.penOutyQ8[idx] = nyQ8;
+                this.penInxQ8[idx] = 2 * ax - nxQ8;
+                this.penInyQ8[idx] = 2 * ay - nyQ8;
+            }
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.draggingClone && this.doc != null && this.cloneSrcFlatPtr != 0) {
+            int radius = Math.Max(1, this.state.brushSize / 2);
+            int flow = Math.Max(1, Math.Min(255, this.state.brushOpacity * 255 / 100));
+            int sx0 = this.strokePrevDocX;
+            int sy0 = this.strokePrevDocY;
+            this.doc.PaintCloneStampStroke(
+                this.cloneSrcFlatPtr, sx0, sy0, dx, dy,
+                this.cloneStrokeOffX, this.cloneStrokeOffY,
+                radius, this.state.brushHardness * 10, flow);
+            int dirtyX0 = Math.Min(sx0, dx) - radius - 2;
+            int dirtyY0 = Math.Min(sy0, dy) - radius - 2;
+            int dirtyX1 = Math.Max(sx0, dx) + radius + 2;
+            int dirtyY1 = Math.Max(sy0, dy) + radius + 2;
+            this.strokePrevDocX = dx;
+            this.strokePrevDocY = dy;
+            this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
+        } else if (this.draggingGradient) {
+            this.gradX1 = dx;
+            this.gradY1 = dy;
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.draggingMarquee) {
+            int x0 = Math.Min(this.dragStartMouseX, dx);
+            int y0 = Math.Min(this.dragStartMouseY, dy);
+            int x1 = Math.Max(this.dragStartMouseX, dx);
+            int y1 = Math.Max(this.dragStartMouseY, dy);
+            this.marqueeDragX = Math.Max(0, x0);
+            this.marqueeDragY = Math.Max(0, y0);
+            this.marqueeDragW = Math.Max(1, Math.Min(this.state.docWidth, x1) - this.marqueeDragX);
+            this.marqueeDragH = Math.Max(1, Math.Min(this.state.docHeight, y1) - this.marqueeDragY);
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.draggingLasso) {
+            int nPts = this.lassoXs.Count;
+            if (nPts == 0 || Math.Abs(this.lassoXs[nPts - 1] - dx) + Math.Abs(this.lassoYs[nPts - 1] - dy) >= 3) {
+                this.lassoXs.Add(dx);
+                this.lassoYs.Add(dy);
+            }
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.draggingCrop) {
+            int x0 = Math.Min(this.dragStartMouseX, dx);
+            int y0 = Math.Min(this.dragStartMouseY, dy);
+            int x1 = Math.Max(this.dragStartMouseX, dx);
+            int y1 = Math.Max(this.dragStartMouseY, dy);
+            this.state.cropX = Math.Max(0, x0);
+            this.state.cropY = Math.Max(0, y0);
+            this.state.cropW = Math.Max(1, Math.Min(this.state.docWidth, x1) - this.state.cropX);
+            this.state.cropH = Math.Max(1, Math.Min(this.state.docHeight, y1) - this.state.cropY);
+            if (a != null) { a.RequestRedraw(); }
+        } else if (this.draggingEyedropper && this.doc != null && this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
+            int picked = this.doc.ReadCompositePixel(dx, dy, this.compositeBuffer.Pixels);
+            if ((picked & 0xFF000000) != 0) {
+                this.state.fgColor = picked;
+                this.NotifyMutated();
+            }
+        } else if (a != null) {
+            a.RequestRedraw();
+        }
+        if (this.state != null) {
+            if (this.doc != null && this.compositeBuffer != null && !this.compositeBuffer.IsEmpty
+                && dx >= 0 && dy >= 0 && dx < this.doc.width && dy < this.doc.height) {
+                this.state.hoverColor = this.doc.ReadCompositePixel(dx, dy, this.compositeBuffer.Pixels);
+                this.state.hoverValid = true;
+            } else {
+                this.state.hoverValid = false;
+            }
+        }
+        this.NotifyStatus();
+    }
+
+    public override void OnPointerUp(RoutedEventArgs e) {
+        base.OnPointerUp(e);
+        if (this.draggingNewGuide && this.doc != null) {
+            int lim = this.draggingNewGuideVertical ? this.doc.width : this.doc.height;
+            if (this.draggingNewGuidePos >= 0 && this.draggingNewGuidePos <= lim) {
+                this.doc.AddGuide(this.draggingNewGuideVertical, this.draggingNewGuidePos);
+            }
+            this.draggingNewGuide = false;
+            App aG = this.FindApp();
+            if (aG != null) {
+                aG.ReleasePointerCapture();
+                aG.RequestRedraw();
+            }
+            this.NotifyStatus();
+            return;
+        }
+        if (this.draggingMove && this.doc != null) {
+            this.ReleaseMovePreviewBuffers();
+            if (this.moveDeltaX != 0 || this.moveDeltaY != 0) {
+                this.doc.TranslateActiveLayer(this.moveDeltaX, this.moveDeltaY);
+                this.CompositeRefresh();
+                this.NotifyMutated();
+            }
+            this.moveDeltaX = 0;
+            this.moveDeltaY = 0;
+        } else if (this.draggingStroke && this.doc != null) {
+            string label = this.state.activeTool == PsToolId.Eraser() ? "橡皮擦" : "画笔描边";
+            this.doc.CommitHistory(label, false);
+            this.NotifyMutated();
+        } else if (this.draggingSpotHeal && this.doc != null) {
+            this.ReleaseSpotHealBuffers();
+            this.doc.CommitHistory("污点修复", false);
+            this.NotifyMutated();
+        } else if (this.draggingDodgeBurn && this.doc != null) {
+            string dbLabel = this.state.dodgeBurnMode == 0 ? "减淡提亮" : "加深压暗";
+            this.doc.CommitHistory(dbLabel, false);
+            this.NotifyMutated();
+        } else if (this.draggingSponge && this.doc != null) {
+            string spLabel = this.state.spongeSaturate ? "海绵加色" : "海绵去色";
+            this.doc.CommitHistory(spLabel, false);
+            this.NotifyMutated();
+        } else if (this.draggingRetouch && this.doc != null) {
+            this.ReleaseRetouchBuffer();
+            string rtLabel = this.state.retouchMode == 1 ? "局部锐化画笔" : (this.state.retouchMode == 2 ? "涂抹工具" : "局部模糊画笔");
+            this.doc.CommitHistory(rtLabel, false);
+            this.NotifyMutated();
+        } else if (this.draggingLiquify && this.doc != null) {
+            this.ReleaseLiquifyBuffer();
+            string lqLabel = this.state.liquifyMode == 1 ? "液化膨胀" : (this.state.liquifyMode == 2 ? "液化收缩" : "液化向前变形");
+            this.doc.CommitHistory(lqLabel, false);
+            this.NotifyMutated();
+        } else if (this.draggingShape && this.doc != null) {
+            int sdx = Math.Abs(this.shapeX1 - this.shapeX0);
+            int sdy = Math.Abs(this.shapeY1 - this.shapeY0);
+            if (sdx >= 2 || sdy >= 2) {
+                if (this.doc.DrawShapeOnLayer(
+                        this.shapeX0, this.shapeY0, this.shapeX1, this.shapeY1,
+                        this.state.shapeKind, this.state.shapeRadius,
+                        this.state.fgColor, this.state.bgColor,
+                        this.state.shapeStrokeWidth, this.state.shapeNewLayer)) {
+                    this.CompositeRefresh();
+                    this.NotifyMutated();
+                }
+            }
+        } else if (this.draggingClone && this.doc != null) {
+            if (this.cloneSrcFlatPtr != 0) {
+                NativeMemory.Free(this.cloneSrcFlatPtr);
+                this.cloneSrcFlatPtr = 0;
+            }
+            this.doc.CommitHistory("仿制图章", false);
+            this.NotifyMutated();
+        } else if (this.draggingGradient && this.doc != null) {
+            if (this.doc.ApplyGradientActiveLayer(
+                    this.gradX0, this.gradY0, this.gradX1, this.gradY1,
+                    this.state.fgColor, this.state.bgColor, this.state.gradientMode)) {
+                this.CompositeRefresh();
+                this.NotifyMutated();
+            }
+        } else if (this.draggingMarquee && this.doc != null) {
+            if (this.marqueeDragW >= 2 && this.marqueeDragH >= 2) {
+                int cnt = this.state.activeTool == PsToolId.EllipseMarquee()
+                    ? this.doc.SelectEllipseOp(this.marqueeDragX, this.marqueeDragY, this.marqueeDragW, this.marqueeDragH, this.dragSelectionOp)
+                    : this.doc.SelectRectOp(this.marqueeDragX, this.marqueeDragY, this.marqueeDragW, this.marqueeDragH, this.dragSelectionOp);
+                if (cnt > 0 && this.doc.hasSelection) {
+                    List<int> box = this.doc.SelectionBounds();
+                    this.state.hasSelection = true;
+                    this.state.selX = box[0];
+                    this.state.selY = box[1];
+                    this.state.selW = box[2];
+                    this.state.selH = box[3];
+                    this.MarkSelectionDirty();
+                } else {
+                    this.ClearSelection();
+                }
+            } else if (this.dragSelectionOp == 0) {
+                this.ClearSelection();
+            }
+        } else if (this.draggingLasso && this.doc != null) {
+            int cnt = this.doc.SelectPolygonOp(this.lassoXs, this.lassoYs, this.dragSelectionOp);
+            if (cnt > 0 && this.doc.hasSelection) {
+                List<int> box = this.doc.SelectionBounds();
+                this.state.hasSelection = true;
+                this.state.selX = box[0];
+                this.state.selY = box[1];
+                this.state.selW = box[2];
+                this.state.selH = box[3];
+                this.MarkSelectionDirty();
+            } else {
+                this.ClearSelection();
+            }
+            this.lassoXs.Clear();
+            this.lassoYs.Clear();
+        } else if (this.draggingCrop) {
+            if (this.state.cropW < 16 || this.state.cropH < 16) {
+                this.state.cropPending = false;
+            }
+        } else if (this.draggingEyedropper) {
+            if (this.state != null) {
+                this.state.RecordRecentColor(this.state.fgColor);
+            }
+            this.NotifyMutated();
+        }
+        this.draggingPan = false;
+        this.draggingStroke = false;
+        this.draggingSpotHeal = false;
+        this.draggingRetouch = false;
+        this.draggingLiquify = false;
+        this.draggingShape = false;
+        this.draggingPenHandle = false;
+        this.penDragAnchorIdx = -1;
+        this.penDragMode = 0;
+        this.draggingDodgeBurn = false;
+        this.draggingSponge = false;
+        this.draggingNewGuide = false;
+        this.draggingClone = false;
+        this.draggingGradient = false;
+        this.draggingMarquee = false;
+        this.draggingMove = false;
+        this.draggingTransformMove = false;
+        this.draggingTransformCorner = 0;
+        this.draggingTransformRotate = false;
+        this.draggingLasso = false;
+        this.draggingCrop = false;
+        this.draggingEyedropper = false;
+        App a = this.FindApp();
+        if (a != null) {
+            a.ReleasePointerCapture();
+        }
+        this.NotifyStatus();
+    }
+
+    public override void OnPointerLeave(RoutedEventArgs e) {
+        base.OnPointerLeave(e);
+        this.state.cursorInside = false;
+        this.state.hoverValid = false;
+        this.NotifyStatus();
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    public override void OnWheel(RoutedEventArgs e) {
+        base.OnWheel(e);
+        int oldZoom = Math.Max(1, this.state.zoomPercent);
+        int step = oldZoom >= 200 ? 25 : 10;
+        int next = e.delta > 0 ? oldZoom + step : oldZoom - step;
+        if (next < 10) { next = 10; }
+        if (next > 800) { next = 800; }
+        if (next == oldZoom) { return; }
+
+        // 以鼠标当前光标所在画布像素为锚点缩放，保持光标下像素不漂移
+        int oldOx = this.DocOriginX();
+        int oldOy = this.DocOriginY();
+        double docFx = (double)(e.x - oldOx) * 100.0 / (double)oldZoom;
+        double docFy = (double)(e.y - oldOy) * 100.0 / (double)oldZoom;
+
+        this.state.zoomPercent = next;
+        int newOxNoPan = this.DocOriginX() - this.panX;
+        int newOyNoPan = this.DocOriginY() - this.panY;
+        this.panX = e.x - newOxNoPan - (int)(docFx * (double)next / 100.0 + 0.5);
+        this.panY = e.y - newOyNoPan - (int)(docFy * (double)next / 100.0 + 0.5);
+
+        this.NotifyStatus();
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+}

@@ -1,0 +1,246 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+// 128x128 瓦片像素缓冲区：采用显式引用计数实现 Copy-On-Write (COW) 与确定性 NativeMemory 释放。
+public class PsTileBuffer {
+    public nint ptr;
+    public int sizeBytes;
+    public int shareCount;
+
+    public PsTileBuffer(int tileSize) {
+        this.sizeBytes = tileSize * tileSize * 4;
+        this.ptr = NativeMemory.Alloc(this.sizeBytes);
+        NativeMemory.Fill(this.ptr, 0, this.sizeBytes);
+        this.shareCount = 1;
+    }
+
+    public void Retain() {
+        if (this.ptr != 0) {
+            this.shareCount = this.shareCount + 1;
+        }
+    }
+
+    public void Release() {
+        if (this.ptr == 0) { return; }
+        this.shareCount = this.shareCount - 1;
+        if (this.shareCount <= 0) {
+            NativeMemory.Free(this.ptr);
+            this.ptr = 0;
+            this.shareCount = 0;
+        }
+    }
+
+    public PsTileBuffer CloneCopy(int tileSize) {
+        PsTileBuffer copy = new PsTileBuffer(tileSize);
+        if (this.ptr != 0 && copy.ptr != 0) {
+            NativeMemory.Copy(copy.ptr, this.ptr, this.sizeBytes);
+        }
+        return copy;
+    }
+}
+
+// 灰度图层蒙版缓冲区：采用显式引用计数实现 COW 与确定性 NativeMemory 释放。
+public class PsMaskBuffer {
+    public nint ptr;
+    public int bytes;
+    public int shareCount;
+
+    public PsMaskBuffer(int bytes, byte fillVal) {
+        this.bytes = bytes;
+        this.ptr = NativeMemory.Alloc(bytes);
+        if (this.ptr != 0) {
+            NativeMemory.Fill(this.ptr, fillVal, bytes);
+        }
+        this.shareCount = 1;
+    }
+
+    public void Retain() {
+        if (this.ptr != 0) {
+            this.shareCount = this.shareCount + 1;
+        }
+    }
+
+    public void Release() {
+        if (this.ptr == 0) { return; }
+        this.shareCount = this.shareCount - 1;
+        if (this.shareCount <= 0) {
+            NativeMemory.Free(this.ptr);
+            this.ptr = 0;
+            this.shareCount = 0;
+        }
+    }
+
+    public PsMaskBuffer CloneCopy() {
+        PsMaskBuffer copy = new PsMaskBuffer(this.bytes, (byte)255);
+        if (this.ptr != 0 && copy.ptr != 0) {
+            NativeMemory.Copy(copy.ptr, this.ptr, this.bytes);
+        }
+        return copy;
+    }
+}
+
+public delegate bool PsTextRasterizeCb(nint dstArgb, int w, int h, PsTileLayer layer);
+
+// 智能对象共享原图载荷（COW 引用计数，Undo/Redo 快照零像素拷贝且自动释放零泄漏）。
+public class PsSmartSource {
+    public nint ptr;
+    public int width;
+    public int height;
+    public int shareCount;
+
+    public PsSmartSource(int w, int h) {
+        this.width = w;
+        this.height = h;
+        int bytes = w * h * 4;
+        this.ptr = bytes > 0 ? NativeMemory.Alloc(bytes) : 0;
+        if (this.ptr != 0) {
+            NativeMemory.Fill(this.ptr, 0, bytes);
+        }
+        this.shareCount = 1;
+    }
+
+    public void Retain() {
+        this.shareCount = this.shareCount + 1;
+    }
+
+    public void Release() {
+        this.shareCount = this.shareCount - 1;
+        if (this.shareCount <= 0 && this.ptr != 0) {
+            NativeMemory.Free(this.ptr);
+            this.ptr = 0;
+        }
+    }
+}
+
+public class PsGroupKind {
+    public static int None() { return 0; }
+    public static int Start() { return 1; }
+    public static int End() { return 2; }
+}
+
+public class PsColorSpace {
+    public static int Srgb() { return 0; }
+    public static int DisplayP3() { return 1; }
+    public static int AdobeRgb() { return 2; }
+    public static string Label(int cs) {
+        if (cs == 1) { return "Display P3"; }
+        if (cs == 2) { return "Adobe RGB (1998)"; }
+        return "sRGB IEC61966-2.1";
+    }
+}
+
+public class PsAdjKind {
+    public static int None() { return 0; }
+    public static int Color() { return 1; }
+    public static int Hsl() { return 2; }
+    public static int Invert() { return 3; }
+    public static int BlackWhite() { return 4; }
+    public static int Threshold() { return 5; }
+    public static int Exposure() { return 6; }
+    public static int Vibrance() { return 7; }
+    public static int ColorBalance() { return 8; }
+    public static int Posterize() { return 9; }
+    public static int PhotoFilter() { return 10; }
+    public static int GradientMap() { return 11; }
+    public static int MaxKind() { return 11; }
+
+    public static string Label(int kind) {
+        if (kind == 1) { return "色彩/明暗"; }
+        if (kind == 2) { return "HSL 色相"; }
+        if (kind == 3) { return "反相"; }
+        if (kind == 4) { return "黑白"; }
+        if (kind == 5) { return "阈值"; }
+        if (kind == 6) { return "曝光度"; }
+        if (kind == 7) { return "自然饱和度"; }
+        if (kind == 8) { return "色彩平衡"; }
+        if (kind == 9) { return "色调分离"; }
+        if (kind == 10) { return "照片滤镜"; }
+        if (kind == 11) { return "渐变映射"; }
+        return "像素";
+    }
+}
+
+// 历史快照：保存整套图层的 COW 引用与选区/活动层状态。
+public class PsDocSnapshot {
+    public string actionName;
+    public bool isAi;
+    public int activeLayerIndex;
+    public List<PsTileLayer> layers;
+
+    public PsDocSnapshot(string actionName, bool isAi, int activeLayerIndex, List<PsTileLayer> srcLayers) {
+        this.actionName = actionName;
+        this.isAi = isAi;
+        this.activeLayerIndex = activeLayerIndex;
+        this.layers = new List<PsTileLayer>();
+        for (int i = 0; i < srcLayers.Count; i = i + 1) {
+            this.layers.Add(srcLayers[i].CloneShallow());
+        }
+    }
+
+    public void Dispose() {
+        if (this.layers == null) { return; }
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            this.layers[i].Dispose();
+        }
+        this.layers.Clear();
+    }
+}
+
+// 独立 Alpha 通道（保存/载入选区与 ZPS2 CH01 持久化）。
+public class PsAlphaChannel {
+    public string name;
+    public int width;
+    public int height;
+    public nint mask; // width * height 字节掩码
+
+    public PsAlphaChannel(string name, int width, int height) {
+        this.name = (name != null && name != "") ? name : "Alpha 1";
+        this.width = width;
+        this.height = height;
+        int bytes = width * height;
+        this.mask = bytes > 0 ? NativeMemory.Alloc(bytes) : 0;
+        if (this.mask != 0) {
+            NativeMemory.Fill(this.mask, 0, bytes);
+        }
+    }
+
+    public void Dispose() {
+        if (this.mask != 0) {
+            NativeMemory.Free(this.mask);
+            this.mask = 0;
+        }
+    }
+}
+
+// 独立命名矢量路径（保存/转选区/描边路径与 ZPS2 PA01 持久化）。
+public class PsSavedPath {
+    public string name;
+    public List<int> xs;
+    public List<int> ys;
+    public bool closed;
+
+    public PsSavedPath(string name, List<int> xs, List<int> ys, bool closed) {
+        this.name = (name != null && name != "") ? name : "工作路径";
+        this.xs = new List<int>();
+        this.ys = new List<int>();
+        int n = (xs != null && ys != null) ? Math.Min(xs.Count, ys.Count) : 0;
+        for (int i = 0; i < n; i = i + 1) {
+            this.xs.Add(xs[i]);
+            this.ys.Add(ys[i]);
+        }
+        this.closed = closed;
+    }
+}
+
+// 水平/垂直参考线（磁吸对齐与 ZPS2 GD01 持久化）。
+public class PsGuide {
+    public bool isVertical;
+    public int posPx;
+
+    public PsGuide(bool isVertical, int posPx) {
+        this.isVertical = isVertical;
+        this.posPx = posPx;
+    }
+}

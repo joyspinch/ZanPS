@@ -1,0 +1,601 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+public partial class PsTileDocument {
+    public void PaintCloneStampDab(nint srcFlat, int dstX, int dstY, int offX, int offY, int radius, int hardness, int flow) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || srcFlat == 0 || radius <= 0) { return; }
+        int ts = this.tileSize;
+        int w = this.width;
+        int h = this.height;
+        int x0 = Math.Max(0, dstX - radius - 1);
+        int y0 = Math.Max(0, dstY - radius - 1);
+        int x1 = Math.Min(w - 1, dstX + radius + 1);
+        int y1 = Math.Min(h - 1, dstY + radius + 1);
+        if (x1 < x0 || y1 < y0) { return; }
+
+        double r = (double)radius;
+        double r2 = r * r;
+        double hard = (double)Math.Max(0, Math.Min(1000, hardness)) / 1000.0;
+        double innerR = r * hard;
+        double feather = r - innerR;
+        int flowC = Math.Max(1, Math.Min(255, flow));
+
+        Span<int> srcSpan = new Span<int>(srcFlat, w * h);
+        bool hasSel = this.hasSelection && this.selectionMask != 0;
+        Span<byte> selSpan = hasSel ? new Span<byte>(this.selectionMask, w * h) : new Span<byte>(srcFlat, 1);
+
+        int tx0 = x0 / ts;
+        int ty0 = y0 / ts;
+        int tx1 = x1 / ts;
+        int ty1 = y1 / ts;
+
+        for (int ty = ty0; ty <= ty1; ty = ty + 1) {
+            int tileY0 = ty * ts;
+            int py0 = Math.Max(y0, tileY0);
+            int py1 = Math.Min(y1, tileY0 + ts - 1);
+            for (int tx = tx0; tx <= tx1; tx = tx + 1) {
+                if (layer.alphaLocked && layer.GetTile(tx, ty) == null) { continue; }
+                PsTileBuffer tile = layer.EnsureWritableTile(tx, ty);
+                if (tile == null || tile.ptr == 0) { continue; }
+                Span<int> tPx = new Span<int>(tile.ptr, ts * ts);
+                int tileX0 = tx * ts;
+                int px0 = Math.Max(x0, tileX0);
+                int px1 = Math.Min(x1, tileX0 + ts - 1);
+
+                for (int py = py0; py <= py1; py = py + 1) {
+                    int sy = py + offY;
+                    if (sy < 0 || sy >= h) { continue; }
+                    double dy = (double)(py - dstY);
+                    double dy2 = dy * dy;
+                    int dstRow = (py - tileY0) * ts;
+                    int srcRow = sy * w;
+                    int selRow = py * w;
+                    for (int px = px0; px <= px1; px = px + 1) {
+                        int sx = px + offX;
+                        if (sx < 0 || sx >= w) { continue; }
+                        double dx = (double)(px - dstX);
+                        double d2 = dx * dx + dy2;
+                        if (d2 >= r2) { continue; }
+
+                        int sp = srcSpan[srcRow + sx];
+                        int sa = (sp >> 24) & 255;
+                        if (sa == 0) { continue; }
+
+                        double cov = 1.0;
+                        if (feather > 0.001) {
+                            double dist = Math.Sqrt(d2);
+                            if (dist > innerR) {
+                                double t = (dist - innerR) / feather;
+                                if (t >= 1.0) { continue; }
+                                cov = 1.0 - (t * t * (3.0 - 2.0 * t));
+                            }
+                        }
+                        int eff = (int)(cov * (double)flowC + 0.5);
+                        if (hasSel) {
+                            int sv = selSpan[selRow + px] & 255;
+                            if (sv == 0) { continue; }
+                            eff = eff * sv / 255;
+                        }
+                        if (eff <= 0) { continue; }
+
+                        int idx = dstRow + (px - tileX0);
+                        int dp = tPx[idx];
+                        int da = (dp >> 24) & 255;
+                        if (layer.alphaLocked) {
+                            if (da == 0) { continue; }
+                            eff = eff * da / 255;
+                            if (eff <= 0) { continue; }
+                        }
+
+                        int effA = sa * eff / 255;
+                        if (effA <= 0) { continue; }
+                        int invA = 255 - effA;
+                        int sr = (sp >> 16) & 255;
+                        int sg = (sp >> 8) & 255;
+                        int sb = sp & 255;
+                        int dr = (dp >> 16) & 255;
+                        int dg = (dp >> 8) & 255;
+                        int db = dp & 255;
+                        int outR = (sr * effA + dr * invA + 127) / 255;
+                        int outG = (sg * effA + dg * invA + 127) / 255;
+                        int outB = (sb * effA + db * invA + 127) / 255;
+                        int outA = layer.alphaLocked ? da : Math.Min(255, effA + (da * invA + 127) / 255);
+                        tPx[idx] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
+                    }
+                }
+            }
+        }
+    }
+
+    public void PaintCloneStampStroke(nint srcFlat, int x0, int y0, int x1, int y1, int offX, int offY, int radius, int hardness, int flow) {
+        int dx = x1 - x0;
+        int dy = y1 - y0;
+        int ax = dx < 0 ? 0 - dx : dx;
+        int ay = dy < 0 ? 0 - dy : dy;
+        int dist = ax > ay ? ax : ay;
+        int step = Math.Max(1, radius / 2);
+        if (dist <= step) {
+            this.PaintCloneStampDab(srcFlat, x1, y1, offX, offY, radius, hardness, flow);
+            return;
+        }
+        int steps = dist / step + 1;
+        for (int i = 0; i <= steps; i = i + 1) {
+            int px = x0 + dx * i / steps;
+            int py = y0 + dy * i / steps;
+            this.PaintCloneStampDab(srcFlat, px, py, offX, offY, radius, hardness, flow);
+        }
+    }
+
+    public bool ApplyGradientActiveLayer(int x0, int y0, int x1, int y1, int color0, int color1, int mode) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null) { return false; }
+        double vx = (double)(x1 - x0);
+        double vy = (double)(y1 - y0);
+        double len2 = vx * vx + vy * vy;
+        if (len2 < 2.0) { return false; }
+        double len = Math.Sqrt(len2);
+
+        int w = this.width;
+        int h = this.height;
+        int total = w * h;
+        bool hasSel = this.hasSelection && this.selectionMask != 0;
+
+        if (layer.editingMask && layer.maskBuf != null) {
+            PsMaskBuffer mb = layer.EnsureWritableMask(w, h);
+            if (mb == null || mb.ptr == 0) { return false; }
+            Span<byte> mask = new Span<byte>(mb.ptr, total);
+            Span<byte> sel = hasSel ? new Span<byte>(this.selectionMask, total) : new Span<byte>(mb.ptr, 1);
+            for (int y = 0; y < h; y = y + 1) {
+                int row = y * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    if (hasSel && (sel[row + x] & 255) == 0) { continue; }
+                    double t = 0.0;
+                    if (mode == 1) {
+                        double dx = (double)(x - x0);
+                        double dy = (double)(y - y0);
+                        t = Math.Sqrt(dx * dx + dy * dy) / len;
+                    } else {
+                        t = ((double)(x - x0) * vx + (double)(y - y0) * vy) / len2;
+                    }
+                    if (t < 0.0) { t = 0.0; }
+                    if (t > 1.0) { t = 1.0; }
+                    int v = (int)((1.0 - t) * 255.0 + 0.5);
+                    if (hasSel) {
+                        int sv = sel[row + x] & 255;
+                        int cur = mask[row + x] & 255;
+                        v = (v * sv + cur * (255 - sv) + 127) / 255;
+                    }
+                    mask[row + x] = (byte)Math.Max(0, Math.Min(255, v));
+                }
+            }
+            this.CommitHistory("蒙版渐变", false);
+            return true;
+        }
+        if (layer.IsAdjustment()) { return false; }
+
+        nint flat = NativeMemory.Alloc(total * 4);
+        if (flat == 0) { return false; }
+        this.MaterializeLayer(layer, flat);
+        Span<int> px = new Span<int>(flat, total);
+        Span<byte> selSpan = hasSel ? new Span<byte>(this.selectionMask, total) : new Span<byte>(flat, 1);
+
+        int a0 = (color0 >> 24) & 255;
+        int r0 = (color0 >> 16) & 255;
+        int g0 = (color0 >> 8) & 255;
+        int b0 = color0 & 255;
+
+        int effC1 = mode == 1 ? (color0 & 0x00FFFFFF) : color1;
+        int a1 = (effC1 >> 24) & 255;
+        int r1 = (effC1 >> 16) & 255;
+        int g1 = (effC1 >> 8) & 255;
+        int b1 = effC1 & 255;
+
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                int idx = row + x;
+                int sv = hasSel ? (selSpan[idx] & 255) : 255;
+                if (sv == 0) { continue; }
+                int dp = px[idx];
+                int da = (dp >> 24) & 255;
+                if (layer.alphaLocked && da == 0) { continue; }
+
+                double t = 0.0;
+                if (mode == 1) {
+                    double dx = (double)(x - x0);
+                    double dy = (double)(y - y0);
+                    t = Math.Sqrt(dx * dx + dy * dy) / len;
+                } else {
+                    t = ((double)(x - x0) * vx + (double)(y - y0) * vy) / len2;
+                }
+                if (t < 0.0) { t = 0.0; }
+                if (t > 1.0) { t = 1.0; }
+                double omt = 1.0 - t;
+                int sa = (int)((double)a0 * omt + (double)a1 * t + 0.5);
+                int sr = (int)((double)r0 * omt + (double)r1 * t + 0.5);
+                int sg = (int)((double)g0 * omt + (double)g1 * t + 0.5);
+                int sb = (int)((double)b0 * omt + (double)b1 * t + 0.5);
+
+                int effA = sa * sv / 255;
+                if (layer.alphaLocked) { effA = effA * da / 255; }
+                if (effA <= 0) { continue; }
+                int invA = 255 - effA;
+                int dr = (dp >> 16) & 255;
+                int dg = (dp >> 8) & 255;
+                int db = dp & 255;
+                int outR = (sr * effA + dr * invA + 127) / 255;
+                int outG = (sg * effA + dg * invA + 127) / 255;
+                int outB = (sb * effA + db * invA + 127) / 255;
+                int outA = layer.alphaLocked ? da : Math.Min(255, effA + (da * invA + 127) / 255);
+                px[idx] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
+            }
+        }
+        this.CommitLayerFromBuffer(layer, flat);
+        NativeMemory.Free(flat);
+        this.CommitHistory(mode == 1 ? "径向渐变" : "线性渐变", false);
+        return true;
+    }
+
+    nint GetTileMaskSliceScratch(int tx, int ty) {
+        if (!this.hasSelection || this.selectionMask == 0) { return 0; }
+        int ts = this.tileSize;
+        if (this.scratchTileMask == 0) {
+            this.scratchTileMask = NativeMemory.Alloc(ts * ts);
+        }
+        if (this.scratchTileMask == 0) { return 0; }
+        NativeMemory.Fill(this.scratchTileMask, 0, ts * ts);
+        int gx0 = tx * ts;
+        int gy0 = ty * ts;
+        int copyW = Math.Min(ts, this.width - gx0);
+        int copyH = Math.Min(ts, this.height - gy0);
+        if (copyW > 0 && copyH > 0) {
+            nint srcPtr = this.selectionMask + (nint)(gy0 * this.width + gx0);
+            NativeMemory.Copy2D(this.scratchTileMask, ts, srcPtr, this.width, copyW, copyH);
+        }
+        return this.scratchTileMask;
+    }
+
+    // 仅在必要时切片抽取某个 128x128 瓦片的选区掩码（调用方负责 Free）。
+    nint AllocTileMaskSlice(int tx, int ty) {
+        if (!this.hasSelection || this.selectionMask == 0) { return 0; }
+        int ts = this.tileSize;
+        nint slice = NativeMemory.Alloc(ts * ts);
+        NativeMemory.Fill(slice, 0, ts * ts);
+        int gx0 = tx * ts;
+        int gy0 = ty * ts;
+        int copyW = Math.Min(ts, this.width - gx0);
+        int copyH = Math.Min(ts, this.height - gy0);
+        if (copyW > 0 && copyH > 0) {
+            nint srcPtr = this.selectionMask + (nint)(gy0 * this.width + gx0);
+            NativeMemory.Copy2D(slice, ts, srcPtr, this.width, copyW, copyH);
+        }
+        return slice;
+    }
+
+    nint SliceLayerMaskScratch(PsTileLayer layer, int tx, int ty) {
+        if (layer == null || !layer.maskEnabled || layer.maskBuf == null || layer.maskBuf.ptr == 0) {
+            return 0;
+        }
+        int ts = this.tileSize;
+        if (this.scratchLayerMask == 0) {
+            this.scratchLayerMask = NativeMemory.Alloc(ts * ts);
+        }
+        if (this.scratchLayerMask == 0) { return 0; }
+        NativeMemory.Fill(this.scratchLayerMask, 0, ts * ts);
+        int gx0 = tx * ts;
+        int gy0 = ty * ts;
+        int copyW = Math.Min(ts, this.width - gx0);
+        int copyH = Math.Min(ts, this.height - gy0);
+        if (copyW > 0 && copyH > 0) {
+            nint srcPtr = layer.maskBuf.ptr + (nint)(gy0 * this.width + gx0);
+            NativeMemory.Copy2D(this.scratchLayerMask, ts, srcPtr, this.width, copyW, copyH);
+        }
+        return this.scratchLayerMask;
+    }
+
+    public bool AddLayerMaskActiveLayer() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null) { return false; }
+        if (layer.maskBuf != null) {
+            layer.maskEnabled = true;
+            layer.editingMask = true;
+            return true;
+        }
+        PsMaskBuffer mb = layer.EnsureWritableMask(this.width, this.height);
+        if (mb == null || mb.ptr == 0) { return false; }
+        if (this.hasSelection && this.selectionMask != 0) {
+            NativeMemory.Copy(mb.ptr, this.selectionMask, this.width * this.height);
+        } else {
+            NativeMemory.Fill(mb.ptr, (byte)255, this.width * this.height);
+        }
+        layer.maskEnabled = true;
+        layer.editingMask = true;
+        this.CommitHistory("添加图层蒙版", false);
+        return true;
+    }
+
+    public bool RemoveLayerMaskActiveLayer() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.maskBuf == null) { return false; }
+        layer.maskBuf.Release();
+        layer.maskBuf = null;
+        layer.editingMask = false;
+        this.CommitHistory("删除图层蒙版", false);
+        return true;
+    }
+
+    public bool ToggleEditMaskActiveLayer() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.maskBuf == null) { return false; }
+        layer.editingMask = !layer.editingMask;
+        return true;
+    }
+
+    public bool ToggleMaskEnabledActiveLayer() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.maskBuf == null) { return false; }
+        layer.maskEnabled = !layer.maskEnabled;
+        this.CommitHistory(layer.maskEnabled ? "启用图层蒙版" : "停用图层蒙版", false);
+        return true;
+    }
+
+    public bool ToggleAlphaLockActiveLayer() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null) { return false; }
+        layer.alphaLocked = !layer.alphaLocked;
+        this.CommitHistory(layer.alphaLocked ? "锁定透明像素" : "解锁透明像素", false);
+        return true;
+    }
+
+    public bool SetLayerEffectsActiveLayer(
+        bool shadowEn, int shadowColor, int shadowOp, int offX, int offY, int blur,
+        bool strokeEn, int strokeColor, int strokeSize, int strokeOp) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        layer.fxShadowEnabled = shadowEn;
+        layer.fxShadowColor = shadowColor;
+        layer.fxShadowOpacity = Math.Max(0, Math.Min(100, shadowOp));
+        layer.fxShadowOffX = Math.Max(-64, Math.Min(64, offX));
+        layer.fxShadowOffY = Math.Max(-64, Math.Min(64, offY));
+        layer.fxShadowBlur = Math.Max(0, Math.Min(48, blur));
+        layer.fxStrokeEnabled = strokeEn;
+        layer.fxStrokeColor = strokeColor;
+        layer.fxStrokeSize = Math.Max(1, Math.Min(24, strokeSize));
+        layer.fxStrokeOpacity = Math.Max(0, Math.Min(100, strokeOp));
+        this.CommitHistory("图层样式 (fx)", false);
+        return true;
+    }
+
+    public bool SetLayerAdvancedBlendActiveLayer(int fillOp, int srcLo, int srcHi, int dstLo, int dstHi, int feather) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null) { return false; }
+        layer.fillOpacity = Math.Max(0, Math.Min(100, fillOp));
+        layer.blendIfSrcLo = Math.Max(0, Math.Min(255, srcLo));
+        layer.blendIfSrcHi = Math.Max(layer.blendIfSrcLo, Math.Min(255, srcHi));
+        layer.blendIfDstLo = Math.Max(0, Math.Min(255, dstLo));
+        layer.blendIfDstHi = Math.Max(layer.blendIfDstLo, Math.Min(255, dstHi));
+        layer.blendIfFeather = Math.Max(0, Math.Min(128, feather));
+        this.CommitHistory("高级混合 (Fill/BlendIf)", false);
+        return true;
+    }
+
+    public bool SetLayerFxExtraActiveLayer(
+        bool glowEn, int glowColor, int glowOp, int glowRadius,
+        bool innerEn, int innerColor, int innerOp, int innerOffX, int innerOffY, int innerBlur,
+        bool overlayEn, int overlayColor, int overlayOp) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment()) { return false; }
+        layer.fxGlowEnabled = glowEn;
+        layer.fxGlowColor = glowColor;
+        layer.fxGlowOpacity = Math.Max(0, Math.Min(100, glowOp));
+        layer.fxGlowRadius = Math.Max(0, Math.Min(48, glowRadius));
+        layer.fxInnerShadowEnabled = innerEn;
+        layer.fxInnerShadowColor = innerColor;
+        layer.fxInnerShadowOpacity = Math.Max(0, Math.Min(100, innerOp));
+        layer.fxInnerShadowOffX = Math.Max(-64, Math.Min(64, innerOffX));
+        layer.fxInnerShadowOffY = Math.Max(-64, Math.Min(64, innerOffY));
+        layer.fxInnerShadowBlur = Math.Max(0, Math.Min(48, innerBlur));
+        layer.fxColorOverlayEnabled = overlayEn;
+        layer.fxColorOverlayColor = overlayColor;
+        layer.fxColorOverlayOpacity = Math.Max(0, Math.Min(100, overlayOp));
+        this.CommitHistory("图层扩展样式 (fx)", false);
+        return true;
+    }
+
+    void PaintMaskDab(PsTileLayer layer, int cx, int cy, int radius, int hardness, int flow, bool isEraser) {
+        if (layer == null || radius <= 0) { return; }
+        PsMaskBuffer mb = layer.EnsureWritableMask(this.width, this.height);
+        if (mb == null || mb.ptr == 0) { return; }
+        int x0 = Math.Max(0, cx - radius - 1);
+        int y0 = Math.Max(0, cy - radius - 1);
+        int x1 = Math.Min(this.width - 1, cx + radius + 1);
+        int y1 = Math.Min(this.height - 1, cy + radius + 1);
+        if (x1 < x0 || y1 < y0) { return; }
+
+        double r = (double)radius;
+        double r2 = r * r;
+        double hard = (double)Math.Max(0, Math.Min(1000, hardness)) / 1000.0;
+        double innerR = r * hard;
+        double feather = r - innerR;
+        int flowC = Math.Max(1, Math.Min(255, flow));
+
+        Span<byte> mask = new Span<byte>(mb.ptr, this.width * this.height);
+        Span<byte> sel = (this.hasSelection && this.selectionMask != 0)
+            ? new Span<byte>(this.selectionMask, this.width * this.height)
+            : new Span<byte>(mb.ptr, this.width * this.height);
+        bool hasSel = this.hasSelection && this.selectionMask != 0;
+
+        for (int py = y0; py <= y1; py = py + 1) {
+            double dy = (double)(py - cy);
+            double dy2 = dy * dy;
+            int row = py * this.width;
+            for (int px = x0; px <= x1; px = px + 1) {
+                double dx = (double)(px - cx);
+                double d2 = dx * dx + dy2;
+                if (d2 >= r2) { continue; }
+                double cov = 1.0;
+                if (feather > 0.001) {
+                    double dist = Math.Sqrt(d2);
+                    if (dist > innerR) {
+                        double t = (dist - innerR) / feather;
+                        if (t >= 1.0) { continue; }
+                        cov = 1.0 - (t * t * (3.0 - 2.0 * t));
+                    }
+                }
+                int eff = (int)(cov * (double)flowC + 0.5);
+                if (hasSel) {
+                    int sv = sel[row + px] & 255;
+                    if (sv == 0) { continue; }
+                    eff = eff * sv / 255;
+                }
+                if (eff <= 0) { continue; }
+                int cur = mask[row + px] & 255;
+                int next = isEraser
+                    ? (cur - cur * eff / 255)
+                    : (cur + (255 - cur) * eff / 255);
+                if (next < 0) { next = 0; }
+                if (next > 255) { next = 255; }
+                mask[row + px] = (byte)next;
+            }
+        }
+    }
+
+    public void PaintBrushDab(int cx, int cy, int radius, int hardness, int argb, int flow, bool isEraser) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || radius <= 0) { return; }
+        if (layer.editingMask && layer.maskBuf != null) {
+            // 蒙版编辑模式下：画笔(白/显露)或橡皮(黑/隐藏)直接作用于图层蒙版
+            int lum = ((argb >> 16) & 255) * 30 + ((argb >> 8) & 255) * 59 + (argb & 255) * 11;
+            bool hide = isEraser || lum < 12800;
+            this.PaintMaskDab(layer, cx, cy, radius, hardness, flow, hide);
+            return;
+        }
+        if (layer.IsAdjustment()) { return; }
+        int ts = this.tileSize;
+        int x0 = Math.Max(0, cx - radius - 1);
+        int y0 = Math.Max(0, cy - radius - 1);
+        int x1 = Math.Min(this.width - 1, cx + radius + 1);
+        int y1 = Math.Min(this.height - 1, cy + radius + 1);
+        if (x1 < x0 || y1 < y0) { return; }
+
+        int tx0 = x0 / ts;
+        int ty0 = y0 / ts;
+        int tx1 = x1 / ts;
+        int ty1 = y1 / ts;
+
+        for (int ty = ty0; ty <= ty1; ty = ty + 1) {
+            for (int tx = tx0; tx <= tx1; tx = tx + 1) {
+                if ((isEraser || layer.alphaLocked) && layer.GetTile(tx, ty) == null) { continue; }
+                PsTileBuffer tile = layer.EnsureWritableTile(tx, ty);
+                if (tile == null) { continue; }
+                int localCxQ8 = (cx - tx * ts) * 256;
+                int localCyQ8 = (cy - ty * ts) * 256;
+                nint tileMask = this.GetTileMaskSliceScratch(tx, ty);
+                if (layer.alphaLocked && !isEraser) {
+                    // 锁定透明像素：按当前瓦片既有 Alpha 裁剪涂抹掩码
+                    int pixCount = ts * ts;
+                    nint lockMask = NativeMemory.Alloc(pixCount);
+                    if (lockMask != 0) {
+                        Span<int> tPx = new Span<int>(tile.ptr, pixCount);
+                        Span<byte> lm = new Span<byte>(lockMask, pixCount);
+                        if (tileMask != 0) {
+                            Span<byte> tm = new Span<byte>(tileMask, pixCount);
+                            for (int i = 0; i < pixCount; i = i + 1) {
+                                int a = (tPx[i] >> 24) & 255;
+                                lm[i] = (byte)(a * (tm[i] & 255) / 255);
+                            }
+                        } else {
+                            for (int i = 0; i < pixCount; i = i + 1) {
+                                lm[i] = (byte)((tPx[i] >> 24) & 255);
+                            }
+                        }
+                        PsNativeKernel.StampBrush(
+                            tile.ptr, ts, ts, localCxQ8, localCyQ8, radius * 256,
+                            hardness, argb, flow, 0, lockMask);
+                        NativeMemory.Free(lockMask);
+                        continue;
+                    }
+                }
+                PsNativeKernel.StampBrush(
+                    tile.ptr, ts, ts, localCxQ8, localCyQ8, radius * 256,
+                    hardness, argb, flow, isEraser ? 1 : 0, tileMask);
+            }
+        }
+    }
+
+    public void PaintBrushStroke(int x0, int y0, int x1, int y1, int radius, int hardness, int argb, int flow, bool isEraser) {
+        int dx = x1 - x0;
+        int dy = y1 - y0;
+        int ax = dx < 0 ? 0 - dx : dx;
+        int ay = dy < 0 ? 0 - dy : dy;
+        int dist = ax > ay ? ax : ay;
+        int step = Math.Max(1, radius / 2);
+        if (dist <= step) {
+            this.PaintBrushDab(x1, y1, radius, hardness, argb, flow, isEraser);
+            return;
+        }
+        int steps = dist / step + 1;
+        for (int i = 0; i <= steps; i = i + 1) {
+            int px = x0 + dx * i / steps;
+            int py = y0 + dy * i / steps;
+            this.PaintBrushDab(px, py, radius, hardness, argb, flow, isEraser);
+        }
+    }
+
+    public void DodgeBurnDab(int cx, int cy, int radius, int hardness, int exposure, int mode) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || radius <= 0) { return; }
+        int ts = this.tileSize;
+        int x0 = Math.Max(0, cx - radius - 1);
+        int y0 = Math.Max(0, cy - radius - 1);
+        int x1 = Math.Min(this.width - 1, cx + radius + 1);
+        int y1 = Math.Min(this.height - 1, cy + radius + 1);
+        if (x1 < x0 || y1 < y0) { return; }
+
+        int tx0 = x0 / ts;
+        int ty0 = y0 / ts;
+        int tx1 = x1 / ts;
+        int ty1 = y1 / ts;
+        for (int ty = ty0; ty <= ty1; ty = ty + 1) {
+            for (int tx = tx0; tx <= tx1; tx = tx + 1) {
+                if (layer.GetTile(tx, ty) == null) { continue; }
+                PsTileBuffer tile = layer.EnsureWritableTile(tx, ty);
+                if (tile == null || tile.ptr == 0) { continue; }
+                nint tileMask = this.GetTileMaskSliceScratch(tx, ty);
+                PsNativeKernel.DodgeBurnDab(
+                    tile.ptr, ts, ts, cx - tx * ts, cy - ty * ts,
+                    radius, hardness, exposure, mode, tileMask, 1);
+            }
+        }
+    }
+
+    public void DodgeBurnStroke(int x0, int y0, int x1, int y1, int radius, int hardness, int exposure, int mode) {
+        int dx = x1 - x0;
+        int dy = y1 - y0;
+        int ax = dx < 0 ? 0 - dx : dx;
+        int ay = dy < 0 ? 0 - dy : dy;
+        int dist = ax > ay ? ax : ay;
+        int step = Math.Max(1, radius / 2);
+        if (dist <= step) {
+            this.DodgeBurnDab(x1, y1, radius, hardness, exposure, mode);
+            return;
+        }
+        int steps = dist / step + 1;
+        for (int i = 0; i <= steps; i = i + 1) {
+            int px = x0 + dx * i / steps;
+            int py = y0 + dy * i / steps;
+            this.DodgeBurnDab(px, py, radius, hardness, exposure, mode);
+        }
+    }
+
+    public bool DodgeBurnActiveLayerAt(int cx, int cy, int radius, int hardness, int exposure, int mode) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || radius <= 0) { return false; }
+        this.DodgeBurnDab(cx, cy, radius, hardness, exposure, mode);
+        this.CommitHistory(mode == 0 ? "减淡工具" : "加深工具", false);
+        return true;
+    }
+}

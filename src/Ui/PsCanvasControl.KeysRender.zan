@@ -1,0 +1,814 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using Gui;
+using Gui.Backend;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+public partial class PsCanvasControl : Control {
+    public override void OnKeyDown(RoutedEventArgs e) {
+        base.OnKeyDown(e);
+        int k = e.keyCode;
+        bool ctrl = (e.modifiers & 2) != 0;
+        bool shift = (e.modifiers & 1) != 0;
+        bool alt = (e.modifiers & 4) != 0;
+
+        if (ctrl && !shift && !alt && (k == 78 || k == 110)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(101); }
+            return;
+        }
+        if (ctrl && alt && !shift && (k == 78 || k == 110)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(102); }
+            return;
+        }
+        if (ctrl && shift && !alt && (k == 78 || k == 110)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(401); }
+            return;
+        }
+        if (ctrl && !shift && (k == 79 || k == 111)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(103); }
+            return;
+        }
+        if (ctrl && shift && (k == 83 || k == 115)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(104); }
+            return;
+        }
+        if (ctrl && (k == 83 || k == 115)) {
+            if (this.onSaveRequested != null) { this.onSaveRequested(); }
+            return;
+        }
+        if (ctrl && alt && (k == 82 || k == 114)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(510); }
+            return;
+        }
+        if (ctrl && !alt && (k == 82 || k == 114)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(705); }
+            return;
+        }
+        if (ctrl && alt && (k == 73 || k == 105)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(309); }
+            return;
+        }
+        if (ctrl && (k == 84 || k == 116)) {
+            this.BeginFreeTransform();
+            return;
+        }
+        if (k == 13 && this.state.transformPending) {
+            this.ApplyPendingTransform();
+            return;
+        }
+        if (k == 27 && this.state.transformPending) {
+            this.CancelPendingTransform();
+            return;
+        }
+        if (ctrl && (k == 90 || k == 122)) {
+            if (shift) { this.PerformRedo(); }
+            else { this.PerformUndo(); }
+            return;
+        }
+        if (ctrl && (k == 89 || k == 121)) {
+            this.PerformRedo();
+            return;
+        }
+        if (ctrl && (k == 48 || k == 96)) {
+            this.FitToViewport();
+            return;
+        }
+        if (ctrl && k == 49) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(704); }
+            return;
+        }
+        if (ctrl && (k == 187 || k == 61 || k == 43 || k == 107)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(701); }
+            return;
+        }
+        if (ctrl && (k == 189 || k == 45 || k == 109)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(702); }
+            return;
+        }
+        if (ctrl && (k == 67 || k == 99)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(208); }
+            else { this.CopySelection(); }
+            return;
+        }
+        if (ctrl && (k == 88 || k == 120)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(209); }
+            else { this.CutSelection(); }
+            return;
+        }
+        if (ctrl && (k == 86 || k == 118)) {
+            if (this.onCommandIdRequested != null) { this.onCommandIdRequested(210); }
+            else { this.PasteClipboard(); }
+            return;
+        }
+        if (ctrl && (k == 65 || k == 97)) {
+            if (this.doc != null) {
+                this.doc.SelectAll();
+                this.state.hasSelection = true;
+                this.state.selX = 0;
+                this.state.selY = 0;
+                this.state.selW = this.doc.width;
+                this.state.selH = this.doc.height;
+                this.MarkSelectionDirty();
+                this.NotifyStatus();
+                App aAll = this.FindApp();
+                if (aAll != null) { aAll.RequestRedraw(); }
+            }
+            return;
+        }
+        if (ctrl && !shift && (k == 73 || k == 105)) {
+            if (this.doc != null) {
+                if (this.state != null) { this.state.transformPending = false; }
+                if (this.previewActive) { this.ClearLayerPreview(false); }
+                if (this.doc.InvertActiveLayer()) {
+                    this.CompositeRefresh();
+                    this.NotifyMutated();
+                }
+            }
+            return;
+        }
+        if (ctrl && shift && (k == 85 || k == 117)) {
+            if (this.doc != null) {
+                if (this.state != null) { this.state.transformPending = false; }
+                if (this.previewActive) { this.ClearLayerPreview(false); }
+                if (this.doc.DesaturateActiveLayer()) {
+                    this.CompositeRefresh();
+                    this.NotifyMutated();
+                }
+            }
+            return;
+        }
+        if (ctrl && shift && (k == 73 || k == 105)) {
+            if (this.doc != null) {
+                int cnt = this.doc.InvertSelection();
+                if (cnt > 0) {
+                    List<int> box = this.doc.SelectionBounds();
+                    this.state.hasSelection = true;
+                    this.state.selX = box[0];
+                    this.state.selY = box[1];
+                    this.state.selW = box[2];
+                    this.state.selH = box[3];
+                    this.MarkSelectionDirty();
+                } else {
+                    this.ClearSelection();
+                }
+                this.NotifyStatus();
+                App aInv = this.FindApp();
+                if (aInv != null) { aInv.RequestRedraw(); }
+            }
+            return;
+        }
+        if (ctrl && (k == 69 || k == 101)) {
+            if (this.doc != null) {
+                if (this.state != null) { this.state.transformPending = false; }
+                if (this.previewActive) { this.ClearLayerPreview(false); }
+                if (this.doc.MergeDownActiveLayer()) {
+                    this.CompositeRefresh();
+                    this.NotifyMutated();
+                }
+            }
+            return;
+        }
+        if (ctrl && (k == 74 || k == 106)) {
+            if (this.doc != null) {
+                if (this.state != null) { this.state.transformPending = false; }
+                if (this.previewActive) { this.ClearLayerPreview(false); }
+                bool ok = this.doc.hasSelection
+                    ? this.doc.CopySelectionToNewLayer()
+                    : this.doc.DuplicateActiveLayer();
+                if (ok) {
+                    this.CompositeRefresh();
+                    this.NotifyMutated();
+                }
+            }
+            return;
+        }
+        if (alt && !ctrl && k == 8 && this.doc != null && this.state != null) {
+            this.state.transformPending = false;
+            if (this.previewActive) { this.ClearLayerPreview(false); }
+            this.doc.FillSelectionOrLayer(this.state.fgColor, "填充前景色");
+            this.CompositeRefresh();
+            this.NotifyMutated();
+            return;
+        }
+        if (ctrl && !alt && k == 8 && this.doc != null && this.state != null) {
+            this.state.transformPending = false;
+            if (this.previewActive) { this.ClearLayerPreview(false); }
+            this.doc.FillSelectionOrLayer(this.state.bgColor, "填充背景色");
+            this.CompositeRefresh();
+            this.NotifyMutated();
+            return;
+        }
+        if ((k == 46 || k == 8) && !this.state.cropPending && !this.state.transformPending) {
+            if (this.state.activeTool == PsToolId.Pen() && this.penAxQ8 != null && this.penAxQ8.Count > 0) {
+                this.PenPopLastAnchor();
+                return;
+            }
+            if (this.doc != null && this.doc.hasSelection) {
+                if (this.previewActive) { this.ClearLayerPreview(false); }
+                if (this.doc.DeleteSelectionPixels()) {
+                    this.CompositeRefresh();
+                    this.NotifyMutated();
+                }
+            }
+            return;
+        }
+        if (this.state.activeTool == PsToolId.Pen() && this.penAxQ8 != null && this.penAxQ8.Count > 0) {
+            if (k == 27) {
+                this.PenClearPath();
+                return;
+            }
+            if (k == 13) {
+                if (ctrl) { this.PenConvertToSelection(); }
+                else { this.PenStrokePath(); }
+                return;
+            }
+        }
+        if (k == 37 || k == 38 || k == 39 || k == 40) {
+            int step = shift ? 10 : 1;
+            int ndx = k == 37 ? (0 - step) : (k == 39 ? step : 0);
+            int ndy = k == 38 ? (0 - step) : (k == 40 ? step : 0);
+            if (this.state.transformPending) {
+                this.state.transformTx = this.state.transformTx + ndx;
+                this.state.transformTy = this.state.transformTy + ndy;
+                this.RefreshTransformPreview();
+                this.NotifyStatus();
+                return;
+            }
+            if (this.state.activeTool == PsToolId.Move() && this.doc != null) {
+                if (this.doc.TranslateActiveLayer(ndx, ndy)) {
+                    this.CompositeRefresh();
+                    this.NotifyMutated();
+                }
+                return;
+            }
+        }
+        if (k == 13 && this.state.cropPending) {
+            this.ApplyPendingCrop();
+            return;
+        }
+        if (k == 27 && this.state.cropPending) {
+            this.CancelPendingCrop();
+            return;
+        }
+        if (k == 32 && !ctrl && !alt) { this.spaceHeld = true; return; }
+        if (ctrl && (k == 68 || k == 100)) {
+            this.ClearSelection();
+        } else if (!ctrl && !alt) {
+            if (k == 86 || k == 118) { this.state.activeTool = PsToolId.Move(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 77 || k == 109) { this.state.activeTool = PsToolId.Marquee(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 79 || k == 111) { this.state.activeTool = PsToolId.EllipseMarquee(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 76 || k == 108) { this.state.activeTool = PsToolId.Lasso(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 87 || k == 119) { this.state.activeTool = PsToolId.Wand(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 67 || k == 99) { this.state.activeTool = PsToolId.Crop(); if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 73 || k == 105) { this.state.activeTool = PsToolId.Eyedropper(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 66 || k == 98) { this.state.activeTool = PsToolId.Brush(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 74 || k == 106) { this.state.activeTool = PsToolId.SpotHeal(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 89 || k == 121) { this.state.activeTool = PsToolId.DodgeBurn(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 78 || k == 110) { this.state.activeTool = PsToolId.Sponge(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 82 || k == 114) { this.state.activeTool = PsToolId.Retouch(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 83 || k == 115) { this.state.activeTool = PsToolId.CloneStamp(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 69 || k == 101) { this.state.activeTool = PsToolId.Eraser(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 71 || k == 103) { this.state.activeTool = PsToolId.Fill(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 75 || k == 107) { this.state.activeTool = PsToolId.Gradient(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 85 || k == 117) { this.state.activeTool = PsToolId.Shape(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 81 || k == 113) { this.state.activeTool = PsToolId.Liquify(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 80 || k == 112) { this.state.activeTool = PsToolId.Pen(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 84 || k == 116) { this.state.activeTool = PsToolId.Text(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 72 || k == 104) { this.state.activeTool = PsToolId.Hand(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 90 || k == 122) { this.state.activeTool = PsToolId.Zoom(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
+            else if (k == 88 || k == 120) { this.state.SwapColors(); this.NotifyMutated(); }
+            else if (k == 68 || k == 100) { this.state.ResetColors(); this.NotifyMutated(); }
+            else if (k == 91 || k == 219) { this.state.brushSize = Math.Max(2, this.state.brushSize - 4); }
+            else if (k == 93 || k == 221) { this.state.brushSize = Math.Min(256, this.state.brushSize + 4); }
+            else if (!shift && k >= 48 && k <= 57) {
+                int pct = k == 48 ? 100 : (k - 48) * 10;
+                if (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser() || this.state.activeTool == PsToolId.CloneStamp() || this.state.activeTool == PsToolId.SpotHeal() || this.state.activeTool == PsToolId.DodgeBurn() || this.state.activeTool == PsToolId.Sponge() || this.state.activeTool == PsToolId.Retouch() || this.state.activeTool == PsToolId.Liquify()) {
+                    this.state.brushOpacity = pct;
+                } else if (this.state.activeTool == PsToolId.Move() && this.doc != null) {
+                    PsTileLayer actL = this.doc.ActiveLayer();
+                    if (actL != null) {
+                        actL.opacity = pct;
+                        this.doc.CommitHistory("图层不透明度", false);
+                        this.CompositeRefresh();
+                        this.NotifyMutated();
+                    }
+                }
+            }
+        }
+        this.NotifyStatus();
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    public override void OnKeyUp(RoutedEventArgs e) {
+        base.OnKeyUp(e);
+        if (e.keyCode == 32) {
+            this.spaceHeld = false;
+        }
+    }
+
+    void DrawMarchingAnts(Canvas c, int x, int y, int w, int h, int phase) {
+        int seg = 5;
+        for (int ox = 0; ox < w; ox = ox + seg) {
+            int sw = Math.Min(seg, w - ox);
+            bool white = (((ox / seg) + phase) & 1) == 0;
+            int col = white ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF111827);
+            c.FillRect(x + ox, y, sw, 1, col);
+            c.FillRect(x + ox, y + h - 1, sw, 1, col);
+        }
+        for (int oy = 0; oy < h; oy = oy + seg) {
+            int sh = Math.Min(seg, h - oy);
+            bool white = (((oy / seg) + phase) & 1) == 0;
+            int col = white ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF111827);
+            c.FillRect(x, y + oy, 1, sh, col);
+            c.FillRect(x + w - 1, y + oy, 1, sh, col);
+        }
+    }
+
+    void DrawRulers(App app, Canvas c, int r, int dx, int dy) {
+        if (r <= 0) { return; }
+        int trackBg = unchecked((int)0xFF282828);
+        int borderCol = unchecked((int)0xFF1A1A1A);
+        int tickCol = unchecked((int)0xFF666666);
+        int labelCol = unchecked((int)0xFF9E9E9E);
+        int guideCol = unchecked((int)0xFF2680EB);
+        int fs = Math.Max(8, app.Scale(8));
+
+        // 顶部标尺
+        int topX = this.bx + r;
+        int topW = Math.Max(0, this.bw - r);
+        c.FillRect(topX, this.by, topW, r, trackBg);
+        c.FillRect(topX, this.by + r - 1, topW, 1, borderCol);
+
+        // 左侧标尺
+        int leftY = this.by + r;
+        int leftH = Math.Max(0, this.bh - r);
+        c.FillRect(this.bx, leftY, r, leftH, trackBg);
+        c.FillRect(this.bx + r - 1, leftY, 1, leftH, borderCol);
+
+        int z = Math.Max(1, this.state.zoomPercent);
+        int major = z >= 120 ? 100 : (z >= 55 ? 200 : 400);
+        int minor = major / 5;
+
+        int startDocX = ((this.bx + r - dx) * 100 / z / minor - 1) * minor;
+        int endDocX = ((this.bx + this.bw - dx) * 100 / z / minor + 1) * minor;
+        for (int gx = startDocX; gx <= endDocX; gx = gx + minor) {
+            int sx = dx + gx * z / 100;
+            if (sx < topX || sx >= this.bx + this.bw) { continue; }
+            bool isMajor = (gx % major) == 0;
+            int th = isMajor ? r * 55 / 100 : r * 28 / 100;
+            c.FillRect(sx, this.by + r - th - 1, 1, th, tickCol);
+            if (isMajor && sx + 22 < this.bx + this.bw) {
+                c.DrawText(sx + 2, this.by + 1, Convert.ToString(gx), labelCol, fs);
+            }
+        }
+
+        int startDocY = ((this.by + r - dy) * 100 / z / minor - 1) * minor;
+        int endDocY = ((this.by + this.bh - dy) * 100 / z / minor + 1) * minor;
+        for (int gy = startDocY; gy <= endDocY; gy = gy + minor) {
+            int sy = dy + gy * z / 100;
+            if (sy < leftY || sy >= this.by + this.bh) { continue; }
+            bool isMajor = (gy % major) == 0;
+            int tw = isMajor ? r * 55 / 100 : r * 28 / 100;
+            c.FillRect(this.bx + r - tw - 1, sy, tw, 1, tickCol);
+            if (isMajor && sy + 12 < this.by + this.bh) {
+                c.DrawText(this.bx + 2, sy + 1, Convert.ToString(gy), labelCol, fs);
+            }
+        }
+
+        // 实时光标位置蓝色标尺线
+        if (this.state.cursorInside) {
+            int curSx = dx + this.state.cursorDocX * z / 100;
+            int curSy = dy + this.state.cursorDocY * z / 100;
+            if (curSx >= topX && curSx < this.bx + this.bw) {
+                c.FillRect(curSx, this.by, 1, r - 1, guideCol);
+            }
+            if (curSy >= leftY && curSy < this.by + this.bh) {
+                c.FillRect(this.bx, curSy, r - 1, 1, guideCol);
+            }
+        }
+
+        // 左上角标尺交叉方块
+        c.FillRect(this.bx, this.by, r, r, unchecked((int)0xFF232323));
+        c.FillRect(this.bx + r - 1, this.by, 1, r, borderCol);
+        c.FillRect(this.bx, this.by + r - 1, r, 1, borderCol);
+        c.DrawLine(this.bx + 4, this.by + r / 2, this.bx + r - 5, this.by + r / 2, tickCol, 1);
+        c.DrawLine(this.bx + r / 2, this.by + 4, this.bx + r / 2, this.by + r - 5, tickCol, 1);
+    }
+
+    public override void OnPaint(App app) {
+        if (app == null || app.canvas == null) { return; }
+        Canvas c = app.canvas;
+        if (this.bw <= 0 || this.bh <= 0) { return; }
+
+        c.PushClip(this.bx, this.by, this.bw, this.bh);
+        c.FillRect(this.bx, this.by, this.bw, this.bh, unchecked((int)0xFF1E1E1E));
+
+        int r = this.RulerThickness();
+        int dx = this.DocOriginX();
+        int dy = this.DocOriginY();
+        int dw = this.DocRenderW();
+        int dh = this.DocRenderH();
+
+        // 限制画布主体绘制区域不覆盖标尺
+        c.PushClip(this.bx + r, this.by + r, Math.Max(0, this.bw - r), Math.Max(0, this.bh - r));
+
+        // 真实 PS 画板深投影与透明棋盘格底纹
+        c.FillRect(dx + 6, dy + 6, dw, dh, unchecked((int)0x55000000));
+        c.FillRect(dx + 3, dy + 3, dw, dh, unchecked((int)0x40000000));
+        c.FillRect(dx, dy, dw, dh, unchecked((int)0xFF2A2A2A));
+        int cell = 10;
+        int visX0 = Math.Max(0, (this.bx + r) - dx);
+        int visY0 = Math.Max(0, (this.by + r) - dy);
+        int visX1 = Math.Min(dw, (this.bx + this.bw) - dx);
+        int visY1 = Math.Min(dh, (this.by + this.bh) - dy);
+        int startCx = (visX0 / cell) * cell;
+        int startCy = (visY0 / cell) * cell;
+        for (int cy = startCy; cy < visY1; cy = cy + cell) {
+            int ch = Math.Min(cell, dh - cy);
+            int rowIdx = cy / cell;
+            for (int cx = startCx; cx < visX1; cx = cx + cell) {
+                int cw = Math.Min(cell, dw - cx);
+                int colIdx = cx / cell;
+                if (((rowIdx + colIdx) & 1) == 0) {
+                    c.FillRect(dx + cx, dy + cy, cw, ch, unchecked((int)0xFF383838));
+                }
+            }
+        }
+
+        // COW 瓦片合成结果（Move 拖拽时使用背景+实时平移前景层实现 60fps 预览）
+        if (this.draggingMove && this.moveBgBuffer != null && this.moveFgBuffer != null) {
+            c.BlitImage(this.moveBgKey, dx, dy, dw, dh, 0, 0, this.moveBgBuffer.Width, this.moveBgBuffer.Height);
+            int z = Math.Max(1, this.state.zoomPercent);
+            int ox = dx + this.moveDeltaX * z / 100;
+            int oy = dy + this.moveDeltaY * z / 100;
+            c.PushClip(dx, dy, dw, dh);
+            c.BlitImage(this.moveFgKey, ox, oy, dw, dh, 0, 0, this.moveFgBuffer.Width, this.moveFgBuffer.Height);
+            c.PopClip();
+        } else if (this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
+            if (this.bufferDirty) {
+                this.compositeBuffer.RegisterAsImageKey(this.memKey);
+                this.bufferDirty = false;
+            }
+            c.BlitImage(this.memKey, dx, dy, dw, dh, 0, 0, this.compositeBuffer.Width, this.compositeBuffer.Height);
+        }
+
+        c.DrawRect(dx - 1, dy - 1, dw + 2, dh + 2, unchecked((int)0xFF424242), 1);
+
+        // 实时时间戳驱动蚂蚁线相位
+        int curPhase = (int)((DateTime.GetCurrentUnixMilliseconds() / 160L) & 15L);
+        if (curPhase != this.marchPhase) {
+            this.marchPhase = curPhase;
+            if (this.state.hasSelection && this.marchPhase != this.lastMarchPhase) {
+                this.lastMarchPhase = this.marchPhase;
+                this.selectionDirty = true;
+            }
+        }
+
+        // 文档参考线（青色细线）及正在从标尺拖出的参考线预览
+        if (this.doc != null && this.doc.guides != null && this.doc.guides.Count > 0) {
+            int zg = Math.Max(1, this.state.zoomPercent);
+            int guideLineCol = unchecked((int)0xCC00E5FF);
+            for (int gi = 0; gi < this.doc.guides.Count; gi = gi + 1) {
+                PsGuide g = this.doc.guides[gi];
+                if (g.isVertical) {
+                    int gx = dx + g.posPx * zg / 100;
+                    c.FillRect(gx, this.by + r, 1, Math.Max(0, this.bh - r), guideLineCol);
+                } else {
+                    int gy = dy + g.posPx * zg / 100;
+                    c.FillRect(this.bx + r, gy, Math.Max(0, this.bw - r), 1, guideLineCol);
+                }
+            }
+        }
+        if (this.draggingNewGuide) {
+            int zg2 = Math.Max(1, this.state.zoomPercent);
+            int previewCol = unchecked((int)0xFF38BDF8);
+            if (this.draggingNewGuideVertical) {
+                int gx = dx + this.draggingNewGuidePos * zg2 / 100;
+                c.FillRect(gx, this.by + r, 1, Math.Max(0, this.bh - r), previewCol);
+            } else {
+                int gy = dy + this.draggingNewGuidePos * zg2 / 100;
+                c.FillRect(this.bx + r, gy, Math.Max(0, this.bw - r), 1, previewCol);
+            }
+        }
+
+        // 选区真实轮廓 / 拖拽矩形蚂蚁线框
+        if (this.state.hasSelection && this.state.selW > 0 && this.state.selH > 0
+            && this.doc != null && this.doc.hasSelection && this.doc.selectionMask != 0) {
+            this.SyncSelectionOverlay();
+            if (this.selectionOverlayBuffer != null && !this.selectionOverlayBuffer.IsEmpty) {
+                c.BlitImage(this.selMemKey, dx, dy, dw, dh, 0, 0,
+                    this.selectionOverlayBuffer.Width, this.selectionOverlayBuffer.Height);
+            }
+        }
+        if (this.draggingMarquee && this.marqueeDragW > 0 && this.marqueeDragH > 0) {
+            int sx = dx + this.marqueeDragX * this.state.zoomPercent / 100;
+            int sy = dy + this.marqueeDragY * this.state.zoomPercent / 100;
+            int sw = Math.Max(4, this.marqueeDragW * this.state.zoomPercent / 100);
+            int sh = Math.Max(4, this.marqueeDragH * this.state.zoomPercent / 100);
+            if (this.state.activeTool == PsToolId.EllipseMarquee()) {
+                double ecx = (double)sx + (double)sw * 0.5;
+                double ecy = (double)sy + (double)sh * 0.5;
+                double erx = (double)sw * 0.5;
+                double ery = (double)sh * 0.5;
+                int segs = 24;
+                for (int si = 0; si < segs; si = si + 1) {
+                    double a0 = 6.2831853 * (double)si / (double)segs;
+                    double a1 = 6.2831853 * (double)(si + 1) / (double)segs;
+                    int px0 = (int)(ecx + Math.Cos(a0) * erx + 0.5);
+                    int py0 = (int)(ecy + Math.Sin(a0) * ery + 0.5);
+                    int px1 = (int)(ecx + Math.Cos(a1) * erx + 0.5);
+                    int py1 = (int)(ecy + Math.Sin(a1) * ery + 0.5);
+                    int col = (si & 1) == 0 ? unchecked((int)0xFFFFFFFF) : unchecked((int)0xFF111827);
+                    c.DrawLine(px0, py0, px1, py1, col, 1);
+                }
+            } else {
+                this.DrawMarchingAnts(c, sx, sy, sw, sh, this.marchPhase);
+            }
+        }
+
+        // 套索实时轨迹预览
+        if (this.draggingLasso && this.lassoXs.Count >= 2) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            for (int i = 1; i < this.lassoXs.Count; i = i + 1) {
+                int x0 = dx + this.lassoXs[i - 1] * z / 100;
+                int y0 = dy + this.lassoYs[i - 1] * z / 100;
+                int x1 = dx + this.lassoXs[i] * z / 100;
+                int y1 = dy + this.lassoYs[i] * z / 100;
+                c.DrawLine(x0, y0, x1, y1, unchecked((int)0xFFFFFFFF), 1);
+            }
+        }
+
+        // 移动工具拖拽实时位移提示框
+        if (this.draggingMove && (this.moveDeltaX != 0 || this.moveDeltaY != 0)) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int ox = dx + this.moveDeltaX * z / 100;
+            int oy = dy + this.moveDeltaY * z / 100;
+            c.DrawRect(ox, oy, dw, dh, unchecked((int)0xCC2680EB), 1);
+            c.DrawTextBold(ox + 8, oy + 8,
+                "ΔX:" + Convert.ToString(this.moveDeltaX) + " ΔY:" + Convert.ToString(this.moveDeltaY),
+                unchecked((int)0xFF31A8FF), 12);
+        }
+
+        // 裁剪遮罩与裁剪框
+        if (this.state.cropPending && this.state.cropW > 0 && this.state.cropH > 0) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int cx = dx + this.state.cropX * z / 100;
+            int cy = dy + this.state.cropY * z / 100;
+            int cw = Math.Max(4, this.state.cropW * z / 100);
+            int ch = Math.Max(4, this.state.cropH * z / 100);
+            int scrim = unchecked((int)0x88000000);
+            if (cy > dy) { c.FillRect(dx, dy, dw, cy - dy, scrim); }
+            if (cy + ch < dy + dh) { c.FillRect(dx, cy + ch, dw, dy + dh - (cy + ch), scrim); }
+            if (cx > dx) { c.FillRect(dx, cy, cx - dx, ch, scrim); }
+            if (cx + cw < dx + dw) { c.FillRect(cx + cw, cy, dx + dw - (cx + cw), ch, scrim); }
+            // 三分构图参考线
+            if (cw >= 24 && ch >= 24) {
+                int gridCol = unchecked((int)0x44FFFFFF);
+                c.FillRect(cx + cw / 3, cy, 1, ch, gridCol);
+                c.FillRect(cx + cw * 2 / 3, cy, 1, ch, gridCol);
+                c.FillRect(cx, cy + ch / 3, cw, 1, gridCol);
+                c.FillRect(cx, cy + ch * 2 / 3, cw, 1, gridCol);
+            }
+            c.DrawRect(cx, cy, cw, ch, unchecked((int)0xFFFFFFFF), 1);
+            c.DrawRect(cx - 1, cy - 1, cw + 2, ch + 2, unchecked((int)0xFF2680EB), 1);
+        }
+
+        // 自由变换预览框与角点+边中点 8 控制手柄（HiDPI 自适应）
+        if (this.state.transformPending) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int tw = Math.Max(8, dw * this.state.transformScaleX / 100);
+            int th = Math.Max(8, dh * this.state.transformScaleY / 100);
+            int tcx = dx + dw / 2 + this.state.transformTx * z / 100;
+            int tcy = dy + dh / 2 + this.state.transformTy * z / 100;
+            int tx = tcx - tw / 2;
+            int ty = tcy - th / 2;
+            c.DrawRect(tx, ty, tw, th, unchecked((int)0xFF2680EB), 2);
+            int hs = Math.Max(6, app.Scale(6));
+            int hHalf = hs / 2;
+            int hCol = unchecked((int)0xFFFFFFFF);
+            int hEdge = unchecked((int)0xFF2680EB);
+            // 4 角点手柄
+            c.FillRect(tx - hHalf, ty - hHalf, hs, hs, hCol); c.DrawRect(tx - hHalf, ty - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(tx + tw - hHalf, ty - hHalf, hs, hs, hCol); c.DrawRect(tx + tw - hHalf, ty - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(tx - hHalf, ty + th - hHalf, hs, hs, hCol); c.DrawRect(tx - hHalf, ty + th - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(tx + tw - hHalf, ty + th - hHalf, hs, hs, hCol); c.DrawRect(tx + tw - hHalf, ty + th - hHalf, hs, hs, hEdge, 1);
+            // 4 边中点手柄（单轴拉伸）
+            c.FillRect(tcx - hHalf, ty - hHalf, hs, hs, hCol); c.DrawRect(tcx - hHalf, ty - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(tcx - hHalf, ty + th - hHalf, hs, hs, hCol); c.DrawRect(tcx - hHalf, ty + th - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(tx - hHalf, tcy - hHalf, hs, hs, hCol); c.DrawRect(tx - hHalf, tcy - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(tx + tw - hHalf, tcy - hHalf, hs, hs, hCol); c.DrawRect(tx + tw - hHalf, tcy - hHalf, hs, hs, hEdge, 1);
+            // 顶部旋转手柄
+            int rotLen = Math.Max(20, app.Scale(24));
+            c.DrawLine(tcx, ty, tcx, ty - rotLen, hEdge, 1);
+            c.DrawCircle(tcx, ty - rotLen, Math.Max(4, app.Scale(5)), hCol, 2);
+            c.DrawCircle(tcx, ty - rotLen, Math.Max(5, app.Scale(6)), hEdge, 1);
+            c.DrawTextBold(tx + 8, ty + 8,
+                "变换 " + Convert.ToString(this.state.transformScaleX) + "%×" + Convert.ToString(this.state.transformScaleY) + "% " + Convert.ToString(this.state.transformAngle) + "°",
+                unchecked((int)0xFF31A8FF), Math.Max(11, app.Scale(12)));
+        }
+
+        // 渐变工具拖拽向量线
+        if (this.draggingGradient) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int gx0 = dx + this.gradX0 * z / 100;
+            int gy0 = dy + this.gradY0 * z / 100;
+            int gx1 = dx + this.gradX1 * z / 100;
+            int gy1 = dy + this.gradY1 * z / 100;
+            c.DrawLine(gx0, gy0, gx1, gy1, unchecked((int)0xFF2680EB), 2);
+            c.DrawCircle(gx0, gy0, 4, unchecked((int)0xFFFFFFFF), 1);
+            c.DrawCircle(gx1, gy1, 4, unchecked((int)0xFF2680EB), 1);
+        }
+
+        // 仿制图章源采样十字标记
+        if (this.state.activeTool == PsToolId.CloneStamp() && this.state.cloneSourceSet) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int srcX = this.draggingClone ? (this.state.cursorDocX + this.cloneStrokeOffX) : this.state.cloneSourceX;
+            int srcY = this.draggingClone ? (this.state.cursorDocY + this.cloneStrokeOffY) : this.state.cloneSourceY;
+            int sx = dx + srcX * z / 100;
+            int sy = dy + srcY * z / 100;
+            c.DrawLine(sx - 6, sy, sx + 6, sy, unchecked((int)0xFF31A8FF), 1);
+            c.DrawLine(sx, sy - 6, sx, sy + 6, unchecked((int)0xFF31A8FF), 1);
+            c.DrawCircle(sx, sy, 4, unchecked((int)0xFFFFFFFF), 1);
+        }
+
+        // 矢量形状拖拽橡皮筋预览
+        if (this.draggingShape) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int sx0 = dx + this.shapeX0 * z / 100;
+            int sy0 = dy + this.shapeY0 * z / 100;
+            int sx1 = dx + this.shapeX1 * z / 100;
+            int sy1 = dy + this.shapeY1 * z / 100;
+            int outlineCol = unchecked((int)0xFF2680EB);
+            if (this.state.shapeKind == 2) {
+                int lw = Math.Max(1, this.state.shapeStrokeWidth * z / 100);
+                c.DrawLine(sx0, sy0, sx1, sy1, outlineCol, lw);
+                c.DrawCircle(sx0, sy0, 3, unchecked((int)0xFFFFFFFF), 1);
+                c.DrawCircle(sx1, sy1, 3, outlineCol, 1);
+            } else {
+                int rx = Math.Min(sx0, sx1);
+                int ry = Math.Min(sy0, sy1);
+                int rw = Math.Max(2, Math.Abs(sx1 - sx0));
+                int rh = Math.Max(2, Math.Abs(sy1 - sy0));
+                if (this.state.shapeKind == 1) {
+                    double ecx = (double)rx + (double)rw * 0.5;
+                    double ecy = (double)ry + (double)rh * 0.5;
+                    double erx = (double)rw * 0.5;
+                    double ery = (double)rh * 0.5;
+                    int segs = 28;
+                    for (int si = 0; si < segs; si = si + 1) {
+                        double a0 = 6.2831853 * (double)si / (double)segs;
+                        double a1 = 6.2831853 * (double)(si + 1) / (double)segs;
+                        int px0 = (int)(ecx + Math.Cos(a0) * erx + 0.5);
+                        int py0 = (int)(ecy + Math.Sin(a0) * ery + 0.5);
+                        int px1 = (int)(ecx + Math.Cos(a1) * erx + 0.5);
+                        int py1 = (int)(ecy + Math.Sin(a1) * ery + 0.5);
+                        c.DrawLine(px0, py0, px1, py1, outlineCol, 1);
+                    }
+                } else {
+                    int cr = Math.Max(0, this.state.shapeRadius * z / 100);
+                    if (cr > 0) { c.DrawRoundRect(rx, ry, rw, rh, cr, outlineCol, 1); }
+                    else { c.DrawRect(rx, ry, rw, rh, outlineCol, 1); }
+                }
+                c.DrawTextBold(rx + 6, ry + 6,
+                    Convert.ToString(Math.Abs(this.shapeX1 - this.shapeX0)) + "×" + Convert.ToString(Math.Abs(this.shapeY1 - this.shapeY0)),
+                    unchecked((int)0xFF31A8FF), 11);
+            }
+        }
+
+        // 钢笔工具三次贝塞尔矢量路径、切线手柄与锚点可视化覆盖层
+        if (this.penAxQ8 != null && this.penAxQ8.Count > 0) {
+            int z = Math.Max(1, this.state.zoomPercent);
+            int nPts = this.penAxQ8.Count;
+            int pathCol = unchecked((int)0xFF2680EB);
+            int handleCol = unchecked((int)0xFF38BDF8);
+            int segCount = (this.state.penClosed && nPts >= 2) ? nPts : (nPts - 1);
+            for (int si = 0; si < segCount; si = si + 1) {
+                int sj = (si + 1) % nPts;
+                double p0x = (double)dx + (double)this.penAxQ8[si] / 256.0 * (double)z / 100.0;
+                double p0y = (double)dy + (double)this.penAyQ8[si] / 256.0 * (double)z / 100.0;
+                double p1x = (double)dx + (double)this.penOutxQ8[si] / 256.0 * (double)z / 100.0;
+                double p1y = (double)dy + (double)this.penOutyQ8[si] / 256.0 * (double)z / 100.0;
+                double p2x = (double)dx + (double)this.penInxQ8[sj] / 256.0 * (double)z / 100.0;
+                double p2y = (double)dy + (double)this.penInyQ8[sj] / 256.0 * (double)z / 100.0;
+                double p3x = (double)dx + (double)this.penAxQ8[sj] / 256.0 * (double)z / 100.0;
+                double p3y = (double)dy + (double)this.penAyQ8[sj] / 256.0 * (double)z / 100.0;
+                int prevSx = (int)(p0x + 0.5);
+                int prevSy = (int)(p0y + 0.5);
+                int steps = 18;
+                for (int kStep = 1; kStep <= steps; kStep = kStep + 1) {
+                    double t = (double)kStep / (double)steps;
+                    double u = 1.0 - t;
+                    double u2 = u * u;
+                    double t2 = t * t;
+                    double bxPt = u2 * u * p0x + 3.0 * u2 * t * p1x + 3.0 * u * t2 * p2x + t2 * t * p3x;
+                    double byPt = u2 * u * p0y + 3.0 * u2 * t * p1y + 3.0 * u * t2 * p2y + t2 * t * p3y;
+                    int curSx = (int)(bxPt + 0.5);
+                    int curSy = (int)(byPt + 0.5);
+                    c.DrawLine(prevSx, prevSy, curSx, curSy, pathCol, 2);
+                    prevSx = curSx;
+                    prevSy = curSy;
+                }
+            }
+            if (!this.state.penClosed && this.state.activeTool == PsToolId.Pen() && this.state.cursorInside) {
+                int lx = dx + (this.penAxQ8[nPts - 1] >> 8) * z / 100;
+                int ly = dy + (this.penAyQ8[nPts - 1] >> 8) * z / 100;
+                int cxCur = dx + this.state.cursorDocX * z / 100;
+                int cyCur = dy + this.state.cursorDocY * z / 100;
+                c.DrawLine(lx, ly, cxCur, cyCur, unchecked((int)0x8838BDF8), 1);
+            }
+            for (int pi = 0; pi < nPts; pi = pi + 1) {
+                int asx = dx + (this.penAxQ8[pi] >> 8) * z / 100;
+                int asy = dy + (this.penAyQ8[pi] >> 8) * z / 100;
+                int isx = dx + (this.penInxQ8[pi] >> 8) * z / 100;
+                int isy = dy + (this.penInyQ8[pi] >> 8) * z / 100;
+                int osx = dx + (this.penOutxQ8[pi] >> 8) * z / 100;
+                int osy = dy + (this.penOutyQ8[pi] >> 8) * z / 100;
+                if (isx != asx || isy != asy) {
+                    c.DrawLine(asx, asy, isx, isy, handleCol, 1);
+                    c.DrawCircle(isx, isy, 3, handleCol, 1);
+                }
+                if (osx != asx || osy != asy) {
+                    c.DrawLine(asx, asy, osx, osy, handleCol, 1);
+                    c.DrawCircle(osx, osy, 3, handleCol, 1);
+                }
+                int nodeEdge = (pi == 0 && nPts >= 2 && !this.state.penClosed)
+                    ? unchecked((int)0xFF22C55E) : pathCol;
+                c.FillRect(asx - 3, asy - 3, 6, 6, unchecked((int)0xFFFFFFFF));
+                c.DrawRect(asx - 3, asy - 3, 6, 6, nodeEdge, 1);
+            }
+        }
+
+        // 双环画笔/减淡加深/海绵/模糊锐化涂抹/液化/污点修复/仿制图章/橡皮擦光标（亮/暗背景均清晰可见）
+        if (this.state.cursorInside && (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser() || this.state.activeTool == PsToolId.CloneStamp() || this.state.activeTool == PsToolId.SpotHeal() || this.state.activeTool == PsToolId.DodgeBurn() || this.state.activeTool == PsToolId.Sponge() || this.state.activeTool == PsToolId.Retouch() || this.state.activeTool == PsToolId.Liquify())) {
+            int mx = dx + this.state.cursorDocX * this.state.zoomPercent / 100;
+            int my = dy + this.state.cursorDocY * this.state.zoomPercent / 100;
+            int rad = Math.Max(2, (this.state.brushSize * this.state.zoomPercent / 100) / 2);
+            c.DrawCircle(mx, my, rad + 1, unchecked((int)0x88000000), 1);
+            c.DrawCircle(mx, my, rad, unchecked((int)0xEEFFFFFF), 1);
+        }
+
+        // 吸管实时采色预览环与 HEX 浮窗
+        if (this.state.cursorInside && this.state.activeTool == PsToolId.Eyedropper() && this.doc != null && this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
+            int mx = dx + this.state.cursorDocX * this.state.zoomPercent / 100;
+            int my = dy + this.state.cursorDocY * this.state.zoomPercent / 100;
+            int sampled = this.doc.ReadCompositePixel(this.state.cursorDocX, this.state.cursorDocY, this.compositeBuffer.Pixels);
+            int opaqueSample = sampled | unchecked((int)0xFF000000);
+            c.DrawCircle(mx, my, 10, opaqueSample, 3);
+            c.DrawCircle(mx, my, 12, unchecked((int)0xCC111111), 1);
+            c.DrawCircle(mx, my, 8, unchecked((int)0xEEFFFFFF), 1);
+
+            string hexDigits = "0123456789ABCDEF";
+            int sr = (sampled >> 16) & 255;
+            int sg = (sampled >> 8) & 255;
+            int sb = sampled & 255;
+            string hexTxt = "#"
+                + hexDigits.Substring((sr >> 4) & 15, 1) + hexDigits.Substring(sr & 15, 1)
+                + hexDigits.Substring((sg >> 4) & 15, 1) + hexDigits.Substring(sg & 15, 1)
+                + hexDigits.Substring((sb >> 4) & 15, 1) + hexDigits.Substring(sb & 15, 1);
+            int bxPill = mx + 14;
+            int byPill = my + 14;
+            if (bxPill + 84 > this.bx + this.bw) { bxPill = mx - 94; }
+            if (byPill + 22 > this.by + this.bh) { byPill = my - 30; }
+            c.FillRoundRect(bxPill, byPill, 82, 20, 4, unchecked((int)0xE01F1F1F));
+            c.DrawRoundRect(bxPill, byPill, 82, 20, 4, unchecked((int)0xFF484848), 1);
+            c.FillRect(bxPill + 4, byPill + 4, 12, 12, opaqueSample);
+            c.DrawRect(bxPill + 4, byPill + 4, 12, 12, unchecked((int)0xFF888888), 1);
+            c.DrawText(bxPill + 20, byPill + 4, hexTxt, unchecked((int)0xFFE5E5E5), 10);
+        }
+
+        // 图层编辑模式 HUD 提示条（蒙版编辑 / 锁定透明像素）
+        if (this.doc != null) {
+            PsTileLayer activeHudL = this.doc.ActiveLayer();
+            if (activeHudL != null && (activeHudL.editingMask || activeHudL.alphaLocked)) {
+                string hudText = activeHudL.editingMask
+                    ? "蒙版编辑 · 黑遮白显 (" + activeHudL.name + ")"
+                    : "已锁透明像素 (" + activeHudL.name + ")";
+                int badgeX = this.bx + r + 10;
+                int badgeY = this.by + r + 10;
+                int badgeH = 26;
+                int txtW = Canvas.MeasureText(hudText, 11);
+                int badgeW = Math.Min(Math.Max(180, txtW + 42), Math.Max(180, this.bw - r - 20));
+                int fh = Canvas.FontHeight(11);
+                int txtY = badgeY + Math.Max(2, (badgeH - fh) / 2);
+                int bgCol = activeHudL.editingMask ? unchecked((int)0xDF1E3A5F) : unchecked((int)0xDF3A2A14);
+                int bdCol = activeHudL.editingMask ? unchecked((int)0xFF3B82F6) : unchecked((int)0xFFF59E0B);
+                int txCol = activeHudL.editingMask ? unchecked((int)0xFFDBEAFE) : unchecked((int)0xFFFEF3C7);
+                c.FillRoundRect(badgeX, badgeY, badgeW, badgeH, 4, bgCol);
+                c.DrawRoundRect(badgeX, badgeY, badgeW, badgeH, 4, bdCol, 1);
+                c.DrawTextBold(badgeX + 12, txtY, hudText, txCol, 11);
+            }
+        }
+
+        c.PopClip();
+
+        if (r > 0) {
+            this.DrawRulers(app, c, r, dx, dy);
+        }
+
+        c.PopClip();
+    }
+}

@@ -1,0 +1,675 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Json;
+using System.Net.External;
+using System.Net.Http;
+using System.Net.Http.Client;
+using System.Net.Sockets;
+using Ai;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.AiBridge;
+
+public partial class PsAiPlanner {
+    string ToolPrepareOutpaint(Dictionary<string, string> args) {
+        int eL = Math.Max(0, GetInt(args, "left", 0));
+        int eT = Math.Max(0, GetInt(args, "top", 0));
+        int eR = Math.Max(0, GetInt(args, "right", 0));
+        int eB = Math.Max(0, GetInt(args, "bottom", 0));
+        PsAiOp op = new PsAiOp("prepare_outpaint");
+        op.intArg1 = eL;
+        op.intArg2 = eT;
+        op.intArg3 = eR;
+        op.intArg4 = eB;
+        this.ops.Add(op);
+        this.notes.Add("画布扩图准备 L" + Convert.ToString(eL) + "/T" + Convert.ToString(eT)
+            + "/R" + Convert.ToString(eR) + "/B" + Convert.ToString(eB));
+        return "{\"ok\":true}";
+    }
+
+    string ToolTonalAdjustDithered(Dictionary<string, string> args) {
+        int expX = GetInt(args, "exposure_x100", 0);
+        int gamX = GetInt(args, "gamma_x100", 100);
+        int liftX = GetInt(args, "lift_x100", 0);
+        int gainX = GetInt(args, "gain_x100", 100);
+        PsAiOp op = new PsAiOp("tonal_adjust_dithered");
+        op.intArg1 = expX;
+        op.intArg2 = gamX;
+        op.intArg3 = liftX;
+        op.intArg4 = gainX;
+        this.ops.Add(op);
+        this.notes.Add("线性光抖动色阶/曝光 (" + Convert.ToString(expX) + ")");
+        return "{\"ok\":true}";
+    }
+
+    string ToolAddLayer(Dictionary<string, string> args) {
+        string nm = GetStr(args, "name", "AI 图层");
+        PsAiOp op = new PsAiOp("add_layer");
+        op.strArg = nm;
+        this.ops.Add(op);
+        this.notes.Add("新建图层: " + nm);
+        JsonWriter jw = new JsonWriter();
+        jw.WriteStartObject();
+        jw.WriteProperty("ok", true);
+        jw.WriteProperty("layer", nm);
+        jw.WriteEndObject();
+        return jw.ToJson();
+    }
+
+    string ToolSetLayerStyle(Dictionary<string, string> args) {
+        string bm = GetStr(args, "blend_mode", "normal").ToLower();
+        int opVal = Clamp(GetInt(args, "opacity", 100), 0, 100);
+        int mode = PsBlendMode.Normal();
+        if (bm == "multiply") { mode = PsBlendMode.Multiply(); }
+        else if (bm == "screen") { mode = PsBlendMode.Screen(); }
+        else if (bm == "overlay") { mode = PsBlendMode.Overlay(); }
+        else if (bm == "soft_light" || bm == "softlight") { mode = PsBlendMode.SoftLight(); }
+        else if (bm == "darken") { mode = PsBlendMode.Darken(); }
+        else if (bm == "lighten") { mode = PsBlendMode.Lighten(); }
+        else if (bm == "color_dodge" || bm == "colordodge") { mode = PsBlendMode.ColorDodge(); }
+        else if (bm == "color_burn" || bm == "colorburn") { mode = PsBlendMode.ColorBurn(); }
+        else if (bm == "difference") { mode = PsBlendMode.Difference(); }
+        else if (bm == "exclusion") { mode = PsBlendMode.Exclusion(); }
+        else if (bm == "linear_burn" || bm == "linearburn") { mode = PsBlendMode.LinearBurn(); }
+        else if (bm == "linear_dodge" || bm == "lineardodge" || bm == "add") { mode = PsBlendMode.LinearDodge(); }
+        else if (bm == "hard_light" || bm == "hardlight") { mode = PsBlendMode.HardLight(); }
+        else if (bm == "subtract") { mode = PsBlendMode.Subtract(); }
+        else if (bm == "divide") { mode = PsBlendMode.Divide(); }
+        else if (bm == "hue") { mode = PsBlendMode.Hue(); }
+        else if (bm == "saturation") { mode = PsBlendMode.Saturation(); }
+        else if (bm == "color") { mode = PsBlendMode.Color(); }
+        else if (bm == "luminosity") { mode = PsBlendMode.Luminosity(); }
+        else if (bm == "vivid_light" || bm == "vividlight") { mode = PsBlendMode.VividLight(); }
+        else if (bm == "linear_light" || bm == "linearlight") { mode = PsBlendMode.LinearLight(); }
+        else if (bm == "pin_light" || bm == "pinlight") { mode = PsBlendMode.PinLight(); }
+        else if (bm == "hard_mix" || bm == "hardmix") { mode = PsBlendMode.HardMix(); }
+        else if (bm == "darker_color" || bm == "darkercolor") { mode = PsBlendMode.DarkerColor(); }
+        else if (bm == "lighter_color" || bm == "lightercolor") { mode = PsBlendMode.LighterColor(); }
+        else if (bm == "dissolve") { mode = PsBlendMode.Dissolve(); }
+
+        int fillOp = Clamp(GetInt(args, "fill_opacity", -1), -1, 100);
+        PsAiOp op = new PsAiOp("set_layer_style");
+        op.strArg = bm;
+        op.intArg1 = mode;
+        op.intArg2 = opVal;
+        op.intArg3 = fillOp;
+        this.ops.Add(op);
+        this.notes.Add("图层样式: " + bm + " " + Convert.ToString(opVal) + "%");
+        return "{\"ok\":true,\"blend_mode\":\"" + bm + "\",\"opacity\":" + Convert.ToString(opVal) + "}";
+    }
+
+    string ToolSetLayerBlendIf(Dictionary<string, string> args) {
+        int fillOp = Clamp(GetInt(args, "fill_opacity", 100), 0, 100);
+        int srcLo = Clamp(GetInt(args, "src_lo", 0), 0, 255);
+        int srcHi = Clamp(GetInt(args, "src_hi", 255), srcLo, 255);
+        int dstLo = Clamp(GetInt(args, "dst_lo", 0), 0, 255);
+        int dstHi = Clamp(GetInt(args, "dst_hi", 255), dstLo, 255);
+        int feather = Clamp(GetInt(args, "feather", 0), 0, 128);
+        PsAiOp op = new PsAiOp("set_layer_blend_if");
+        op.intArg1 = fillOp;
+        op.intArg2 = srcLo;
+        op.intArg3 = srcHi;
+        op.intArg4 = dstLo;
+        op.intArg5 = dstHi;
+        op.intArg6 = feather;
+        this.ops.Add(op);
+        this.notes.Add("高级混合 BlendIf: Fill=" + Convert.ToString(fillOp) + "%");
+        return "{\"ok\":true,\"fill_opacity\":" + Convert.ToString(fillOp) + "}";
+    }
+
+    string ToolSetLayerFxExtra(Dictionary<string, string> args) {
+        int glowEn = GetFlag(args, "glow_enabled", 0);
+        int glowCol = ParseHexArgb(GetStr(args, "glow_color", "#ffff99"));
+        int glowOp = Clamp(GetInt(args, "glow_opacity", 75), 0, 100);
+        int glowRad = Clamp(GetInt(args, "glow_radius", 10), 0, 48);
+        int inEn = GetFlag(args, "inner_shadow_enabled", 0);
+        int inCol = ParseHexArgb(GetStr(args, "inner_shadow_color", "#000000"));
+        int inOp = Clamp(GetInt(args, "inner_shadow_opacity", 60), 0, 100);
+        int inBlur = Clamp(GetInt(args, "inner_shadow_blur", 6), 0, 32);
+        int ovEn = GetFlag(args, "color_overlay_enabled", 0);
+        int ovCol = ParseHexArgb(GetStr(args, "color_overlay_color", "#3b82f6"));
+        int ovOp = Clamp(GetInt(args, "color_overlay_opacity", 70), 0, 100);
+
+        PsAiOp op = new PsAiOp("set_layer_fx_extra");
+        op.intArg1 = glowEn;
+        op.intArg2 = glowCol;
+        op.intArg3 = glowOp;
+        op.intArg4 = glowRad;
+        op.intArg5 = inEn;
+        op.intArg6 = inCol;
+        op.intArg7 = inOp;
+        op.intArg8 = inBlur;
+        op.intArg9 = ovEn;
+        op.intArg10 = ovCol;
+        op.intArg11 = ovOp;
+        this.ops.Add(op);
+        this.notes.Add("图层扩展样式(fx): 外发光=" + Convert.ToString(glowEn) + " 内阴影=" + Convert.ToString(inEn) + " 颜色叠加=" + Convert.ToString(ovEn));
+        return "{\"ok\":true}";
+    }
+
+    string ToolSetLayerEffects(Dictionary<string, string> args) {
+        int shEn = GetFlag(args, "shadow_enabled", 1);
+        int shOp = Clamp(GetInt(args, "shadow_opacity", 65), 0, 100);
+        int offX = Clamp(GetInt(args, "shadow_off_x", 4), -40, 40);
+        int offY = Clamp(GetInt(args, "shadow_off_y", 6), -40, 40);
+        int blur = Clamp(GetInt(args, "shadow_blur", 8), 0, 32);
+        int stEn = GetFlag(args, "stroke_enabled", 0);
+        string stHex = GetStr(args, "stroke_color", "#ffffff");
+        int stSz = Clamp(GetInt(args, "stroke_size", 3), 1, 24);
+
+        PsAiOp op = new PsAiOp("set_layer_effects");
+        op.strArg = stHex;
+        op.intArg1 = shEn;
+        op.intArg2 = shOp;
+        op.intArg3 = offX;
+        op.intArg4 = offY;
+        op.intArg5 = blur;
+        op.intArg6 = stEn;
+        op.intArg7 = ParseHexArgb(stHex);
+        op.intArg8 = stSz;
+        this.ops.Add(op);
+        this.notes.Add("图层特效(fx): 投影=" + Convert.ToString(shEn) + " 描边=" + Convert.ToString(stEn));
+        return "{\"ok\":true}";
+    }
+
+    string ToolAddAdjustmentLayer(Dictionary<string, string> args) {
+        string kindStr = GetStr(args, "kind", "color").ToLower();
+        int kind = PsAdjKind.Color();
+        int p1 = 0;
+        int p2 = 0;
+        int p3 = 0;
+        int p4 = 0;
+        string defName = "色彩调整图层";
+        if (kindStr == "hsl") {
+            kind = PsAdjKind.Hsl();
+            p1 = Clamp(GetInt(args, "hue_deg", 0), -180, 180);
+            p2 = Clamp(GetInt(args, "saturation", 0), -100, 100);
+            p3 = Clamp(GetInt(args, "light_pct", 0), -100, 100);
+            defName = "HSL 调整图层";
+        } else if (kindStr == "invert") {
+            kind = PsAdjKind.Invert();
+            defName = "反相调整图层";
+        } else if (kindStr == "bw" || kindStr == "desaturate") {
+            kind = PsAdjKind.BlackWhite();
+            defName = "黑白调整图层";
+        } else if (kindStr == "threshold") {
+            kind = PsAdjKind.Threshold();
+            p1 = Clamp(GetInt(args, "threshold_level", 128), 1, 254);
+            defName = "阈值调整图层";
+        } else if (kindStr == "exposure") {
+            kind = PsAdjKind.Exposure();
+            p1 = Clamp(GetInt(args, "exposure_x100", 50), -500, 500);
+            p2 = Clamp(GetInt(args, "offset_x100", 0), -50, 50);
+            p3 = Clamp(GetInt(args, "gamma_x100", 100), 10, 400);
+            defName = "曝光度调整图层";
+        } else if (kindStr == "vibrance") {
+            kind = PsAdjKind.Vibrance();
+            p1 = Clamp(GetInt(args, "vibrance", 35), -100, 100);
+            defName = "自然饱和度调整图层";
+        } else if (kindStr == "color_balance" || kindStr == "colorbalance") {
+            kind = PsAdjKind.ColorBalance();
+            p1 = Clamp(GetInt(args, "cyan_red", 0), -100, 100);
+            p2 = Clamp(GetInt(args, "magenta_green", 0), -100, 100);
+            p3 = Clamp(GetInt(args, "yellow_blue", 0), -100, 100);
+            p4 = 1;
+            defName = "色彩平衡调整图层";
+        } else if (kindStr == "posterize") {
+            kind = PsAdjKind.Posterize();
+            p1 = Clamp(GetInt(args, "levels", 6), 2, 64);
+            defName = "色调分离调整图层";
+        } else if (kindStr == "photo_filter" || kindStr == "photofilter") {
+            kind = PsAdjKind.PhotoFilter();
+            p1 = ParseHexArgb(GetStr(args, "tint_hex", "#ec8a00"));
+            p2 = Clamp(GetInt(args, "density", 30), 1, 100);
+            p3 = 1;
+            defName = "照片滤镜调整图层";
+        } else if (kindStr == "gradient_map" || kindStr == "gradientmap") {
+            kind = PsAdjKind.GradientMap();
+            p1 = ParseHexArgb(GetStr(args, "shadow_hex", "#0f1c3f"));
+            p2 = ParseHexArgb(GetStr(args, "mid_hex", "#8c3b6b"));
+            p3 = ParseHexArgb(GetStr(args, "highlight_hex", "#f7d99c"));
+            p4 = Clamp(GetInt(args, "midpoint_pct", 50), 10, 90);
+            defName = "渐变映射调整图层";
+        } else {
+            kind = PsAdjKind.Color();
+            p1 = Clamp(GetInt(args, "brightness", 0), -100, 100);
+            p2 = Clamp(GetInt(args, "contrast", 0), -100, 100);
+            p3 = Clamp(GetInt(args, "saturation", 0), -100, 100);
+            p4 = Clamp(GetInt(args, "warmth", 0), -100, 100);
+        }
+        string lname = GetStr(args, "name", defName);
+        PsAiOp op = new PsAiOp("add_adjustment_layer");
+        op.strArg = lname;
+        op.intArg1 = kind;
+        op.intArg2 = p1;
+        op.intArg3 = p2;
+        op.intArg4 = p3;
+        op.intArg5 = p4;
+        this.ops.Add(op);
+        this.notes.Add("新建非破坏性调整图层: " + lname);
+        return "{\"ok\":true}";
+    }
+
+    string ToolAddLayerGroup(Dictionary<string, string> args) {
+        string nm = GetStr(args, "name", "图层组");
+        int pt = GetFlag(args, "pass_through", 1);
+        int topIdx = GetInt(args, "top_idx", -1);
+        int botIdx = GetInt(args, "bot_idx", -1);
+        PsAiOp op = new PsAiOp("add_layer_group");
+        op.strArg = nm;
+        op.intArg1 = pt;
+        op.intArg2 = topIdx;
+        op.intArg3 = botIdx;
+        this.ops.Add(op);
+        this.notes.Add("新建图层组: " + nm);
+        return "{\"ok\":true,\"group\":\"" + nm + "\"}";
+    }
+
+    string ToolUngroupLayer(Dictionary<string, string> args) {
+        this.ops.Add(new PsAiOp("ungroup_layer"));
+        this.notes.Add("取消图层编组");
+        return "{\"ok\":true}";
+    }
+
+    string ToolAddTextLayer(Dictionary<string, string> args) {
+        string txt = GetStr(args, "text", "ZanPS");
+        string font = GetStr(args, "font_family", "Microsoft YaHei UI");
+        int x = GetInt(args, "x", 12);
+        int y = GetInt(args, "y", 12);
+        int fs = Clamp(GetInt(args, "font_size", 28), 8, 240);
+        int col = ParseHexArgb(GetStr(args, "hex_color", "#ffffff"));
+        int bold = GetFlag(args, "bold", 0);
+        int italic = GetFlag(args, "italic", 0);
+        int align = Clamp(GetInt(args, "align", 0), 0, 2);
+        int sp = Clamp(GetInt(args, "letter_spacing", 0), -4, 32);
+        PsAiOp op = new PsAiOp("add_text_layer");
+        op.strArg = txt;
+        op.strArg2 = font;
+        op.intArg1 = x;
+        op.intArg2 = y;
+        op.intArg3 = fs;
+        op.intArg4 = col;
+        op.intArg5 = bold;
+        op.intArg6 = align;
+        op.intArg7 = sp;
+        op.intArg8 = italic;
+        this.ops.Add(op);
+        this.notes.Add("新建文字图层: " + txt);
+        return "{\"ok\":true}";
+    }
+
+    string ToolUpdateTextLayer(Dictionary<string, string> args) {
+        string txt = GetStr(args, "text", "ZanPS");
+        string font = GetStr(args, "font_family", "");
+        int x = GetInt(args, "x", 12);
+        int y = GetInt(args, "y", 12);
+        int fs = Clamp(GetInt(args, "font_size", 28), 8, 240);
+        int col = ParseHexArgb(GetStr(args, "hex_color", "#ffffff"));
+        int bold = GetFlag(args, "bold", 0);
+        int italic = GetFlag(args, "italic", 0);
+        int align = Clamp(GetInt(args, "align", 0), 0, 2);
+        int sp = Clamp(GetInt(args, "letter_spacing", 0), -4, 32);
+        PsAiOp op = new PsAiOp("update_text_layer");
+        op.strArg = txt;
+        op.strArg2 = font;
+        op.intArg1 = x;
+        op.intArg2 = y;
+        op.intArg3 = fs;
+        op.intArg4 = col;
+        op.intArg5 = bold;
+        op.intArg6 = align;
+        op.intArg7 = sp;
+        op.intArg8 = italic;
+        this.ops.Add(op);
+        this.notes.Add("更新文字图层: " + txt);
+        return "{\"ok\":true}";
+    }
+
+    string ToolRasterizeTextLayer(Dictionary<string, string> args) {
+        this.ops.Add(new PsAiOp("rasterize_text_layer"));
+        this.notes.Add("栅格化文字图层");
+        return "{\"ok\":true}";
+    }
+
+    string ToolAdjustColor(Dictionary<string, string> args) {
+        int bri = Clamp(GetInt(args, "brightness", 0), -100, 100);
+        int con = Clamp(GetInt(args, "contrast", 0), -100, 100);
+        int sat = Clamp(GetInt(args, "saturation", 0), -100, 100);
+        int wrm = Clamp(GetInt(args, "warmth", 0), -100, 100);
+        PsAiOp op = new PsAiOp("adjust_color");
+        op.intArg1 = bri;
+        op.intArg2 = con;
+        op.intArg3 = sat;
+        op.intArg4 = wrm;
+        this.ops.Add(op);
+        this.notes.Add("调色: 亮度" + Convert.ToString(bri) + " 对比" + Convert.ToString(con)
+            + " 饱和" + Convert.ToString(sat) + " 色温" + Convert.ToString(wrm));
+        return "{\"ok\":true}";
+    }
+
+    string ToolGaussianBlur(Dictionary<string, string> args) {
+        int r = Clamp(GetInt(args, "radius", 4), 1, 32);
+        PsAiOp op = new PsAiOp("gaussian_blur");
+        op.intArg1 = r;
+        this.ops.Add(op);
+        this.notes.Add("高斯模糊: " + Convert.ToString(r) + "px");
+        return "{\"ok\":true,\"radius\":" + Convert.ToString(r) + "}";
+    }
+
+    string ToolFloodFill(Dictionary<string, string> args) {
+        int x = GetInt(args, "x", 0);
+        int y = GetInt(args, "y", 0);
+        string hex = GetStr(args, "hex_color", "#3b82f6");
+        int tol = Clamp(GetInt(args, "tolerance", 24), 0, 128);
+        int argb = ParseHexArgb(hex);
+        PsAiOp op = new PsAiOp("flood_fill");
+        op.strArg = hex;
+        op.intArg1 = x;
+        op.intArg2 = y;
+        op.intArg3 = argb;
+        op.intArg4 = tol;
+        this.ops.Add(op);
+        this.notes.Add("填充 (" + Convert.ToString(x) + "," + Convert.ToString(y) + ") " + hex);
+        return "{\"ok\":true}";
+    }
+
+    string ToolMagicWand(Dictionary<string, string> args) {
+        int x = GetInt(args, "x", 0);
+        int y = GetInt(args, "y", 0);
+        int tol = Clamp(GetInt(args, "tolerance", 28), 0, 128);
+        int feather = Clamp(GetInt(args, "feather_radius", 0), 0, 24);
+        PsAiOp op = new PsAiOp("magic_wand_select");
+        op.intArg1 = x;
+        op.intArg2 = y;
+        op.intArg3 = tol;
+        op.intArg4 = feather;
+        this.ops.Add(op);
+        this.notes.Add("魔棒选区 (" + Convert.ToString(x) + "," + Convert.ToString(y) + ")");
+        return "{\"ok\":true}";
+    }
+
+    string ToolSelectColorRange(Dictionary<string, string> args) {
+        string hex = GetStr(args, "hex_color", "#3b82f6");
+        int fuzz = Clamp(GetInt(args, "fuzziness", 48), 1, 220);
+        string modeStr = GetStr(args, "mode", "new").Trim().ToLower();
+        int opMode = 0;
+        if (modeStr == "add") { opMode = 1; }
+        else if (modeStr == "subtract") { opMode = 2; }
+        else if (modeStr == "intersect") { opMode = 3; }
+        int comp = GetFlag(args, "sample_composite", 1);
+        PsAiOp op = new PsAiOp("select_color_range");
+        op.strArg = hex;
+        op.intArg1 = ParseHexArgb(hex);
+        op.intArg2 = fuzz;
+        op.intArg3 = opMode;
+        op.intArg4 = comp;
+        this.ops.Add(op);
+        this.notes.Add("色彩范围选区: " + hex + " (容差 " + Convert.ToString(fuzz) + ")");
+        return "{\"ok\":true}";
+    }
+
+    string ToolDrawShape(Dictionary<string, string> args) {
+        string kindStr = GetStr(args, "kind", "rect").Trim().ToLower();
+        int kind = 0;
+        if (kindStr == "ellipse" || kindStr == "circle") { kind = 1; }
+        else if (kindStr == "line" || kindStr == "capsule") { kind = 2; }
+        int x0 = GetInt(args, "x0", 0);
+        int y0 = GetInt(args, "y0", 0);
+        int x1 = GetInt(args, "x1", 100);
+        int y1 = GetInt(args, "y1", 100);
+        int cornerR = Clamp(GetInt(args, "corner_radius", 0), 0, 256);
+        string fillHex = GetStr(args, "fill_color", "#3b82f6").Trim().ToLower();
+        int fillArgb = (fillHex == "none" || fillHex == "transparent" || fillHex == "") ? 0 : ParseHexArgb(fillHex);
+        string strokeHex = GetStr(args, "stroke_color", "#ffffff").Trim().ToLower();
+        int strokeArgb = (strokeHex == "none" || strokeHex == "transparent" || strokeHex == "") ? 0 : ParseHexArgb(strokeHex);
+        int strokeW = Clamp(GetInt(args, "stroke_width", kind == 2 ? 4 : 0), 0, 64);
+        int newLayer = GetFlag(args, "new_layer", 1);
+
+        PsAiOp op = new PsAiOp("draw_shape");
+        op.strArg = kindStr;
+        op.intArg1 = x0;
+        op.intArg2 = y0;
+        op.intArg3 = x1;
+        op.intArg4 = y1;
+        op.intArg5 = kind;
+        op.intArg6 = cornerR;
+        op.intArg7 = fillArgb;
+        op.intArg8 = strokeArgb;
+        op.intArg9 = (strokeW & 0xFF) | ((newLayer & 1) << 8);
+        this.ops.Add(op);
+        this.notes.Add("绘制形状: " + kindStr + " (" + Convert.ToString(x0) + "," + Convert.ToString(y0) + ")-(" + Convert.ToString(x1) + "," + Convert.ToString(y1) + ")");
+        return "{\"ok\":true}";
+    }
+
+    string ToolDrawBezierPath(Dictionary<string, string> args) {
+        string pts = GetStr(args, "points", "");
+        if (pts == "") { return "{\"ok\":false,\"error\":\"missing points\"}"; }
+        int smooth = GetFlag(args, "smooth", 1);
+        int closed = GetFlag(args, "closed", 1);
+        string actStr = GetStr(args, "action", "fill").Trim().ToLower();
+        int actMode = 1; // fill
+        if (actStr == "select" || actStr == "selection") { actMode = 0; }
+        else if (actStr == "stroke") { actMode = 2; }
+        string hex = GetStr(args, "hex_color", "#3b82f6");
+        int argb = ParseHexArgb(hex);
+        int strokeW = Clamp(GetInt(args, "stroke_width", 4), 1, 64);
+
+        PsAiOp op = new PsAiOp("draw_bezier_path");
+        op.strArg = pts;
+        op.intArg1 = smooth;
+        op.intArg2 = closed;
+        op.intArg3 = actMode;
+        op.intArg4 = argb;
+        op.intArg5 = strokeW;
+        this.ops.Add(op);
+        string label = actMode == 0 ? "转选区" : (actMode == 2 ? "描边" : "填充");
+        this.notes.Add("贝塞尔路径" + label);
+        return "{\"ok\":true}";
+    }
+
+    string ToolContentAwareFill(Dictionary<string, string> args) {
+        PsAiOp op = new PsAiOp("content_aware_fill");
+        this.ops.Add(op);
+        this.notes.Add("内容识别填充选区");
+        return "{\"ok\":true}";
+    }
+
+    string ToolMotionBlur(Dictionary<string, string> args) {
+        int ang = Clamp(GetInt(args, "angle_deg", 0), -180, 180);
+        int dist = Clamp(GetInt(args, "distance_px", 16), 2, 64);
+        PsAiOp op = new PsAiOp("motion_blur");
+        op.intArg1 = ang;
+        op.intArg2 = dist;
+        this.ops.Add(op);
+        this.notes.Add("动感模糊: " + Convert.ToString(ang) + "° " + Convert.ToString(dist) + "px");
+        return "{\"ok\":true}";
+    }
+
+    string ToolHighPass(Dictionary<string, string> args) {
+        int r = Clamp(GetInt(args, "radius", 3), 1, 32);
+        PsAiOp op = new PsAiOp("high_pass");
+        op.intArg1 = r;
+        this.ops.Add(op);
+        this.notes.Add("高反差保留: r=" + Convert.ToString(r));
+        return "{\"ok\":true}";
+    }
+
+    string ToolShadowsHighlights(Dictionary<string, string> args) {
+        int sh = Clamp(GetInt(args, "shadows_pct", 45), 0, 100);
+        int hi = Clamp(GetInt(args, "highlights_pct", 35), 0, 100);
+        int rad = Clamp(GetInt(args, "radius", 16), 4, 48);
+        PsAiOp op = new PsAiOp("shadows_highlights");
+        op.intArg1 = sh;
+        op.intArg2 = hi;
+        op.intArg3 = rad;
+        this.ops.Add(op);
+        this.notes.Add("阴影/高光: +" + Convert.ToString(sh) + "% / -" + Convert.ToString(hi) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolVibrance(Dictionary<string, string> args) {
+        int vib = Clamp(GetInt(args, "vibrance", 45), -100, 100);
+        PsAiOp op = new PsAiOp("vibrance");
+        op.intArg1 = vib;
+        this.ops.Add(op);
+        this.notes.Add("自然饱和度: " + Convert.ToString(vib));
+        return "{\"ok\":true}";
+    }
+
+    string ToolPosterize(Dictionary<string, string> args) {
+        int lv = Clamp(GetInt(args, "levels", 5), 2, 32);
+        PsAiOp op = new PsAiOp("posterize");
+        op.intArg1 = lv;
+        this.ops.Add(op);
+        this.notes.Add("色调分离: " + Convert.ToString(lv) + " 级");
+        return "{\"ok\":true}";
+    }
+
+    string ToolRadialBlur(Dictionary<string, string> args) {
+        string md = GetStr(args, "mode", "zoom").ToLower();
+        int modeInt = (md == "spin") ? 1 : 0;
+        int amt = Clamp(GetInt(args, "amount", 35), 1, 100);
+        int cxp = Clamp(GetInt(args, "cx_pct", 50), 0, 100);
+        int cyp = Clamp(GetInt(args, "cy_pct", 50), 0, 100);
+        PsAiOp op = new PsAiOp("radial_blur");
+        op.intArg1 = modeInt;
+        op.intArg2 = amt;
+        op.intArg3 = cxp;
+        op.intArg4 = cyp;
+        this.ops.Add(op);
+        this.notes.Add((modeInt == 1 ? "径向旋转模糊: " : "径向缩放模糊: ") + Convert.ToString(amt));
+        return "{\"ok\":true}";
+    }
+
+    string ToolEmboss(Dictionary<string, string> args) {
+        int ang = Clamp(GetInt(args, "angle_deg", 135), -180, 180);
+        int ht = Clamp(GetInt(args, "height_px", 3), 1, 8);
+        int amt = Clamp(GetInt(args, "amount_pct", 120), 20, 300);
+        PsAiOp op = new PsAiOp("emboss");
+        op.intArg1 = ang;
+        op.intArg2 = ht;
+        op.intArg3 = amt;
+        this.ops.Add(op);
+        this.notes.Add("浮雕: " + Convert.ToString(ang) + "° h=" + Convert.ToString(ht));
+        return "{\"ok\":true}";
+    }
+
+    string ToolFindEdges(Dictionary<string, string> args) {
+        int str = Clamp(GetInt(args, "strength", 2), 1, 5);
+        bool inv = GetFlag(args, "invert", 0) != 0;
+        PsAiOp op = new PsAiOp("find_edges");
+        op.intArg1 = str;
+        op.intArg2 = inv ? 1 : 0;
+        this.ops.Add(op);
+        this.notes.Add(inv ? "霓虹轮廓: 强度" + Convert.ToString(str) : "查找边缘: 强度" + Convert.ToString(str));
+        return "{\"ok\":true}";
+    }
+
+    string ToolSurfaceBlur(Dictionary<string, string> args) {
+        int r = Clamp(GetInt(args, "radius", 5), 1, 12);
+        int th = Clamp(GetInt(args, "threshold", 24), 5, 80);
+        PsAiOp op = new PsAiOp("surface_blur");
+        op.intArg1 = r;
+        op.intArg2 = th;
+        this.ops.Add(op);
+        this.notes.Add("表面模糊: r=" + Convert.ToString(r) + " th=" + Convert.ToString(th));
+        return "{\"ok\":true}";
+    }
+
+    string ToolDehaze(Dictionary<string, string> args) {
+        int amt = Clamp(GetInt(args, "amount", 55), -100, 100);
+        PsAiOp op = new PsAiOp("dehaze");
+        op.intArg1 = amt;
+        this.ops.Add(op);
+        this.notes.Add("去雾霾: " + Convert.ToString(amt));
+        return "{\"ok\":true}";
+    }
+
+    string ToolSplitToning(Dictionary<string, string> args) {
+        int hh = Clamp(GetInt(args, "hi_hue", 40), 0, 360);
+        int hs = Clamp(GetInt(args, "hi_sat", 45), 0, 100);
+        int sh = Clamp(GetInt(args, "sh_hue", 205), 0, 360);
+        int ss = Clamp(GetInt(args, "sh_sat", 50), 0, 100);
+        int bal = Clamp(GetInt(args, "balance", 0), -100, 100);
+        PsAiOp op = new PsAiOp("split_toning");
+        op.intArg1 = hh;
+        op.intArg2 = hs;
+        op.intArg3 = sh;
+        op.intArg4 = ss;
+        op.intArg5 = bal;
+        this.ops.Add(op);
+        this.notes.Add("分离色调: 高光" + Convert.ToString(hh) + "° 阴影" + Convert.ToString(sh) + "°");
+        return "{\"ok\":true}";
+    }
+
+    string ToolRefineSelectionEdge(Dictionary<string, string> args) {
+        int sm = Clamp(GetInt(args, "smooth_px", 2), 0, 16);
+        int ft = Clamp(GetInt(args, "feather_px", 2), 0, 32);
+        int ct = Clamp(GetInt(args, "contrast_pct", 40), 0, 100);
+        int sh = Clamp(GetInt(args, "shift_px", 0), -16, 16);
+        PsAiOp op = new PsAiOp("refine_selection_edge");
+        op.intArg1 = sm;
+        op.intArg2 = ft;
+        op.intArg3 = ct;
+        op.intArg4 = sh;
+        this.ops.Add(op);
+        this.notes.Add("选择并遮住精修: 平滑" + Convert.ToString(sm) + " 羽化" + Convert.ToString(ft) + " 对比" + Convert.ToString(ct) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolBlackWhiteMix(Dictionary<string, string> args) {
+        int r = Clamp(GetInt(args, "reds", 40), -200, 300);
+        int y = Clamp(GetInt(args, "yellows", 60), -200, 300);
+        int g = Clamp(GetInt(args, "greens", 40), -200, 300);
+        int c = Clamp(GetInt(args, "cyans", 60), -200, 300);
+        int b = Clamp(GetInt(args, "blues", 20), -200, 300);
+        int m = Clamp(GetInt(args, "magentas", 80), -200, 300);
+        PsAiOp op = new PsAiOp("black_white_mix");
+        op.intArg1 = r;
+        op.intArg2 = y;
+        op.intArg3 = g;
+        op.intArg4 = c;
+        op.intArg5 = b;
+        op.intArg6 = m;
+        this.ops.Add(op);
+        this.notes.Add("黑白六色混合: R=" + Convert.ToString(r) + " B=" + Convert.ToString(b));
+        return "{\"ok\":true}";
+    }
+
+    string ToolPhotoFilter(Dictionary<string, string> args) {
+        string hex = GetStr(args, "hex_color", "#ec8a00");
+        int dens = Clamp(GetInt(args, "density_pct", 35), 1, 100);
+        int pl = GetFlag(args, "preserve_luma", 1);
+        PsAiOp op = new PsAiOp("photo_filter");
+        op.strArg = hex;
+        op.intArg1 = ParseHexArgb(hex);
+        op.intArg2 = dens;
+        op.intArg3 = pl;
+        this.ops.Add(op);
+        this.notes.Add("照片滤镜: " + hex + " " + Convert.ToString(dens) + "%");
+        return "{\"ok\":true}";
+    }
+
+    string ToolChannelMixer(Dictionary<string, string> args) {
+        int rr = Clamp(GetInt(args, "rr", 100), -200, 200);
+        int rg = Clamp(GetInt(args, "rg", 0), -200, 200);
+        int rb = Clamp(GetInt(args, "rb", 0), -200, 200);
+        int gr = Clamp(GetInt(args, "gr", 0), -200, 200);
+        int gg = Clamp(GetInt(args, "gg", 100), -200, 200);
+        int gb = Clamp(GetInt(args, "gb", 0), -200, 200);
+        int br = Clamp(GetInt(args, "br", 0), -200, 200);
+        int bg = Clamp(GetInt(args, "bg", 0), -200, 200);
+        int bb = Clamp(GetInt(args, "bb", 100), -200, 200);
+        bool mono = GetFlag(args, "monochrome", 0) != 0;
+        PsAiOp op = new PsAiOp("channel_mixer");
+        op.strArg = mono ? "mono" : "";
+        op.intArg1 = rr; op.intArg2 = rg; op.intArg3 = rb;
+        op.intArg4 = gr; op.intArg5 = gg; op.intArg6 = gb;
+        op.intArg7 = br; op.intArg8 = bg; op.intArg9 = bb;
+        this.ops.Add(op);
+        this.notes.Add(mono ? "通道混合器 (单色)" : "通道混合器");
+        return "{\"ok\":true}";
+    }
+}

@@ -1,0 +1,833 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Json;
+using System.Net.External;
+using System.Net.Http;
+using System.Net.Http.Client;
+using System.Net.Sockets;
+using Ai;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.AiBridge;
+
+public partial class PsAiService {
+    // 在 UI 线程原子应用 AI 规划出的所有图像编辑指令，并写入 HistoryStack (isAi=true)。
+    public static int ApplyOpsToDocument(PsTileDocument doc, PsEditorState state, List<PsAiOp> ops) {
+        if (doc == null || ops == null || ops.Count == 0) { return 0; }
+        int applied = 0;
+        for (int i = 0; i < ops.Count; i = i + 1) {
+            PsAiOp op = ops[i];
+            if (op.op == "add_layer") {
+                doc.AddLayer(op.strArg);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                }
+                applied = applied + 1;
+            } else if (op.op == "set_layer_style") {
+                PsTileLayer cur = doc.ActiveLayer();
+                if (cur != null) {
+                    cur.blendMode = op.intArg1;
+                    cur.opacity = op.intArg2;
+                    if (op.intArg3 >= 0) {
+                        cur.fillOpacity = op.intArg3;
+                    }
+                    doc.CommitHistory("AI 图层样式 " + op.strArg, true);
+                    applied = applied + 1;
+                }
+            } else if (op.op == "set_layer_blend_if") {
+                if (doc.SetLayerAdvancedBlendActiveLayer(
+                    op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5, op.intArg6)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 高级混合 (Blend If)";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "set_layer_fx_extra") {
+                if (doc.SetLayerFxExtraActiveLayer(
+                    op.intArg1 != 0, op.intArg2, op.intArg3, op.intArg4,
+                    op.intArg5 != 0, op.intArg6, op.intArg7, 2, 3, op.intArg8,
+                    op.intArg9 != 0, op.intArg10, op.intArg11)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 扩展图层特效 (fx)";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "set_layer_effects") {
+                if (doc.SetLayerEffectsActiveLayer(
+                    op.intArg1 != 0, unchecked((int)0xFF000000), op.intArg2, op.intArg3, op.intArg4, op.intArg5,
+                    op.intArg6 != 0, op.intArg7, op.intArg8, 100)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 图层特效 (fx)";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "add_adjustment_layer") {
+                doc.AddAdjustmentLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5, op.strArg);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                }
+                applied = applied + 1;
+            } else if (op.op == "add_layer_group") {
+                if (op.intArg2 >= 0 && op.intArg3 >= op.intArg2) {
+                    doc.GroupRange(op.intArg2, op.intArg3, op.strArg, op.intArg1 != 0);
+                } else {
+                    doc.AddLayerGroup(op.strArg, op.intArg1 != 0);
+                }
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                }
+                applied = applied + 1;
+            } else if (op.op == "ungroup_layer") {
+                if (doc.UngroupActiveLayer()) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "add_text_layer") {
+                if (doc.AddTextLayer(op.strArg, op.intArg1, op.intArg2, op.intArg3, op.intArg4,
+                    op.intArg5 != 0, op.intArg6, op.intArg7, 125) >= 0) {
+                    if ((op.strArg2 != null && op.strArg2 != "" && op.strArg2 != "Microsoft YaHei UI") || op.intArg8 != 0) {
+                        doc.SetTextFontStyleActiveLayer(op.strArg2, op.intArg8 != 0);
+                    }
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "update_text_layer") {
+                if (doc.UpdateTextLayerActiveLayer(op.strArg, op.intArg1, op.intArg2, op.intArg3, op.intArg4,
+                    op.intArg5 != 0, op.intArg6, op.intArg7, 125)) {
+                    if ((op.strArg2 != null && op.strArg2 != "") || op.intArg8 != 0) {
+                        doc.SetTextFontStyleActiveLayer(op.strArg2, op.intArg8 != 0);
+                    }
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "rasterize_text_layer") {
+                if (doc.RasterizeTextLayerActiveLayer()) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "adjust_color") {
+                doc.ApplyColorAdjustActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 调色";
+                }
+                applied = applied + 1;
+            } else if (op.op == "gaussian_blur") {
+                doc.ApplyGaussianBlurActiveLayer(op.intArg1);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 高斯模糊 (" + Convert.ToString(op.intArg1) + "px)";
+                }
+                applied = applied + 1;
+            } else if (op.op == "flood_fill") {
+                int changed = doc.FloodFillActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4);
+                if (changed > 0 && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 填充 " + op.strArg;
+                }
+                applied = applied + 1;
+            } else if (op.op == "magic_wand_select") {
+                int selected = doc.SelectMagicWandActiveLayer(op.intArg1, op.intArg2, op.intArg3, true);
+                if (selected > 0) {
+                    if (op.intArg4 > 0) { doc.FeatherSelection(op.intArg4); }
+                    List<int> box = doc.SelectionBounds();
+                    if (state != null) {
+                        state.hasSelection = true;
+                        state.selX = box[0];
+                        state.selY = box[1];
+                        state.selW = box[2];
+                        state.selH = box[3];
+                    }
+                }
+                applied = applied + 1;
+            } else if (op.op == "select_color_range") {
+                int selected = doc.SelectColorRange(op.intArg1, op.intArg2, op.intArg4 != 0, op.intArg3);
+                if (selected > 0) {
+                    List<int> box = doc.SelectionBounds();
+                    if (state != null) {
+                        state.hasSelection = true;
+                        state.selX = box[0];
+                        state.selY = box[1];
+                        state.selW = box[2];
+                        state.selH = box[3];
+                    }
+                } else {
+                    doc.ClearSelection();
+                    if (state != null) {
+                        state.hasSelection = false;
+                        state.selX = 0; state.selY = 0; state.selW = 0; state.selH = 0;
+                    }
+                }
+                applied = applied + 1;
+            } else if (op.op == "draw_shape") {
+                int strokeW = op.intArg9 & 0xFF;
+                bool createLayer = ((op.intArg9 >> 8) & 1) != 0;
+                if (doc.DrawShapeOnLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4,
+                        op.intArg5, op.intArg6, op.intArg7, op.intArg8, strokeW, createLayer)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 矢量形状";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "draw_bezier_path") {
+                List<int> axQ8 = new List<int>();
+                List<int> ayQ8 = new List<int>();
+                List<int> inxQ8 = new List<int>();
+                List<int> inyQ8 = new List<int>();
+                List<int> outxQ8 = new List<int>();
+                List<int> outyQ8 = new List<int>();
+                ParseBezierPointsQ8(op.strArg, op.intArg1 != 0, op.intArg2 != 0, axQ8, ayQ8, inxQ8, inyQ8, outxQ8, outyQ8);
+                if (axQ8.Count >= 2) {
+                    if (op.intArg3 == 0) {
+                        int selCnt = doc.PathToSelection(axQ8, ayQ8, inxQ8, inyQ8, outxQ8, outyQ8, true, 0);
+                        if (selCnt > 0) {
+                            List<int> box = doc.SelectionBounds();
+                            if (state != null) {
+                                state.hasSelection = true;
+                                state.selX = box[0];
+                                state.selY = box[1];
+                                state.selW = box[2];
+                                state.selH = box[3];
+                            }
+                        } else {
+                            doc.ClearSelection();
+                            if (state != null) {
+                                state.hasSelection = false;
+                                state.selX = 0; state.selY = 0; state.selW = 0; state.selH = 0;
+                            }
+                        }
+                        applied = applied + 1;
+                    } else {
+                        bool isStroke = op.intArg3 == 2;
+                        int changed = doc.PaintPathActiveLayer(
+                            axQ8, ayQ8, inxQ8, inyQ8, outxQ8, outyQ8,
+                            op.intArg2 != 0, isStroke, op.intArg4, op.intArg5);
+                        if (changed > 0) {
+                            if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                                doc.history[doc.historyIndex].isAi = true;
+                                doc.history[doc.historyIndex].actionName = isStroke ? "AI 贝塞尔路径描边" : "AI 贝塞尔路径填充";
+                            }
+                            applied = applied + 1;
+                        }
+                    }
+                }
+            } else if (op.op == "adjust_hsl") {
+                doc.ApplyHslActiveLayer(op.intArg1, op.intArg2, op.intArg3);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 色相/饱和度";
+                }
+                applied = applied + 1;
+            } else if (op.op == "unsharp_mask") {
+                doc.ApplyUnsharpMaskActiveLayer(op.intArg1, op.intArg2, op.intArg3);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI USM 锐化";
+                }
+                applied = applied + 1;
+            } else if (op.op == "apply_levels") {
+                doc.ApplyLevelsActiveLayer(op.intArg1, op.intArg2, op.intArg3, 0, 255);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 色阶调整";
+                }
+                applied = applied + 1;
+            } else if (op.op == "invert_colors") {
+                if (doc.InvertActiveLayer() && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 反相";
+                }
+                applied = applied + 1;
+            } else if (op.op == "desaturate_layer") {
+                if (doc.DesaturateActiveLayer() && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 去色";
+                }
+                applied = applied + 1;
+            } else if (op.op == "add_layer_mask") {
+                if (doc.AddLayerMaskActiveLayer() && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 添加蒙版";
+                }
+                applied = applied + 1;
+            } else if (op.op == "auto_levels") {
+                if (doc.ApplyAutoLevelsActiveLayer() && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 自动色阶";
+                }
+                applied = applied + 1;
+            } else if (op.op == "vignette") {
+                if (doc.ApplyVignetteActiveLayer(op.intArg1, op.intArg2) && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 电影暗角";
+                }
+                applied = applied + 1;
+            } else if (op.op == "mosaic_pixelate") {
+                if (doc.ApplyMosaicActiveLayer(op.intArg1) && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 马赛克";
+                }
+                applied = applied + 1;
+            } else if (op.op == "color_balance") {
+                if (doc.ApplyColorBalanceActiveLayer(op.intArg1, op.intArg2, op.intArg3, true) && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 色彩平衡";
+                }
+                applied = applied + 1;
+            } else if (op.op == "stroke_selection") {
+                if (doc.StrokeSelectionActiveLayer(op.intArg1, op.intArg2)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 选区描边";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "content_aware_fill") {
+                if (doc.ContentAwareFillSelection() > 0) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 内容识别填充";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "motion_blur") {
+                if (doc.ApplyMotionBlurActiveLayer(op.intArg1, op.intArg2)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 动感模糊";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "high_pass") {
+                if (doc.ApplyHighPassActiveLayer(op.intArg1)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 高反差保留";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "shadows_highlights") {
+                if (doc.ApplyShadowsHighlightsActiveLayer(op.intArg1, op.intArg2, op.intArg3)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 阴影/高光";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "vibrance") {
+                if (doc.ApplyVibranceActiveLayer(op.intArg1)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 自然饱和度";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "posterize") {
+                if (doc.ApplyPosterizeActiveLayer(op.intArg1)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 色调分离";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "radial_blur") {
+                if (doc.ApplyRadialBlurActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = op.intArg1 == 1 ? "AI 径向旋转模糊" : "AI 径向缩放模糊";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "emboss") {
+                if (doc.ApplyEmbossActiveLayer(op.intArg1, op.intArg2, op.intArg3)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 浮雕滤镜";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "find_edges") {
+                if (doc.ApplyFindEdgesActiveLayer(op.intArg1, op.intArg2 != 0)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = op.intArg2 != 0 ? "AI 霓虹轮廓" : "AI 查找边缘";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "surface_blur") {
+                if (doc.ApplySurfaceBlurActiveLayer(op.intArg1, op.intArg2)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 表面模糊";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "dehaze") {
+                if (doc.ApplyDehazeActiveLayer(op.intArg1)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 去雾霾";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "split_toning") {
+                if (doc.ApplySplitToningActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 分离色调";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "refine_selection_edge") {
+                int remRef = doc.RefineSelectionOrMask(op.intArg1, op.intArg2, op.intArg3, op.intArg4);
+                if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    PsTileLayer curL = doc.ActiveLayer();
+                    if (curL != null && curL.editingMask) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 蒙版边缘精修";
+                    }
+                }
+                if (state != null) {
+                    if (doc.hasSelection) {
+                        List<int> box = doc.SelectionBounds();
+                        state.hasSelection = true;
+                        state.selX = box[0];
+                        state.selY = box[1];
+                        state.selW = box[2];
+                        state.selH = box[3];
+                    } else {
+                        state.hasSelection = false;
+                        state.selW = 0;
+                        state.selH = 0;
+                    }
+                }
+                if (remRef >= 0) { applied = applied + 1; }
+            } else if (op.op == "black_white_mix") {
+                if (doc.ApplyBlackWhiteMixActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5, op.intArg6)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 黑白六色混合";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "photo_filter") {
+                if (doc.ApplyPhotoFilterActiveLayer(op.intArg1, op.intArg2, op.intArg3 != 0)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 照片滤镜";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "channel_mixer") {
+                if (doc.ApplyChannelMixerActiveLayer(
+                    op.intArg1, op.intArg2, op.intArg3,
+                    op.intArg4, op.intArg5, op.intArg6,
+                    op.intArg7, op.intArg8, op.intArg9, op.strArg == "mono")) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 通道混合器";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "equalize_histogram") {
+                if (doc.ApplyEqualizeActiveLayer()) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 色调均化";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "median_denoise") {
+                if (doc.ApplyMedianFilterActiveLayer(op.intArg1)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 中间值去噪";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "perspective_transform") {
+                int w256 = doc.width * 256;
+                int h256 = doc.height * 256;
+                if (doc.ApplyPerspectiveTransformActiveLayer(
+                    w256 * op.intArg1 / 100, h256 * op.intArg2 / 100,
+                    w256 * op.intArg3 / 100, h256 * op.intArg4 / 100,
+                    w256 * op.intArg5 / 100, h256 * op.intArg6 / 100,
+                    w256 * op.intArg7 / 100, h256 * op.intArg8 / 100)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 透视四点变换";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "gradient_map") {
+                if (doc.ApplyGradientMapActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 渐变映射";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "exposure_adjust") {
+                if (doc.ApplyExposureActiveLayer(op.intArg1, op.intArg2, op.intArg3)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 曝光校正";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "apply_lut3d") {
+                bool okLut = (op.strArg != null && op.strArg.StartsWith("CUBE:"))
+                    ? doc.ApplyLut3dCubeTextActiveLayer(op.strArg.Substring(5), op.intArg1)
+                    : doc.ApplyLut3dPresetActiveLayer(op.strArg, op.intArg1);
+                if (okLut) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 3D LUT 调色";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "selective_color") {
+                if (doc.ApplySelectiveColorActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5, op.intArg6 != 0)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 可选颜色 (" + op.strArg + ")";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "clarity_texture") {
+                if (doc.ApplyClarityTextureActiveLayer(op.intArg1, op.intArg2)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 清晰度与纹理";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "hsl_8band") {
+                if (doc.ApplyHsl8BandActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 8频段 HSL (" + op.strArg + ")";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "decontaminate_colors") {
+                if (doc.DecontaminateColorsActiveLayer(op.intArg1, op.intArg2)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 边缘净化去溢色";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "save_alpha_channel") {
+                if (doc.SaveSelectionAsChannel(op.strArg) >= 0) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "load_alpha_channel") {
+                int chIdx = op.intArg1 < 0 ? (doc.alphaChannels.Count - 1) : op.intArg1;
+                if (doc.LoadChannelToSelection(chIdx)) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "save_path") {
+                List<int> pxs = new List<int>();
+                List<int> pys = new List<int>();
+                if (op.strArg2 != null && op.strArg2 != "") {
+                    List<string> pairs = op.strArg2.Split(';');
+                    for (int pi = 0; pi < pairs.Count; pi = pi + 1) {
+                        List<string> xy = pairs[pi].Trim().Split(',');
+                        if (xy.Count >= 2) {
+                            try {
+                                pxs.Add(Convert.ToInt32(xy[0].Trim()));
+                                pys.Add(Convert.ToInt32(xy[1].Trim()));
+                            } catch (Exception) { }
+                        }
+                    }
+                }
+                if (doc.SavePath(op.strArg, pxs, pys, op.intArg1 != 0) >= 0) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "path_to_selection") {
+                int pIdx = op.intArg1 < 0 ? (doc.savedPaths.Count - 1) : op.intArg1;
+                if (doc.LoadPathToSelection(pIdx) > 0) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "heal_patch_freq") {
+                if (doc.ApplyHealFreqStrokeActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5, op.intArg6, op.intArg7)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = "AI 频率分离修复";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "sponge_stroke") {
+                if (doc.ApplySpongeStrokeActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5, op.intArg6, op.intArg7, op.intArg8 != 0)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                        doc.history[doc.historyIndex].actionName = op.intArg8 != 0 ? "AI 海绵加色" : "AI 海绵去色";
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "add_guide") {
+                if (doc.AddGuide(op.intArg1 != 0, op.intArg2) >= 0) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "create_snapshot") {
+                if (doc.CreateNamedSnapshot(op.strArg) >= 0) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "restore_snapshot") {
+                int sIdx = op.intArg1 < 0 ? (doc.namedSnapshots.Count - 1) : op.intArg1;
+                if (doc.RestoreNamedSnapshot(sIdx)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "copy_to_clipboard") {
+                if (doc.CopySelectionOrLayerToSystemClipboard(op.intArg1 != 0)) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "paste_from_clipboard") {
+                if (doc.PasteFromSystemClipboardAsLayer(op.strArg)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "convert_to_smart_object") {
+                if (doc.ConvertActiveLayerToSmartObject()) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "set_smart_transform") {
+                if (doc.SetSmartTransformActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "set_smart_filters") {
+                if (doc.SetSmartFiltersActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "rasterize_smart_object") {
+                if (doc.RasterizeSmartObjectActiveLayer()) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "convert_colorspace") {
+                if (doc.ConvertColorSpaceActiveLayer(op.intArg1, op.intArg2)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "cmyk_soft_proof") {
+                if (doc.ApplyCmykSoftProofActiveLayer(op.intArg1, op.intArg2 != 0, op.intArg3) >= 0) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "hdr_tonemap") {
+                if (doc.ApplyHdrTonemapActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5 != 0)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "batch_process_folder") {
+                string ext = op.intArg2 == 1 ? ".jpg" : (op.intArg2 == 2 ? ".zps" : ".png");
+                PsActionMacro macro = PsActionMacro.PresetTealOrangeRetouch();
+                int done = macro.BatchProcessFolder(op.strArg, op.strArg2, ext, op.intArg1);
+                if (done > 0) {
+                    applied = applied + 1;
+                }
+            } else if (op.op == "lens_correction") {
+                if (doc.ApplyLensCorrectionActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4, op.intArg5 != 0)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "denoise_pro") {
+                if (doc.ApplyDenoiseActiveLayer(op.intArg1, op.intArg2, op.intArg3)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "set_text_warp") {
+                if (doc.SetTextWarpActiveLayer(op.intArg1, op.intArg2)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "set_layer_fx_v3") {
+                if (doc.SetLayerFxV3ActiveLayer(
+                    op.intArg1 != 0, op.intArg2, op.intArg3, op.intArg4,
+                    unchecked((int)0xFFFFFFFF), 80, unchecked((int)0xFF000000), 75,
+                    op.intArg5 != 0, op.intArg6, op.intArg7, op.intArg8, op.intArg9)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "mesh_warp") {
+                List<int> dxs = new List<int>();
+                List<int> dys = new List<int>();
+                for (int gi = 0; gi < 9; gi = gi + 1) {
+                    dxs.Add(gi == 4 ? op.intArg1 : 0);
+                    dys.Add(gi == 4 ? op.intArg2 : 0);
+                }
+                if (doc.ApplyMeshWarpActiveLayer(3, 3, dxs, dys)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "exposure_fusion") {
+                if (doc.ExposureFusionWithBelowActiveLayer(op.intArg1, op.intArg2, op.intArg3) >= 0) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "focus_stack") {
+                if (doc.FocusStackWithBelowActiveLayer(op.intArg1) >= 0) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "load_layer_selection") {
+                int cnt = doc.LoadSelectionFromLayerOrMask();
+                if (state != null) {
+                    if (cnt > 0) {
+                        List<int> box = doc.SelectionBounds();
+                        state.hasSelection = true;
+                        state.selX = box[0];
+                        state.selY = box[1];
+                        state.selW = box[2];
+                        state.selH = box[3];
+                    } else {
+                        state.hasSelection = false;
+                        state.selX = 0;
+                        state.selY = 0;
+                        state.selW = 0;
+                        state.selH = 0;
+                    }
+                }
+                applied = applied + 1;
+            } else if (op.op == "expand_contract_selection") {
+                int rem = doc.ModifySelection(op.intArg1);
+                if (state != null) {
+                    if (rem > 0) {
+                        List<int> box = doc.SelectionBounds();
+                        state.hasSelection = true;
+                        state.selX = box[0];
+                        state.selY = box[1];
+                        state.selW = box[2];
+                        state.selH = box[3];
+                    } else {
+                        state.hasSelection = false;
+                        state.selW = 0;
+                        state.selH = 0;
+                    }
+                }
+                applied = applied + 1;
+            } else if (op.op == "apply_layer_mask") {
+                if (doc.ApplyLayerMaskActiveLayer() && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = "AI 应用图层蒙版";
+                }
+                applied = applied + 1;
+            } else if (op.op == "toggle_clipping_mask") {
+                if (doc.ToggleClippingMaskActiveLayer()) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "rotate_active_layer") {
+                bool okRot = op.intArg1 == 0 ? doc.RotateActiveLayer90CCW() : doc.RotateActiveLayer90CW();
+                if (okRot && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                    doc.history[doc.historyIndex].isAi = true;
+                    doc.history[doc.historyIndex].actionName = op.intArg1 == 0 ? "AI 逆时针旋转图层" : "AI 顺时针旋转图层";
+                }
+                applied = applied + 1;
+            } else if (op.op == "prepare_outpaint") {
+                if (doc.PrepareOutpaintCanvas(op.intArg1, op.intArg2, op.intArg3, op.intArg4)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    if (state != null && doc.hasSelection) {
+                        List<int> box = doc.SelectionBounds();
+                        state.hasSelection = true;
+                        state.selX = box[0];
+                        state.selY = box[1];
+                        state.selW = box[2];
+                        state.selH = box[3];
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "tonal_adjust_dithered") {
+                if (doc.TonalAdjustDitheredActiveLayer(op.intArg1, op.intArg2, op.intArg3, op.intArg4)) {
+                    if (doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count) {
+                        doc.history[doc.historyIndex].isAi = true;
+                    }
+                    applied = applied + 1;
+                }
+            } else if (op.op == "undo_last") {
+                bool anyUndone = false;
+                for (int u = 0; u < op.intArg1; u = u + 1) {
+                    if (doc.Undo()) {
+                        anyUndone = true;
+                    } else {
+                        break;
+                    }
+                }
+                if (anyUndone) {
+                    if (state != null) {
+                        state.hasSelection = doc.hasSelection;
+                        if (doc.hasSelection) {
+                            List<int> box = doc.SelectionBounds();
+                            state.selX = box[0];
+                            state.selY = box[1];
+                            state.selW = box[2];
+                            state.selH = box[3];
+                        } else {
+                            state.selX = 0;
+                            state.selY = 0;
+                            state.selW = 0;
+                            state.selH = 0;
+                        }
+                    }
+                    applied = applied + 1;
+                }
+            }
+        }
+        return applied;
+    }
+}

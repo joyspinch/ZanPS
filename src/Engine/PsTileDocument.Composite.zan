@@ -1,0 +1,843 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+public partial class PsTileDocument {
+    nint EnsureScratchTileOut() {
+        int ts = this.tileSize;
+        if (this.scratchTileOut == 0) {
+            this.scratchTileOut = NativeMemory.Alloc(ts * ts * 4);
+        }
+        return this.scratchTileOut;
+    }
+
+    nint EnsureScratchClipMask() {
+        int ts = this.tileSize;
+        if (this.scratchClipMask == 0) {
+            this.scratchClipMask = NativeMemory.Alloc(ts * ts);
+        }
+        return this.scratchClipMask;
+    }
+
+    nint EnsureScratchEffMask() {
+        int ts = this.tileSize;
+        if (this.scratchEffMask == 0) {
+            this.scratchEffMask = NativeMemory.Alloc(ts * ts);
+        }
+        return this.scratchEffMask;
+    }
+
+    nint EnsureScratchAdjTile() {
+        int ts = this.tileSize;
+        if (this.scratchAdjTile == 0) {
+            this.scratchAdjTile = NativeMemory.Alloc(ts * ts * 4);
+        }
+        return this.scratchAdjTile;
+    }
+
+    void FillBaseClipMask(nint clipMask, nint srcPtr, int op255, nint lmask, int pixCount) {
+        if (srcPtr == 0 || op255 <= 0) {
+            NativeMemory.Fill(clipMask, 0, pixCount);
+            return;
+        }
+        Span<int> sp = new Span<int>(srcPtr, pixCount);
+        Span<byte> cm = new Span<byte>(clipMask, pixCount);
+        if (lmask != 0) {
+            Span<byte> lm = new Span<byte>(lmask, pixCount);
+            for (int i = 0; i < pixCount; i = i + 1) {
+                int a = (sp[i] >> 24) & 255;
+                int ca = a * op255 / 255;
+                ca = ca * (lm[i] & 255) / 255;
+                cm[i] = (byte)ca;
+            }
+        } else {
+            for (int i = 0; i < pixCount; i = i + 1) {
+                int a = (sp[i] >> 24) & 255;
+                cm[i] = (byte)(a * op255 / 255);
+            }
+        }
+    }
+
+    // 统一单瓦片合成器：支持图层蒙版、剪贴蒙版 (clippedToBelow)、非破坏性调整图层与活动层实时预览覆盖。
+    bool CompositeSingleTile(int tx, int ty, nint tileOut, int overrideIdx, nint overrideTile) {
+        return this.CompositeSingleTileEx(tx, ty, tileOut, overrideIdx, overrideTile, -1);
+    }
+
+    bool CompositeSingleTileEx(int tx, int ty, nint tileOut, int overrideIdx, nint overrideTile, int excludeIdx) {
+        int ts = this.tileSize;
+        int pixCount = ts * ts;
+        NativeMemory.Fill(tileOut, 0, pixCount * 4);
+        bool tileHasContent = false;
+        bool baseClipActive = false;
+        bool hasAnyClipMask = false;
+
+        for (int li = this.layers.Count - 1; li >= 0; li = li - 1) {
+            PsTileLayer layer = this.layers[li];
+            if (li == excludeIdx) {
+                if (!layer.clippedToBelow) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                }
+                continue;
+            }
+            if (!layer.clippedToBelow) {
+                if (!layer.visible || layer.opacity <= 0) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    continue;
+                }
+                if (layer.IsAdjustment()) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    if (!tileHasContent) { continue; }
+                    nint adjTile = this.EnsureScratchAdjTile();
+                    if (adjTile == 0) { continue; }
+                    NativeMemory.Copy(adjTile, tileOut, pixCount * 4);
+                    layer.ApplyAdjustmentToBuffer(adjTile, pixCount, 0);
+                    int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                    nint lmask = this.SliceLayerMaskScratch(layer, tx, ty);
+                    PsNativeKernel.BlendAdjustment(tileOut, adjTile, ts, ts, layer.blendMode, op255, lmask);
+                    continue;
+                }
+                baseClipActive = true;
+                nint srcPtr = 0;
+                if (li == overrideIdx && overrideTile != 0) {
+                    srcPtr = overrideTile;
+                } else {
+                    PsTileBuffer srcTile = layer.GetTile(tx, ty);
+                    if (srcTile != null) { srcPtr = srcTile.ptr; }
+                }
+                int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                nint lmask = srcPtr != 0 ? this.SliceLayerMaskScratch(layer, tx, ty) : 0;
+                if (li > 0 && this.layers[li - 1].clippedToBelow) {
+                    nint cm = this.EnsureScratchClipMask();
+                    if (cm != 0) {
+                        this.FillBaseClipMask(cm, srcPtr, op255, lmask, pixCount);
+                        hasAnyClipMask = true;
+                    } else {
+                        hasAnyClipMask = false;
+                    }
+                } else {
+                    hasAnyClipMask = false;
+                }
+                if (srcPtr != 0) {
+                    PsNativeKernel.TileBlend(tileOut, srcPtr, ts, ts, layer.blendMode, op255, lmask);
+                    tileHasContent = true;
+                }
+            } else {
+                if (!baseClipActive || !hasAnyClipMask || !layer.visible || layer.opacity <= 0) {
+                    continue;
+                }
+                int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                nint lmask = this.SliceLayerMaskScratch(layer, tx, ty);
+                nint cm = this.scratchClipMask;
+                nint effMask = cm;
+                if (lmask != 0) {
+                    nint em = this.EnsureScratchEffMask();
+                    if (em != 0) {
+                        Span<byte> lm = new Span<byte>(lmask, pixCount);
+                        Span<byte> cs = new Span<byte>(cm, pixCount);
+                        Span<byte> es = new Span<byte>(em, pixCount);
+                        for (int i = 0; i < pixCount; i = i + 1) {
+                            es[i] = (byte)((lm[i] & 255) * (cs[i] & 255) / 255);
+                        }
+                        effMask = em;
+                    }
+                }
+                if (layer.IsAdjustment()) {
+                    if (!tileHasContent) { continue; }
+                    nint adjTile = this.EnsureScratchAdjTile();
+                    if (adjTile == 0) { continue; }
+                    NativeMemory.Copy(adjTile, tileOut, pixCount * 4);
+                    layer.ApplyAdjustmentToBuffer(adjTile, pixCount, 0);
+                    PsNativeKernel.BlendAdjustment(tileOut, adjTile, ts, ts, layer.blendMode, op255, effMask);
+                    continue;
+                }
+                nint srcPtr = 0;
+                if (li == overrideIdx && overrideTile != 0) {
+                    srcPtr = overrideTile;
+                } else {
+                    PsTileBuffer srcTile = layer.GetTile(tx, ty);
+                    if (srcTile != null) { srcPtr = srcTile.ptr; }
+                }
+                if (srcPtr == 0) { continue; }
+                PsNativeKernel.TileBlend(tileOut, srcPtr, ts, ts, layer.blendMode, op255, effMask);
+                tileHasContent = true;
+            }
+        }
+        return tileHasContent;
+    }
+
+    bool HasAnyVisibleFx(int excludeIdx) {
+        if (this.layers == null) { return false; }
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            if (i == excludeIdx) { continue; }
+            PsTileLayer l = this.layers[i];
+            if (l == null) { continue; }
+            if (l.IsGroupMarker()) { return true; }
+            if (l.visible && l.opacity > 0 && l.NeedsAdvancedComposite()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    int MaxVisibleFxPadding() {
+        if (this.layers == null) { return 0; }
+        int maxPad = 0;
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            PsTileLayer l = this.layers[i];
+            if (l == null || !l.visible || l.opacity <= 0) { continue; }
+            if (l.fxGradOverlayEnabled && l.fxGradOpacity > 0) {
+                return -1; // 渐变叠加依赖全局画布包围盒，回退全画布合成以保证精确一致
+            }
+            if (l.fxShadowEnabled && l.fxShadowOpacity > 0) {
+                int ox = l.fxShadowOffX < 0 ? (0 - l.fxShadowOffX) : l.fxShadowOffX;
+                int oy = l.fxShadowOffY < 0 ? (0 - l.fxShadowOffY) : l.fxShadowOffY;
+                int p = Math.Max(ox, oy) + Math.Max(0, l.fxShadowBlur) * 3 + 4;
+                if (p > maxPad) { maxPad = p; }
+            }
+            if (l.fxStrokeEnabled && l.fxStrokeOpacity > 0 && l.fxStrokeSize > 0) {
+                int p = l.fxStrokeSize + 4;
+                if (p > maxPad) { maxPad = p; }
+            }
+            if (l.fxGlowEnabled && l.fxGlowOpacity > 0 && l.fxGlowRadius > 0) {
+                int p = l.fxGlowRadius * 3 + 4;
+                if (p > maxPad) { maxPad = p; }
+            }
+            if (l.fxInnerShadowEnabled && l.fxInnerShadowOpacity > 0) {
+                int ox = l.fxInnerShadowOffX < 0 ? (0 - l.fxInnerShadowOffX) : l.fxInnerShadowOffX;
+                int oy = l.fxInnerShadowOffY < 0 ? (0 - l.fxInnerShadowOffY) : l.fxInnerShadowOffY;
+                int p = Math.Max(ox, oy) + Math.Max(0, l.fxInnerShadowBlur) * 3 + 4;
+                if (p > maxPad) { maxPad = p; }
+            }
+            if (l.fxBevelEnabled && (l.fxBevelHiOpacity > 0 || l.fxBevelShOpacity > 0)) {
+                int p = Math.Max(1, l.fxBevelSize) * 2 + 4;
+                if (p > maxPad) { maxPad = p; }
+            }
+        }
+        return maxPad;
+    }
+
+    void MaterializeLayerRect(PsTileLayer layer, nint dstBuf, int rx0, int ry0, int rw, int rh) {
+        if (dstBuf == 0 || rw <= 0 || rh <= 0) { return; }
+        NativeMemory.Fill(dstBuf, 0, rw * rh * 4);
+        if (layer == null) { return; }
+        int ts = this.tileSize;
+        int tx0 = Math.Max(0, rx0 / ts);
+        int ty0 = Math.Max(0, ry0 / ts);
+        int tx1 = Math.Min(this.cols - 1, (rx0 + rw - 1) / ts);
+        int ty1 = Math.Min(this.rows - 1, (ry0 + rh - 1) / ts);
+        for (int ty = ty0; ty <= ty1; ty = ty + 1) {
+            int tgy0 = ty * ts;
+            int iy0 = Math.Max(ry0, tgy0);
+            int iy1 = Math.Min(ry0 + rh, Math.Min(this.height, tgy0 + ts));
+            int ch = iy1 - iy0;
+            if (ch <= 0) { continue; }
+            for (int tx = tx0; tx <= tx1; tx = tx + 1) {
+                PsTileBuffer tb = layer.GetTile(tx, ty);
+                if (tb == null || tb.ptr == 0) { continue; }
+                int tgx0 = tx * ts;
+                int ix0 = Math.Max(rx0, tgx0);
+                int ix1 = Math.Min(rx0 + rw, Math.Min(this.width, tgx0 + ts));
+                int cw = ix1 - ix0;
+                if (cw <= 0) { continue; }
+                nint srcPtr = tb.ptr + (nint)(((iy0 - tgy0) * ts + (ix0 - tgx0)) * 4);
+                nint dstPtr = dstBuf + (nint)(((iy0 - ry0) * rw + (ix0 - rx0)) * 4);
+                NativeMemory.Copy2D(dstPtr, rw * 4, srcPtr, ts * 4, cw * 4, ch);
+            }
+        }
+    }
+
+    bool CopyLayerMaskRect(PsTileLayer layer, nint dstMask, int rx0, int ry0, int rw, int rh) {
+        if (layer == null || dstMask == 0 || !layer.maskEnabled
+            || layer.maskBuf == null || layer.maskBuf.ptr == 0
+            || layer.maskBuf.bytes != this.width * this.height) {
+            return false;
+        }
+        nint srcPtr = layer.maskBuf.ptr + (nint)(ry0 * this.width + rx0);
+        NativeMemory.Copy2D(dstMask, rw, srcPtr, this.width, rw, rh);
+        return true;
+    }
+
+    void CompositeLayerPixelsWithFx(PsTileLayer layer, nint dstArgb, nint layerBuf, nint effMask, int op255, int preserveDstAlpha) {
+        this.CompositeLayerPixelsWithFxSized(layer, dstArgb, layerBuf, effMask, op255, preserveDstAlpha, this.width, this.height);
+    }
+
+    void CompositeLayerPixelsWithFxSized(PsTileLayer layer, nint dstArgb, nint layerBuf, nint effMask, int op255, int preserveDstAlpha, int w, int h) {
+        if (layer == null || dstArgb == 0 || layerBuf == 0 || op255 <= 0 || w <= 0 || h <= 0) { return; }
+        int pixCount = w * h;
+        int totalBytes = pixCount * 4;
+        int fillOp255 = op255 * Math.Max(0, Math.Min(100, layer.fillOpacity)) / 100;
+
+        nint shBuf = 0;
+        nint stBuf = 0;
+        nint glowBuf = 0;
+        nint innerBuf = 0;
+        nint pdaMask = 0;
+
+        bool needBaseFx = (layer.fxShadowEnabled && layer.fxShadowOpacity > 0)
+                       || (layer.fxStrokeEnabled && layer.fxStrokeOpacity > 0 && layer.fxStrokeSize > 0);
+        if (needBaseFx) {
+            if (layer.fxShadowEnabled) { shBuf = NativeMemory.Alloc(totalBytes); }
+            if (layer.fxStrokeEnabled) { stBuf = NativeMemory.Alloc(totalBytes); }
+            int shOp255 = Math.Min(255, Math.Max(0, layer.fxShadowOpacity * 255 / 100));
+            int stOp255 = Math.Min(255, Math.Max(0, layer.fxStrokeOpacity * 255 / 100));
+            PsNativeKernel.RenderLayerFx(
+                layerBuf, effMask, w, h,
+                layer.fxShadowEnabled, layer.fxShadowColor, shOp255, layer.fxShadowOffX, layer.fxShadowOffY, layer.fxShadowBlur,
+                layer.fxStrokeEnabled, layer.fxStrokeColor, layer.fxStrokeSize, stOp255,
+                shBuf, stBuf);
+        }
+
+        if (layer.HasFxExtra()) {
+            if (layer.fxGlowEnabled && layer.fxGlowOpacity > 0 && layer.fxGlowRadius > 0) {
+                glowBuf = NativeMemory.Alloc(totalBytes);
+            }
+            if ((layer.fxInnerShadowEnabled && layer.fxInnerShadowOpacity > 0)
+             || (layer.fxColorOverlayEnabled && layer.fxColorOverlayOpacity > 0)) {
+                innerBuf = NativeMemory.Alloc(totalBytes);
+            }
+            int glowOp255 = Math.Min(255, Math.Max(0, layer.fxGlowOpacity * 255 / 100));
+            int inOp255 = Math.Min(255, Math.Max(0, layer.fxInnerShadowOpacity * 255 / 100));
+            int ovOp255 = Math.Min(255, Math.Max(0, layer.fxColorOverlayOpacity * 255 / 100));
+            PsNativeKernel.RenderLayerFxExtra(
+                layerBuf, effMask, w, h,
+                layer.fxGlowEnabled, layer.fxGlowColor, glowOp255, layer.fxGlowRadius,
+                layer.fxInnerShadowEnabled, layer.fxInnerShadowColor, inOp255, layer.fxInnerShadowOffX, layer.fxInnerShadowOffY, layer.fxInnerShadowBlur,
+                layer.fxColorOverlayEnabled, layer.fxColorOverlayColor, ovOp255,
+                glowBuf, innerBuf);
+        }
+
+        if (shBuf != 0) {
+            PsNativeKernel.TileBlendEx(dstArgb, shBuf, w, h, PsBlendMode.Normal(), op255, 0, preserveDstAlpha);
+        }
+        if (glowBuf != 0) {
+            PsNativeKernel.TileBlendEx(dstArgb, glowBuf, w, h, PsBlendMode.Screen(), op255, 0, preserveDstAlpha);
+        }
+
+        if (fillOp255 > 0) {
+            if (layer.HasBlendIf()) {
+                nint useMask = effMask;
+                if (preserveDstAlpha != 0) {
+                    pdaMask = NativeMemory.Alloc(pixCount);
+                    if (pdaMask != 0) {
+                        Span<int> ds = new Span<int>(dstArgb, pixCount);
+                        Span<byte> pm = new Span<byte>(pdaMask, pixCount);
+                        if (effMask != 0) {
+                            Span<byte> em = new Span<byte>(effMask, pixCount);
+                            for (int i = 0; i < pixCount; i = i + 1) {
+                                int da = (ds[i] >> 24) & 255;
+                                pm[i] = (byte)(((em[i] & 255) * da) / 255);
+                            }
+                        } else {
+                            for (int i = 0; i < pixCount; i = i + 1) {
+                                pm[i] = (byte)((ds[i] >> 24) & 255);
+                            }
+                        }
+                        useMask = pdaMask;
+                    }
+                }
+                PsNativeKernel.TileBlendBlendIf(
+                    dstArgb, layerBuf, w, h, layer.blendMode, fillOp255, useMask,
+                    layer.blendIfSrcLo, layer.blendIfSrcHi, layer.blendIfDstLo, layer.blendIfDstHi, layer.blendIfFeather);
+            } else {
+                PsNativeKernel.TileBlendEx(dstArgb, layerBuf, w, h, layer.blendMode, fillOp255, effMask, preserveDstAlpha);
+            }
+        }
+
+        nint v3Buf = 0;
+        if (layer.HasFxV3()) {
+            v3Buf = NativeMemory.Alloc(totalBytes);
+            if (v3Buf != 0) {
+                int hiOp255 = Math.Min(255, Math.Max(0, layer.fxBevelHiOpacity * 255 / 100));
+                int shOp255 = Math.Min(255, Math.Max(0, layer.fxBevelShOpacity * 255 / 100));
+                int grOp255 = Math.Min(255, Math.Max(0, layer.fxGradOpacity * 255 / 100));
+                PsNativeKernel.RenderLayerFxV3(
+                    layerBuf, effMask, w, h,
+                    layer.fxBevelEnabled, layer.fxBevelDepth, layer.fxBevelSize, layer.fxBevelAngleDeg,
+                    layer.fxBevelHiColor, hiOp255, layer.fxBevelShColor, shOp255,
+                    layer.fxGradOverlayEnabled, layer.fxGradStartColor, layer.fxGradEndColor, layer.fxGradAngleDeg, grOp255,
+                    v3Buf);
+            }
+        }
+
+        if (innerBuf != 0) {
+            PsNativeKernel.TileBlendEx(dstArgb, innerBuf, w, h, PsBlendMode.Normal(), op255, 0, preserveDstAlpha);
+        }
+        if (v3Buf != 0) {
+            PsNativeKernel.TileBlendEx(dstArgb, v3Buf, w, h, PsBlendMode.Normal(), op255, 0, preserveDstAlpha);
+        }
+        if (stBuf != 0) {
+            PsNativeKernel.TileBlendEx(dstArgb, stBuf, w, h, PsBlendMode.Normal(), op255, 0, preserveDstAlpha);
+        }
+
+        if (shBuf != 0) { NativeMemory.Free(shBuf); }
+        if (stBuf != 0) { NativeMemory.Free(stBuf); }
+        if (glowBuf != 0) { NativeMemory.Free(glowBuf); }
+        if (innerBuf != 0) { NativeMemory.Free(innerBuf); }
+        if (v3Buf != 0) { NativeMemory.Free(v3Buf); }
+        if (pdaMask != 0) { NativeMemory.Free(pdaMask); }
+    }
+
+    void CompositeFullWithFx(nint dstArgb, int overrideIdx, nint overrideFlat, int excludeIdx) {
+        if (dstArgb == 0 || this.layers == null || this.layers.Count == 0) { return; }
+        int totalBytes = this.width * this.height * 4;
+        NativeMemory.Fill(dstArgb, 0, totalBytes);
+        this.CompositeRangeWithFx(dstArgb, 0, this.layers.Count - 1, overrideIdx, overrideFlat, excludeIdx);
+    }
+
+    void CompositeRangeWithFx(nint dstArgb, int topIdx, int botIdx, int overrideIdx, nint overrideFlat, int excludeIdx) {
+        if (dstArgb == 0 || topIdx > botIdx) { return; }
+        int w = this.width;
+        int h = this.height;
+        int pixCount = w * h;
+        int totalBytes = pixCount * 4;
+
+        nint layerBuf = NativeMemory.Alloc(totalBytes);
+        if (layerBuf == 0) { return; }
+        nint adjBuf = 0;
+        nint clipFull = 0;
+        nint effFull = 0;
+
+        bool baseClipActive = false;
+        bool hasAnyClipMask = false;
+
+        for (int li = botIdx; li >= topIdx; li = li - 1) {
+            PsTileLayer layer = this.layers[li];
+            if (layer.IsGroupEnd()) {
+                int startIdx = this.FindMatchingGroupStart(li);
+                if (startIdx >= topIdx && startIdx < li) {
+                    PsTileLayer header = this.layers[startIdx];
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    if (startIdx != excludeIdx && header.visible && header.opacity > 0) {
+                        if (header.IsIsolatedGroup()) {
+                            nint grpBuf = NativeMemory.Alloc(totalBytes);
+                            if (grpBuf != 0) {
+                                NativeMemory.Fill(grpBuf, 0, totalBytes);
+                                this.CompositeRangeWithFx(grpBuf, startIdx + 1, li - 1, overrideIdx, overrideFlat, excludeIdx);
+                                int gOp255 = Math.Min(255, Math.Max(0, header.opacity * 255 / 100));
+                                nint gMask = (header.maskEnabled && header.maskBuf != null && header.maskBuf.ptr != 0 && header.maskBuf.bytes == pixCount)
+                                    ? header.maskBuf.ptr : 0;
+                                if (header.NeedsAdvancedComposite()) {
+                                    this.CompositeLayerPixelsWithFx(header, dstArgb, grpBuf, gMask, gOp255, 0);
+                                } else {
+                                    PsNativeKernel.TileBlend(dstArgb, grpBuf, w, h, header.blendMode, gOp255, gMask);
+                                }
+                                NativeMemory.Free(grpBuf);
+                            }
+                        } else {
+                            this.CompositeRangeWithFx(dstArgb, startIdx + 1, li - 1, overrideIdx, overrideFlat, excludeIdx);
+                        }
+                    }
+                    li = startIdx;
+                }
+                continue;
+            }
+            if (layer.IsGroupStart()) {
+                continue;
+            }
+            if (li == excludeIdx) {
+                if (!layer.clippedToBelow) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                }
+                continue;
+            }
+            if (!layer.clippedToBelow) {
+                if (!layer.visible || layer.opacity <= 0) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    continue;
+                }
+                if (layer.IsAdjustment()) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    if (adjBuf == 0) { adjBuf = NativeMemory.Alloc(totalBytes); }
+                    if (adjBuf != 0) {
+                        NativeMemory.Copy(adjBuf, dstArgb, totalBytes);
+                        layer.ApplyAdjustmentToBuffer(adjBuf, pixCount, 0);
+                        int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                        nint lmask = (layer.maskEnabled && layer.maskBuf != null && layer.maskBuf.ptr != 0 && layer.maskBuf.bytes == pixCount)
+                            ? layer.maskBuf.ptr : 0;
+                        PsNativeKernel.BlendAdjustment(dstArgb, adjBuf, w, h, layer.blendMode, op255, lmask);
+                    }
+                    continue;
+                }
+                baseClipActive = true;
+                if (li == overrideIdx && overrideFlat != 0) {
+                    NativeMemory.Copy(layerBuf, overrideFlat, totalBytes);
+                } else {
+                    this.MaterializeLayer(layer, layerBuf);
+                }
+                int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                nint lmask = (layer.maskEnabled && layer.maskBuf != null && layer.maskBuf.ptr != 0 && layer.maskBuf.bytes == pixCount)
+                    ? layer.maskBuf.ptr : 0;
+                if (li > topIdx && this.layers[li - 1].clippedToBelow) {
+                    if (clipFull == 0) { clipFull = NativeMemory.Alloc(pixCount); }
+                    if (clipFull != 0) {
+                        this.FillBaseClipMask(clipFull, layerBuf, op255, lmask, pixCount);
+                        hasAnyClipMask = true;
+                    } else {
+                        hasAnyClipMask = false;
+                    }
+                } else {
+                    hasAnyClipMask = false;
+                }
+
+                if (layer.NeedsAdvancedComposite()) {
+                    this.CompositeLayerPixelsWithFx(layer, dstArgb, layerBuf, lmask, op255, 0);
+                } else {
+                    PsNativeKernel.TileBlend(dstArgb, layerBuf, w, h, layer.blendMode, op255, lmask);
+                }
+            } else {
+                if (!baseClipActive || !hasAnyClipMask || !layer.visible || layer.opacity <= 0) {
+                    continue;
+                }
+                int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                nint lmask = (layer.maskEnabled && layer.maskBuf != null && layer.maskBuf.ptr != 0 && layer.maskBuf.bytes == pixCount)
+                    ? layer.maskBuf.ptr : 0;
+                nint effMask = clipFull;
+                if (lmask != 0) {
+                    if (effFull == 0) { effFull = NativeMemory.Alloc(pixCount); }
+                    if (effFull != 0) {
+                        Span<byte> lm = new Span<byte>(lmask, pixCount);
+                        Span<byte> cs = new Span<byte>(clipFull, pixCount);
+                        Span<byte> es = new Span<byte>(effFull, pixCount);
+                        for (int i = 0; i < pixCount; i = i + 1) {
+                            es[i] = (byte)((lm[i] & 255) * (cs[i] & 255) / 255);
+                        }
+                        effMask = effFull;
+                    }
+                }
+                if (layer.IsAdjustment()) {
+                    if (adjBuf == 0) { adjBuf = NativeMemory.Alloc(totalBytes); }
+                    if (adjBuf != 0) {
+                        NativeMemory.Copy(adjBuf, dstArgb, totalBytes);
+                        layer.ApplyAdjustmentToBuffer(adjBuf, pixCount, 0);
+                        PsNativeKernel.BlendAdjustment(dstArgb, adjBuf, w, h, layer.blendMode, op255, effMask);
+                    }
+                    continue;
+                }
+                if (li == overrideIdx && overrideFlat != 0) {
+                    NativeMemory.Copy(layerBuf, overrideFlat, totalBytes);
+                } else {
+                    this.MaterializeLayer(layer, layerBuf);
+                }
+                if (layer.NeedsAdvancedComposite()) {
+                    this.CompositeLayerPixelsWithFx(layer, dstArgb, layerBuf, effMask, op255, 0);
+                } else {
+                    PsNativeKernel.TileBlend(dstArgb, layerBuf, w, h, layer.blendMode, op255, effMask);
+                }
+            }
+        }
+
+        NativeMemory.Free(layerBuf);
+        if (adjBuf != 0) { NativeMemory.Free(adjBuf); }
+        if (clipFull != 0) { NativeMemory.Free(clipFull); }
+        if (effFull != 0) { NativeMemory.Free(effFull); }
+    }
+
+    void CompositeRangeWithFxRect(nint dstArgb, int topIdx, int botIdx, int rx0, int ry0, int rw, int rh) {
+        if (dstArgb == 0 || topIdx > botIdx || rw <= 0 || rh <= 0) { return; }
+        int pixCount = rw * rh;
+        int totalBytes = pixCount * 4;
+
+        nint layerBuf = NativeMemory.Alloc(totalBytes);
+        if (layerBuf == 0) { return; }
+        nint adjBuf = 0;
+        nint lmaskBuf = 0;
+        nint clipRoi = 0;
+        nint effRoi = 0;
+
+        bool baseClipActive = false;
+        bool hasAnyClipMask = false;
+
+        for (int li = botIdx; li >= topIdx; li = li - 1) {
+            PsTileLayer layer = this.layers[li];
+            if (layer.IsGroupEnd()) {
+                int startIdx = this.FindMatchingGroupStart(li);
+                if (startIdx >= topIdx && startIdx < li) {
+                    PsTileLayer header = this.layers[startIdx];
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    if (header.visible && header.opacity > 0) {
+                        if (header.IsIsolatedGroup()) {
+                            nint grpBuf = NativeMemory.Alloc(totalBytes);
+                            if (grpBuf != 0) {
+                                NativeMemory.Fill(grpBuf, 0, totalBytes);
+                                this.CompositeRangeWithFxRect(grpBuf, startIdx + 1, li - 1, rx0, ry0, rw, rh);
+                                int gOp255 = Math.Min(255, Math.Max(0, header.opacity * 255 / 100));
+                                nint gMask = 0;
+                                if (header.maskEnabled && header.maskBuf != null && header.maskBuf.ptr != 0) {
+                                    if (lmaskBuf == 0) { lmaskBuf = NativeMemory.Alloc(pixCount); }
+                                    if (this.CopyLayerMaskRect(header, lmaskBuf, rx0, ry0, rw, rh)) { gMask = lmaskBuf; }
+                                }
+                                if (header.NeedsAdvancedComposite()) {
+                                    this.CompositeLayerPixelsWithFxSized(header, dstArgb, grpBuf, gMask, gOp255, 0, rw, rh);
+                                } else {
+                                    PsNativeKernel.TileBlend(dstArgb, grpBuf, rw, rh, header.blendMode, gOp255, gMask);
+                                }
+                                NativeMemory.Free(grpBuf);
+                            }
+                        } else {
+                            this.CompositeRangeWithFxRect(dstArgb, startIdx + 1, li - 1, rx0, ry0, rw, rh);
+                        }
+                    }
+                    li = startIdx;
+                }
+                continue;
+            }
+            if (layer.IsGroupStart()) { continue; }
+            if (!layer.clippedToBelow) {
+                if (!layer.visible || layer.opacity <= 0) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    continue;
+                }
+                nint lmask = 0;
+                if (layer.maskEnabled && layer.maskBuf != null && layer.maskBuf.ptr != 0) {
+                    if (lmaskBuf == 0) { lmaskBuf = NativeMemory.Alloc(pixCount); }
+                    if (this.CopyLayerMaskRect(layer, lmaskBuf, rx0, ry0, rw, rh)) { lmask = lmaskBuf; }
+                }
+                if (layer.IsAdjustment()) {
+                    baseClipActive = false;
+                    hasAnyClipMask = false;
+                    if (adjBuf == 0) { adjBuf = NativeMemory.Alloc(totalBytes); }
+                    if (adjBuf != 0) {
+                        NativeMemory.Copy(adjBuf, dstArgb, totalBytes);
+                        layer.ApplyAdjustmentToBuffer(adjBuf, pixCount, 0);
+                        int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                        PsNativeKernel.BlendAdjustment(dstArgb, adjBuf, rw, rh, layer.blendMode, op255, lmask);
+                    }
+                    continue;
+                }
+                baseClipActive = true;
+                this.MaterializeLayerRect(layer, layerBuf, rx0, ry0, rw, rh);
+                int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                if (li > topIdx && this.layers[li - 1].clippedToBelow) {
+                    if (clipRoi == 0) { clipRoi = NativeMemory.Alloc(pixCount); }
+                    if (clipRoi != 0) {
+                        this.FillBaseClipMask(clipRoi, layerBuf, op255, lmask, pixCount);
+                        hasAnyClipMask = true;
+                    } else {
+                        hasAnyClipMask = false;
+                    }
+                } else {
+                    hasAnyClipMask = false;
+                }
+                if (layer.NeedsAdvancedComposite()) {
+                    this.CompositeLayerPixelsWithFxSized(layer, dstArgb, layerBuf, lmask, op255, 0, rw, rh);
+                } else {
+                    PsNativeKernel.TileBlend(dstArgb, layerBuf, rw, rh, layer.blendMode, op255, lmask);
+                }
+            } else {
+                if (!baseClipActive || !hasAnyClipMask || !layer.visible || layer.opacity <= 0) {
+                    continue;
+                }
+                int op255 = Math.Min(255, Math.Max(0, layer.opacity * 255 / 100));
+                nint lmask = 0;
+                if (layer.maskEnabled && layer.maskBuf != null && layer.maskBuf.ptr != 0) {
+                    if (lmaskBuf == 0) { lmaskBuf = NativeMemory.Alloc(pixCount); }
+                    if (this.CopyLayerMaskRect(layer, lmaskBuf, rx0, ry0, rw, rh)) { lmask = lmaskBuf; }
+                }
+                nint effMask = clipRoi;
+                if (lmask != 0) {
+                    if (effRoi == 0) { effRoi = NativeMemory.Alloc(pixCount); }
+                    if (effRoi != 0) {
+                        Span<byte> lm = new Span<byte>(lmask, pixCount);
+                        Span<byte> cs = new Span<byte>(clipRoi, pixCount);
+                        Span<byte> es = new Span<byte>(effRoi, pixCount);
+                        for (int i = 0; i < pixCount; i = i + 1) {
+                            es[i] = (byte)((lm[i] & 255) * (cs[i] & 255) / 255);
+                        }
+                        effMask = effRoi;
+                    }
+                }
+                if (layer.IsAdjustment()) {
+                    if (adjBuf == 0) { adjBuf = NativeMemory.Alloc(totalBytes); }
+                    if (adjBuf != 0) {
+                        NativeMemory.Copy(adjBuf, dstArgb, totalBytes);
+                        layer.ApplyAdjustmentToBuffer(adjBuf, pixCount, 0);
+                        PsNativeKernel.BlendAdjustment(dstArgb, adjBuf, rw, rh, layer.blendMode, op255, effMask);
+                    }
+                    continue;
+                }
+                this.MaterializeLayerRect(layer, layerBuf, rx0, ry0, rw, rh);
+                if (layer.NeedsAdvancedComposite()) {
+                    this.CompositeLayerPixelsWithFxSized(layer, dstArgb, layerBuf, effMask, op255, 0, rw, rh);
+                } else {
+                    PsNativeKernel.TileBlend(dstArgb, layerBuf, rw, rh, layer.blendMode, op255, effMask);
+                }
+            }
+        }
+
+        NativeMemory.Free(layerBuf);
+        if (adjBuf != 0) { NativeMemory.Free(adjBuf); }
+        if (lmaskBuf != 0) { NativeMemory.Free(lmaskBuf); }
+        if (clipRoi != 0) { NativeMemory.Free(clipRoi); }
+        if (effRoi != 0) { NativeMemory.Free(effRoi); }
+    }
+
+    // 仅重合成与脏矩形 [x0..x1, y0..y1] 重叠的 128x128 瓦片（用于画笔拖拽 60fps 局部更新）。
+    // 当存在 FX/组时，自动按最大 FX 半径扩充 ROI 进行局部重算，避免每次笔刷拖拽触发全画布 FX 分配。
+    public void CompositeDirtyRect(nint dstArgb, int x0, int y0, int x1, int y1) {
+        if (dstArgb == 0) { return; }
+        int cx0 = Math.Max(0, x0);
+        int cy0 = Math.Max(0, y0);
+        int cx1 = Math.Min(this.width - 1, x1);
+        int cy1 = Math.Min(this.height - 1, y1);
+        if (cx1 < cx0 || cy1 < cy0) { return; }
+
+        if (this.HasAnyVisibleFx(-1)) {
+            int pad = this.MaxVisibleFxPadding();
+            if (pad >= 0) {
+                int rx0 = Math.Max(0, cx0 - pad);
+                int ry0 = Math.Max(0, cy0 - pad);
+                int rx1 = Math.Min(this.width - 1, cx1 + pad);
+                int ry1 = Math.Min(this.height - 1, cy1 + pad);
+                int rw = rx1 - rx0 + 1;
+                int rh = ry1 - ry0 + 1;
+                long roiArea = (long)rw * (long)rh;
+                long fullArea = (long)this.width * (long)this.height;
+                if (roiArea * 100L < fullArea * 55L) {
+                    nint roiBuf = NativeMemory.Alloc(rw * rh * 4);
+                    if (roiBuf != 0) {
+                        NativeMemory.Fill(roiBuf, 0, rw * rh * 4);
+                        this.CompositeRangeWithFxRect(roiBuf, 0, this.layers.Count - 1, rx0, ry0, rw, rh);
+                        int copyW = cx1 - cx0 + 1;
+                        int copyH = cy1 - cy0 + 1;
+                        nint srcPtr = roiBuf + (nint)(((cy0 - ry0) * rw + (cx0 - rx0)) * 4);
+                        nint dstPtr = dstArgb + (nint)((cy0 * this.width + cx0) * 4);
+                        NativeMemory.Copy2D(dstPtr, this.width * 4, srcPtr, rw * 4, copyW * 4, copyH);
+                        NativeMemory.Free(roiBuf);
+                        return;
+                    }
+                }
+            }
+            this.CompositeFullWithFx(dstArgb, -1, 0, -1);
+            return;
+        }
+
+        int ts = this.tileSize;
+        int tx0 = cx0 / ts;
+        int ty0 = cy0 / ts;
+        int tx1 = cx1 / ts;
+        int ty1 = cy1 / ts;
+        nint tileOut = this.EnsureScratchTileOut();
+        if (tileOut == 0) { return; }
+
+        for (int ty = ty0; ty <= ty1; ty = ty + 1) {
+            int gy = ty * ts;
+            int copyH = Math.Min(ts, this.height - gy);
+            for (int tx = tx0; tx <= tx1; tx = tx + 1) {
+                int gx = tx * ts;
+                int copyW = Math.Min(ts, this.width - gx);
+                this.CompositeSingleTile(tx, ty, tileOut, -1, 0);
+                nint dstPtr = dstArgb + (nint)((gy * this.width + gx) * 4);
+                NativeMemory.Copy2D(dstPtr, this.width * 4, tileOut, ts * 4, copyW * 4, copyH);
+            }
+        }
+    }
+
+    // 合成除当前活动图层外的其余图层（用于移动工具/自由变换实时拖拽预览）。
+    public void CompositeExcludingActiveLayer(nint dstArgb) {
+        if (dstArgb == 0) { return; }
+        if (this.HasAnyVisibleFx(this.activeLayerIndex)) {
+            this.CompositeFullWithFx(dstArgb, -1, 0, this.activeLayerIndex);
+            return;
+        }
+        int totalBytes = this.width * this.height * 4;
+        NativeMemory.Fill(dstArgb, 0, totalBytes);
+
+        int ts = this.tileSize;
+        nint tileOut = this.EnsureScratchTileOut();
+        if (tileOut == 0) { return; }
+
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            int gy = ty * ts;
+            int copyH = Math.Min(ts, this.height - gy);
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                int gx = tx * ts;
+                int copyW = Math.Min(ts, this.width - gx);
+                if (this.CompositeSingleTileEx(tx, ty, tileOut, -1, 0, this.activeLayerIndex)) {
+                    nint dstPtr = dstArgb + (nint)((gy * this.width + gx) * 4);
+                    NativeMemory.Copy2D(dstPtr, this.width * 4, tileOut, ts * 4, copyW * 4, copyH);
+                }
+            }
+        }
+    }
+
+    // 合成整幅文档（自底向上逐瓦片混合，跳过隐藏图层与空透明瓦片）。
+    public void CompositeToBuffer(nint dstArgb) {
+        if (dstArgb == 0) { return; }
+        if (this.HasAnyVisibleFx(-1)) {
+            this.CompositeFullWithFx(dstArgb, -1, 0, -1);
+            return;
+        }
+        int totalBytes = this.width * this.height * 4;
+        NativeMemory.Fill(dstArgb, 0, totalBytes);
+
+        int ts = this.tileSize;
+        nint tileOut = this.EnsureScratchTileOut();
+        if (tileOut == 0) { return; }
+
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            int gy = ty * ts;
+            int copyH = Math.Min(ts, this.height - gy);
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                int gx = tx * ts;
+                int copyW = Math.Min(ts, this.width - gx);
+                if (this.CompositeSingleTile(tx, ty, tileOut, -1, 0)) {
+                    nint dstPtr = dstArgb + (nint)((gy * this.width + gx) * 4);
+                    NativeMemory.Copy2D(dstPtr, this.width * 4, tileOut, ts * 4, copyW * 4, copyH);
+                }
+            }
+        }
+    }
+
+    // 使用活动图层临时像素缓冲覆盖合成整幅画布（用于调色滑块/自由变换 60fps 实时无损预览）。
+    public void CompositeWithActiveOverride(nint dstArgb, nint overrideActiveArgb) {
+        if (dstArgb == 0 || overrideActiveArgb == 0) { return; }
+        if (this.HasAnyVisibleFx(-1)) {
+            this.CompositeFullWithFx(dstArgb, this.activeLayerIndex, overrideActiveArgb, -1);
+            return;
+        }
+        int totalBytes = this.width * this.height * 4;
+        NativeMemory.Fill(dstArgb, 0, totalBytes);
+
+        int ts = this.tileSize;
+        nint tileOut = this.EnsureScratchTileOut();
+        nint ovTile = NativeMemory.Alloc(ts * ts * 4);
+        if (tileOut == 0 || ovTile == 0) {
+            if (ovTile != 0) { NativeMemory.Free(ovTile); }
+            return;
+        }
+
+        for (int ty = 0; ty < this.rows; ty = ty + 1) {
+            int gy = ty * ts;
+            int copyH = Math.Min(ts, this.height - gy);
+            for (int tx = 0; tx < this.cols; tx = tx + 1) {
+                int gx = tx * ts;
+                int copyW = Math.Min(ts, this.width - gx);
+                NativeMemory.Fill(ovTile, 0, ts * ts * 4);
+                nint srcPtr = overrideActiveArgb + (nint)((gy * this.width + gx) * 4);
+                NativeMemory.Copy2D(ovTile, ts * 4, srcPtr, this.width * 4, copyW * 4, copyH);
+                if (this.CompositeSingleTile(tx, ty, tileOut, this.activeLayerIndex, ovTile)) {
+                    nint dstPtr = dstArgb + (nint)((gy * this.width + gx) * 4);
+                    NativeMemory.Copy2D(dstPtr, this.width * 4, tileOut, ts * 4, copyW * 4, copyH);
+                }
+            }
+        }
+        NativeMemory.Free(ovTile);
+    }
+
+    public int ReadCompositePixel(int x, int y, nint compositeBuf) {
+        if (x < 0 || y < 0 || x >= this.width || y >= this.height || compositeBuf == 0) { return 0; }
+        Span<int> sp = new Span<int>(compositeBuf, this.width * this.height);
+        return sp[y * this.width + x];
+    }
+
+}

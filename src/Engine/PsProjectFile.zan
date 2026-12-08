@@ -1,0 +1,49 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Text;
+
+namespace ZanPS.Engine;
+
+internal class PsProjectFile {
+    #if WINDOWS
+    [DllImport("kernel32", EntryPoint = "MoveFileExW")]
+    private static extern int MoveFileEx(nint source, nint destination, int flags);
+    #endif
+
+    internal static bool Write(string path, byte[] data) {
+        string temporary = "";
+        try {
+            string target = Path.GetFullPath(path);
+            temporary = Path.Combine(Path.GetDirectoryName(target), ".zanps-" + Guid.New() + ".tmp");
+            File.WriteAllBytes(temporary, data);
+            File.FlushToDisk(temporary);
+            #if WINDOWS
+            nint source = Wide.Of(temporary);
+            try {
+                nint destination = Wide.Of(target);
+                try {
+                    // MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+                    return source != 0 && destination != 0 && PsProjectFile.MoveFileEx(source, destination, 9) != 0;
+                } finally {
+                    Wide.Free(destination);
+                }
+            } finally {
+                Wide.Free(source);
+            }
+            #else
+            File.Move(temporary, target);
+            return true;
+            #endif
+        } catch (IOException) {
+            return false;
+        } catch (ArgumentException) {
+            return false;
+        } finally {
+            if (temporary != "" && File.Exists(temporary)) {
+                try { File.Delete(temporary); } catch (IOException) {}
+            }
+        }
+    }
+}

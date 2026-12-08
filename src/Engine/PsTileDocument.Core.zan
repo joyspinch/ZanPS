@@ -1,0 +1,604 @@
+using System;
+using System.Collections.Generic;
+
+namespace ZanPS.Engine;
+
+// 多图层 COW 瓦片画布文档引擎：支持笔刷/橡皮/填充/魔棒/羽化/高斯模糊/调色与多步 Undo/Redo。
+public partial class PsTileDocument {
+    public int width;
+    public int height;
+    public int tileSize;
+    public int cols;
+    public int rows;
+    public List<PsTileLayer> layers;
+    public int activeLayerIndex;
+    public nint selectionMask; // width * height 字节掩码（0 = 未选，255 = 全选），0 表示无选区
+    public bool hasSelection;
+    public List<PsDocSnapshot> history;
+    public int historyIndex;
+    public int historyGeneration;
+    public bool psdCompositeOnly;
+    public int maxHistorySteps;
+    public PsTextRasterizeCb textRasterizer;
+    public List<PsAlphaChannel> alphaChannels;
+    public List<PsSavedPath> savedPaths;
+    public List<PsGuide> guides;
+    public bool snapToGuides;
+    public int snapTolerancePx;
+    public List<PsDocSnapshot> namedSnapshots;
+    private nint scratchTileMask;
+    private nint scratchLayerMask;
+    private nint scratchTileOut;
+    private nint scratchClipMask;
+    private nint scratchEffMask;
+    private nint scratchAdjTile;
+
+    public PsTileDocument(int width, int height, int tileSize = 128, int maxHistorySteps = 50) {
+        this.width = width;
+        this.height = height;
+        this.tileSize = tileSize > 0 ? tileSize : 128;
+        this.cols = (width + this.tileSize - 1) / this.tileSize;
+        this.rows = (height + this.tileSize - 1) / this.tileSize;
+        this.layers = new List<PsTileLayer>();
+        this.activeLayerIndex = 0;
+        this.selectionMask = 0;
+        this.hasSelection = false;
+        this.history = new List<PsDocSnapshot>();
+        this.historyIndex = -1;
+        this.historyGeneration = 0;
+        this.maxHistorySteps = maxHistorySteps > 1 ? maxHistorySteps : 50;
+        this.textRasterizer = null;
+        this.alphaChannels = new List<PsAlphaChannel>();
+        this.savedPaths = new List<PsSavedPath>();
+        this.guides = new List<PsGuide>();
+        this.snapToGuides = true;
+        this.snapTolerancePx = 8;
+        this.namedSnapshots = new List<PsDocSnapshot>();
+        this.scratchTileMask = 0;
+        this.scratchLayerMask = 0;
+        this.scratchTileOut = 0;
+        this.scratchClipMask = 0;
+        this.scratchEffMask = 0;
+        this.scratchAdjTile = 0;
+
+        PsTileLayer bg = new PsTileLayer("layer-bg", "背景", this.tileSize, this.cols, this.rows);
+        bg.FillAll(unchecked((int)0xFF1E293B));
+        this.layers.Add(bg);
+        this.CommitHistory("新建文档", false);
+    }
+
+    public PsTileLayer ActiveLayer() {
+        if (this.activeLayerIndex < 0 || this.activeLayerIndex >= this.layers.Count) { return null; }
+        return this.layers[this.activeLayerIndex];
+    }
+
+    public int AddLayer(string name) {
+        string id = "layer-" + Convert.ToString(this.layers.Count + 1);
+        PsTileLayer nl = new PsTileLayer(id, name, this.tileSize, this.cols, this.rows);
+        this.layers.Insert(0, nl);
+        this.activeLayerIndex = 0;
+        this.CommitHistory("新建图层 " + name, false);
+        return 0;
+    }
+
+    public int AddAdjustmentLayer(int adjKind, int p1, int p2, int p3, int p4, string name) {
+        if (adjKind <= 0 || adjKind > PsAdjKind.MaxKind()) { return -1; }
+        string nm = (name != null && name != "") ? name : (PsAdjKind.Label(adjKind) + " 调整");
+        string id = "adj-" + Convert.ToString(this.layers.Count + 1);
+        PsTileLayer nl = new PsTileLayer(id, nm, this.tileSize, this.cols, this.rows);
+        nl.adjKind = adjKind;
+        nl.adjP1 = p1;
+        nl.adjP2 = p2;
+        nl.adjP3 = p3;
+        nl.adjP4 = p4;
+        int insIdx = Math.Max(0, Math.Min(this.layers.Count, this.activeLayerIndex));
+        this.layers.Insert(insIdx, nl);
+        this.activeLayerIndex = insIdx;
+        this.CommitHistory("新建调整图层 " + nm, false);
+        return insIdx;
+    }
+
+    public bool SetAdjustmentActiveLayer(int adjKind, int p1, int p2, int p3, int p4) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || !layer.IsAdjustment() || adjKind <= 0 || adjKind > PsAdjKind.MaxKind()) { return false; }
+        layer.adjKind = adjKind;
+        layer.adjP1 = p1;
+        layer.adjP2 = p2;
+        layer.adjP3 = p3;
+        layer.adjP4 = p4;
+        this.CommitHistory("调整图层参数 (" + PsAdjKind.Label(adjKind) + ")", false);
+        return true;
+    }
+
+    public int FindMatchingGroupEnd(int startIdx) {
+        if (this.layers == null || startIdx < 0 || startIdx >= this.layers.Count) { return -1; }
+        if (!this.layers[startIdx].IsGroupStart()) { return -1; }
+        int depth = 1;
+        for (int i = startIdx + 1; i < this.layers.Count; i = i + 1) {
+            if (this.layers[i].IsGroupStart()) {
+                depth = depth + 1;
+            } else if (this.layers[i].IsGroupEnd()) {
+                depth = depth - 1;
+                if (depth == 0) { return i; }
+            }
+        }
+        return -1;
+    }
+
+    public int FindMatchingGroupStart(int endIdx) {
+        if (this.layers == null || endIdx < 0 || endIdx >= this.layers.Count) { return -1; }
+        if (!this.layers[endIdx].IsGroupEnd()) { return -1; }
+        int depth = 1;
+        for (int i = endIdx - 1; i >= 0; i = i - 1) {
+            if (this.layers[i].IsGroupEnd()) {
+                depth = depth + 1;
+            } else if (this.layers[i].IsGroupStart()) {
+                depth = depth - 1;
+                if (depth == 0) { return i; }
+            }
+        }
+        return -1;
+    }
+
+    public int LayerNestDepth(int idx) {
+        if (this.layers == null || idx < 0 || idx >= this.layers.Count) { return 0; }
+        int depth = 0;
+        for (int i = 0; i < idx; i = i + 1) {
+            if (this.layers[i].IsGroupStart()) { depth = depth + 1; }
+            else if (this.layers[i].IsGroupEnd() && depth > 0) { depth = depth - 1; }
+        }
+        if (this.layers[idx].IsGroupEnd() && depth > 0) { depth = depth - 1; }
+        return depth;
+    }
+
+    public bool IsLayerHiddenByCollapsedGroup(int idx) {
+        if (this.layers == null || idx <= 0 || idx >= this.layers.Count) { return false; }
+        int openDepth = 0;
+        for (int i = idx - 1; i >= 0; i = i - 1) {
+            if (this.layers[i].IsGroupEnd()) {
+                openDepth = openDepth + 1;
+            } else if (this.layers[i].IsGroupStart()) {
+                if (openDepth > 0) {
+                    openDepth = openDepth - 1;
+                } else if (!this.layers[i].groupExpanded) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    public int AddLayerGroup(string name, bool passThrough) {
+        string nm = (name != null && name != "") ? name : ("组 " + Convert.ToString(this.layers.Count + 1));
+        int insIdx = Math.Max(0, Math.Min(this.layers.Count, this.activeLayerIndex));
+        PsTileLayer head = new PsTileLayer("grp-" + Convert.ToString(this.layers.Count + 1), nm, this.tileSize, this.cols, this.rows);
+        head.groupKind = PsGroupKind.Start();
+        head.groupExpanded = true;
+        head.groupPassThrough = passThrough;
+        PsTileLayer tail = new PsTileLayer("grpe-" + Convert.ToString(this.layers.Count + 2), "</" + nm + ">", this.tileSize, this.cols, this.rows);
+        tail.groupKind = PsGroupKind.End();
+        this.layers.Insert(insIdx, head);
+        this.layers.Insert(insIdx + 1, tail);
+        this.activeLayerIndex = insIdx;
+        this.CommitHistory("新建图层组 " + nm, false);
+        return insIdx;
+    }
+
+    public int GroupRange(int topIdx, int botIdx, string name, bool passThrough) {
+        if (this.layers == null || this.layers.Count == 0) { return -1; }
+        int t = Math.Max(0, Math.Min(this.layers.Count - 1, topIdx));
+        int b = Math.Max(t, Math.Min(this.layers.Count - 1, botIdx));
+        string nm = (name != null && name != "") ? name : ("组 " + Convert.ToString(this.layers.Count + 1));
+        PsTileLayer head = new PsTileLayer("grp-" + Convert.ToString(this.layers.Count + 1), nm, this.tileSize, this.cols, this.rows);
+        head.groupKind = PsGroupKind.Start();
+        head.groupExpanded = true;
+        head.groupPassThrough = passThrough;
+        PsTileLayer tail = new PsTileLayer("grpe-" + Convert.ToString(this.layers.Count + 2), "</" + nm + ">", this.tileSize, this.cols, this.rows);
+        tail.groupKind = PsGroupKind.End();
+        this.layers.Insert(b + 1, tail);
+        this.layers.Insert(t, head);
+        this.activeLayerIndex = t;
+        this.CommitHistory("编组图层 " + nm, false);
+        return t;
+    }
+
+    public bool UngroupActiveLayer() {
+        PsTileLayer cur = this.ActiveLayer();
+        if (cur == null || !cur.IsGroupStart()) { return false; }
+        int startIdx = this.activeLayerIndex;
+        int endIdx = this.FindMatchingGroupEnd(startIdx);
+        if (endIdx < 0) { return false; }
+        this.layers[endIdx].Dispose();
+        this.layers.RemoveAt(endIdx);
+        this.layers[startIdx].Dispose();
+        this.layers.RemoveAt(startIdx);
+        if (this.activeLayerIndex >= this.layers.Count) {
+            this.activeLayerIndex = Math.Max(0, this.layers.Count - 1);
+        }
+        this.CommitHistory("取消图层编组", false);
+        return true;
+    }
+
+    public bool ToggleGroupExpanded(int idx) {
+        if (this.layers == null || idx < 0 || idx >= this.layers.Count) { return false; }
+        if (!this.layers[idx].IsGroupStart()) { return false; }
+        this.layers[idx].groupExpanded = !this.layers[idx].groupExpanded;
+        return true;
+    }
+
+    public bool SetGroupPassThroughActiveLayer(bool passThrough) {
+        PsTileLayer cur = this.ActiveLayer();
+        if (cur == null || !cur.IsGroupStart()) { return false; }
+        cur.groupPassThrough = passThrough;
+        this.CommitHistory(passThrough ? "图层组: 穿透 (Pass-Through)" : "图层组: 隔离 (Normal)", false);
+        return true;
+    }
+
+    public bool RasterizeTextIntoLayer(PsTileLayer layer) {
+        if (layer == null || !layer.isTextLayer || layer.textContent == null || layer.textContent == "") { return false; }
+        int w = this.width;
+        int h = this.height;
+        int totalBytes = w * h * 4;
+        nint buf = NativeMemory.Alloc(totalBytes);
+        if (buf == 0) { return false; }
+        NativeMemory.Fill(buf, 0, totalBytes);
+        bool ok = false;
+        if (this.textRasterizer != null) {
+            ok = this.textRasterizer(buf, w, h, layer);
+        }
+        if (!ok) {
+            int cov = PsNativeKernel.RenderTextTrueType(
+                buf, w, h, layer.textContent, layer.textFontFamily,
+                layer.textX, layer.textY, layer.textFontSize, layer.textColor,
+                layer.textBold, layer.textItalic, layer.textAlign, layer.textLineHeightPct);
+            if (cov < 0) {
+                cov = PsNativeKernel.RenderTextBasic(
+                    buf, w, h, layer.textContent,
+                    layer.textX, layer.textY, layer.textFontSize, layer.textColor,
+                    layer.textBold, layer.textAlign, layer.textLetterSpacing, layer.textLineHeightPct);
+            }
+            ok = cov >= 0;
+        }
+        if (ok) {
+            if (layer.textWarpStyle > 0 && layer.textWarpBend != 0) {
+                PsNativeKernel.WarpBuffer(buf, w, h, layer.textWarpStyle, layer.textWarpBend);
+            }
+            this.CommitLayerFromBuffer(layer, buf);
+        }
+        NativeMemory.Free(buf);
+        return ok;
+    }
+
+    public int AddTextLayer(string text, int x, int y, int fontSize, int argb,
+                            bool bold, int align, int letterSpacing, int lineHeightPct) {
+        if (text == null || text == "") { return -1; }
+        string shortTxt = text.Length > 14 ? text.Substring(0, 14) : text;
+        string id = "txt-" + Convert.ToString(this.layers.Count + 1);
+        PsTileLayer nl = new PsTileLayer(id, "T " + shortTxt, this.tileSize, this.cols, this.rows);
+        nl.isTextLayer = true;
+        nl.textContent = text;
+        nl.textX = x;
+        nl.textY = y;
+        nl.textFontSize = Math.Max(8, Math.Min(240, fontSize));
+        nl.textColor = argb;
+        nl.textBold = bold;
+        nl.textAlign = Math.Max(0, Math.Min(2, align));
+        nl.textLetterSpacing = Math.Max(-4, Math.Min(32, letterSpacing));
+        nl.textLineHeightPct = Math.Max(80, Math.Min(250, lineHeightPct));
+        this.RasterizeTextIntoLayer(nl);
+        int insIdx = Math.Max(0, Math.Min(this.layers.Count, this.activeLayerIndex));
+        this.layers.Insert(insIdx, nl);
+        this.activeLayerIndex = insIdx;
+        this.CommitHistory("新建文字图层 \"" + shortTxt + "\"", false);
+        return insIdx;
+    }
+
+    public bool UpdateTextLayerActiveLayer(string text, int x, int y, int fontSize, int argb,
+                                           bool bold, int align, int letterSpacing, int lineHeightPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || !layer.IsText() || text == null || text == "") { return false; }
+        string shortTxt = text.Length > 14 ? text.Substring(0, 14) : text;
+        layer.name = "T " + shortTxt;
+        layer.textContent = text;
+        layer.textX = x;
+        layer.textY = y;
+        layer.textFontSize = Math.Max(8, Math.Min(240, fontSize));
+        layer.textColor = argb;
+        layer.textBold = bold;
+        layer.textAlign = Math.Max(0, Math.Min(2, align));
+        layer.textLetterSpacing = Math.Max(-4, Math.Min(32, letterSpacing));
+        layer.textLineHeightPct = Math.Max(80, Math.Min(250, lineHeightPct));
+        this.RasterizeTextIntoLayer(layer);
+        this.CommitHistory("编辑文字图层 \"" + shortTxt + "\"", false);
+        return true;
+    }
+
+    public bool RasterizeTextLayerActiveLayer() {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || !layer.IsText()) { return false; }
+        layer.isTextLayer = false;
+        this.CommitHistory("栅格化文字图层", false);
+        return true;
+    }
+
+    public bool SetTextFontStyleActiveLayer(string fontFamily, bool italic) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || !layer.IsText()) { return false; }
+        layer.textFontFamily = (fontFamily != null && fontFamily != "") ? fontFamily : "Microsoft YaHei UI";
+        layer.textItalic = italic;
+        this.RasterizeTextIntoLayer(layer);
+        this.CommitHistory("文字字体 " + layer.textFontFamily, false);
+        return true;
+    }
+
+    public bool SetTextWarpActiveLayer(int warpStyle, int bendPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || !layer.IsText()) { return false; }
+        layer.textWarpStyle = Math.Max(0, Math.Min(4, warpStyle));
+        layer.textWarpBend = Math.Max(-100, Math.Min(100, bendPct));
+        this.RasterizeTextIntoLayer(layer);
+        this.CommitHistory("文字变形样式 #" + Convert.ToString(layer.textWarpStyle), false);
+        return true;
+    }
+
+    public bool SetLayerFxV3ActiveLayer(
+        bool bevelEn, int bevelDepth, int bevelSize, int bevelAngleDeg,
+        int hiColor, int hiOpPct, int shColor, int shOpPct,
+        bool gradEn, int gradStartColor, int gradEndColor, int gradAngleDeg, int gradOpPct) {
+        PsTileLayer layer = this.ActiveLayer();
+        if (layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
+        layer.fxBevelEnabled = bevelEn;
+        layer.fxBevelDepth = Math.Max(1, Math.Min(100, bevelDepth));
+        layer.fxBevelSize = Math.Max(1, Math.Min(24, bevelSize));
+        layer.fxBevelAngleDeg = Math.Max(-180, Math.Min(180, bevelAngleDeg));
+        layer.fxBevelHiColor = hiColor;
+        layer.fxBevelHiOpacity = Math.Max(0, Math.Min(100, hiOpPct));
+        layer.fxBevelShColor = shColor;
+        layer.fxBevelShOpacity = Math.Max(0, Math.Min(100, shOpPct));
+        layer.fxGradOverlayEnabled = gradEn;
+        layer.fxGradStartColor = gradStartColor;
+        layer.fxGradEndColor = gradEndColor;
+        layer.fxGradAngleDeg = Math.Max(-180, Math.Min(180, gradAngleDeg));
+        layer.fxGradOpacity = Math.Max(0, Math.Min(100, gradOpPct));
+        this.CommitHistory("图层样式 v3 (浮雕/渐变叠加)", false);
+        return true;
+    }
+
+    public bool DuplicateActiveLayer() {
+        PsTileLayer src = this.ActiveLayer();
+        if (src == null) { return false; }
+        PsTileLayer copy = src.CloneShallow();
+        copy.id = "layer-dup-" + Convert.ToString(this.layers.Count + 1);
+        copy.name = src.name + " 拷贝";
+        this.layers.Insert(this.activeLayerIndex, copy);
+        this.CommitHistory("复制图层 " + src.name, false);
+        return true;
+    }
+
+    void NormalizeClippingMasks() {
+        if (this.layers != null && this.layers.Count > 0) {
+            this.layers[this.layers.Count - 1].clippedToBelow = false;
+        }
+    }
+
+    public bool ToggleClippingMaskActiveLayer() {
+        PsTileLayer cur = this.ActiveLayer();
+        if (cur == null) { return false; }
+        if (!cur.clippedToBelow && this.activeLayerIndex >= this.layers.Count - 1) {
+            return false;
+        }
+        cur.clippedToBelow = !cur.clippedToBelow;
+        this.CommitHistory(cur.clippedToBelow ? ("创建剪贴蒙版 " + cur.name) : ("释放剪贴蒙版 " + cur.name), false);
+        return true;
+    }
+
+    public bool DeleteActiveLayer() {
+        if (this.layers.Count <= 1) { return false; }
+        PsTileLayer target = this.ActiveLayer();
+        if (target == null) { return false; }
+        string nm = target.name;
+        target.Dispose();
+        this.layers.RemoveAt(this.activeLayerIndex);
+        if (this.activeLayerIndex >= this.layers.Count) {
+            this.activeLayerIndex = this.layers.Count - 1;
+        }
+        this.NormalizeClippingMasks();
+        this.CommitHistory("删除图层 " + nm, false);
+        return true;
+    }
+
+    public void CommitHistory(string actionName, bool isAi) {
+        // 截断 Redo 分支
+        while (this.history.Count - 1 > this.historyIndex) {
+            int last = this.history.Count - 1;
+            this.history[last].Dispose();
+            this.history.RemoveAt(last);
+        }
+        PsDocSnapshot snap = new PsDocSnapshot(actionName, isAi, this.activeLayerIndex, this.layers);
+        this.history.Add(snap);
+        if (this.history.Count > this.maxHistorySteps) {
+            this.history[0].Dispose();
+            this.history.RemoveAt(0);
+            this.historyGeneration = this.historyGeneration + 1;
+        }
+        this.historyIndex = this.history.Count - 1;
+    }
+
+    public bool CanUndo() { return this.historyIndex > 0; }
+    public bool CanRedo() { return this.historyIndex >= 0 && this.historyIndex < this.history.Count - 1; }
+
+    public bool Undo() {
+        if (!this.CanUndo()) { return false; }
+        this.historyIndex = this.historyIndex - 1;
+        this.RestoreFromSnapshot(this.history[this.historyIndex]);
+        return true;
+    }
+
+    public bool Redo() {
+        if (!this.CanRedo()) { return false; }
+        this.historyIndex = this.historyIndex + 1;
+        this.RestoreFromSnapshot(this.history[this.historyIndex]);
+        return true;
+    }
+
+    public bool JumpToHistory(int targetIndex) {
+        if (targetIndex < 0 || targetIndex >= this.history.Count) { return false; }
+        if (targetIndex == this.historyIndex) { return true; }
+        this.historyIndex = targetIndex;
+        this.RestoreFromSnapshot(this.history[this.historyIndex]);
+        return true;
+    }
+
+    void RestoreFromSnapshot(PsDocSnapshot snap) {
+        for (int i = 0; i < this.layers.Count; i = i + 1) {
+            this.layers[i].Dispose();
+        }
+        this.layers.Clear();
+        for (int i = 0; i < snap.layers.Count; i = i + 1) {
+            this.layers.Add(snap.layers[i].CloneShallow());
+        }
+        this.activeLayerIndex = snap.activeLayerIndex;
+    }
+
+    void EnsureSelectionMask() {
+        if (this.selectionMask == 0) {
+            int total = this.width * this.height;
+            this.selectionMask = NativeMemory.Alloc(total);
+            NativeMemory.Fill(this.selectionMask, 0, total);
+        }
+    }
+
+    public void ClearSelection() {
+        this.hasSelection = false;
+        if (this.selectionMask != 0) {
+            NativeMemory.Free(this.selectionMask);
+            this.selectionMask = 0;
+        }
+    }
+
+    // 将候选 8-bit 选区掩码按布尔模式合并到当前选区：
+    // opMode: 0=新选区(Replace), 1=并集(Add), 2=差集(Subtract), 3=交集(Intersect)
+    int ApplySelectionMaskOp(nint candMask, int opMode) {
+        int total = this.width * this.height;
+        bool hadSel = this.hasSelection && this.selectionMask != 0;
+        if (candMask == 0) {
+            if (opMode == 0 || opMode == 3) {
+                this.ClearSelection();
+                return 0;
+            }
+            return hadSel ? 1 : 0;
+        }
+        if (opMode == 0 || (opMode == 1 && !hadSel)) {
+            this.EnsureSelectionMask();
+            if (this.selectionMask == 0) { return 0; }
+            NativeMemory.Copy(this.selectionMask, candMask, total);
+        } else if (!hadSel) {
+            // 差集(2)/交集(3)在原本无选区时结果仍为空
+            this.ClearSelection();
+            return 0;
+        } else {
+            Span<byte> cur = new Span<byte>(this.selectionMask, total);
+            Span<byte> cand = new Span<byte>(candMask, total);
+            if (opMode == 1) {
+                for (int i = 0; i < total; i = i + 1) {
+                    int a = cur[i] & 255;
+                    int b = cand[i] & 255;
+                    if (b > a) { cur[i] = (byte)b; }
+                }
+            } else if (opMode == 2) {
+                for (int i = 0; i < total; i = i + 1) {
+                    int a = cur[i] & 255;
+                    if (a == 0) { continue; }
+                    int b = cand[i] & 255;
+                    if (b == 0) { continue; }
+                    cur[i] = (byte)(a * (255 - b) / 255);
+                }
+            } else if (opMode == 3) {
+                for (int i = 0; i < total; i = i + 1) {
+                    int a = cur[i] & 255;
+                    int b = cand[i] & 255;
+                    cur[i] = (byte)(b < a ? b : a);
+                }
+            }
+        }
+        Span<byte> finalSpan = new Span<byte>(this.selectionMask, total);
+        int count = 0;
+        for (int i = 0; i < total; i = i + 1) {
+            if ((finalSpan[i] & 255) > 0) { count = count + 1; }
+        }
+        if (count == 0) {
+            this.ClearSelection();
+            return 0;
+        }
+        this.hasSelection = true;
+        return count;
+    }
+
+    public void SelectRect(int rx, int ry, int rw, int rh) {
+        this.SelectRectOp(rx, ry, rw, rh, 0);
+    }
+
+    public int SelectRectOp(int rx, int ry, int rw, int rh, int opMode) {
+        int total = this.width * this.height;
+        int x0 = Math.Max(0, rx);
+        int y0 = Math.Max(0, ry);
+        int x1 = Math.Min(this.width, rx + rw);
+        int y1 = Math.Min(this.height, ry + rh);
+        if (x1 <= x0 || y1 <= y0) {
+            return this.ApplySelectionMaskOp(0, opMode);
+        }
+        nint cand = NativeMemory.Alloc(total);
+        if (cand == 0) { return 0; }
+        NativeMemory.Fill(cand, 0, total);
+        Span<byte> m = new Span<byte>(cand, total);
+        for (int y = y0; y < y1; y = y + 1) {
+            int row = y * this.width;
+            for (int x = x0; x < x1; x = x + 1) {
+                m[row + x] = 255;
+            }
+        }
+        int cnt = this.ApplySelectionMaskOp(cand, opMode);
+        NativeMemory.Free(cand);
+        return cnt;
+    }
+
+    public void SelectEllipse(int rx, int ry, int rw, int rh) {
+        this.SelectEllipseOp(rx, ry, rw, rh, 0);
+    }
+
+    public int SelectEllipseOp(int rx, int ry, int rw, int rh, int opMode) {
+        int total = this.width * this.height;
+        int x0 = Math.Max(0, rx);
+        int y0 = Math.Max(0, ry);
+        int x1 = Math.Min(this.width, rx + rw);
+        int y1 = Math.Min(this.height, ry + rh);
+        if (x1 <= x0 || y1 <= y0 || rw < 2 || rh < 2) {
+            return this.ApplySelectionMaskOp(0, opMode);
+        }
+        nint cand = NativeMemory.Alloc(total);
+        if (cand == 0) { return 0; }
+        NativeMemory.Fill(cand, 0, total);
+        double cx = (double)rx + (double)rw * 0.5;
+        double cy = (double)ry + (double)rh * 0.5;
+        double rxR = (double)rw * 0.5;
+        double ryR = (double)rh * 0.5;
+        Span<byte> m = new Span<byte>(cand, total);
+        int candCount = 0;
+        for (int y = y0; y < y1; y = y + 1) {
+            double ny = ((double)y + 0.5 - cy) / ryR;
+            double ny2 = ny * ny;
+            int row = y * this.width;
+            for (int x = x0; x < x1; x = x + 1) {
+                double nx = ((double)x + 0.5 - cx) / rxR;
+                double d2 = nx * nx + ny2;
+                if (d2 <= 1.0) {
+                    m[row + x] = 255;
+                    candCount = candCount + 1;
+                }
+            }
+        }
+        int cnt = candCount > 0 ? this.ApplySelectionMaskOp(cand, opMode) : this.ApplySelectionMaskOp(0, opMode);
+        NativeMemory.Free(cand);
+        return cnt;
+    }
+}

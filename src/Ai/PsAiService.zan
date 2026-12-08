@@ -1,0 +1,252 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Json;
+using System.Net.External;
+using System.Net.Http;
+using System.Net.Http.Client;
+using System.Net.Sockets;
+using Ai;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.AiBridge;
+
+public partial class PsAiService {
+    public static AiConfig BuildChatConfig(PsAppConfig cfg) {
+        if (cfg == null) { return new AiConfig("", "", ""); }
+        if (cfg.aiMode == "official") {
+            return new AiConfig(cfg.official.authEndpoint, cfg.official.accessToken, cfg.official.chatModel);
+        }
+        return new AiConfig(cfg.custom.chatEndpoint, cfg.custom.chatApiKey, cfg.custom.chatModel);
+    }
+
+    public static bool IsChatConfigured(PsAppConfig cfg) {
+        if (cfg == null) { return false; }
+        if (cfg.aiMode == "official") {
+            return cfg.official.IsLoggedIn();
+        }
+        if (cfg.custom.HasChatKey()) { return true; }
+        AiEndpoint ep = AiEndpoint.Parse(cfg.custom.chatEndpoint);
+        return ep != null && ep.Local();
+    }
+
+    public static string BuildSystemPrompt(PsTileDocument doc, PsEditorState state) {
+        string w = doc != null ? Convert.ToString(doc.width) : "1280";
+        string h = doc != null ? Convert.ToString(doc.height) : "800";
+        string layerName = "无";
+        string layerCount = doc != null ? Convert.ToString(doc.layers.Count) : "0";
+        if (doc != null) {
+            PsTileLayer active = doc.ActiveLayer();
+            if (active != null) {
+                layerName = active.name;
+            }
+        }
+        string selDesc = (state != null && state.hasSelection)
+            ? ("有选区 (" + Convert.ToString(state.selX) + "," + Convert.ToString(state.selY)
+                + " " + Convert.ToString(state.selW) + "x" + Convert.ToString(state.selH) + ")")
+            : "无选区（作用于整个活动图层）";
+        return "你是 ZanPS 的智能修图副驾。画布尺寸: " + w + "x" + h
+            + "，图层数: " + layerCount + "，当前活动图层: " + layerName + "，选区状态: " + selDesc
+            + "。请优先调用工具完成用户的修图需求，最后用简练中文总结执行结果。";
+    }
+
+    public static async PsAiRunResult RunPromptAsync(PsAppConfig cfg, string userPrompt, string systemPrompt) {
+        return await PsAiService.RunPromptWithHistoryAsync(cfg, null, userPrompt, systemPrompt, null);
+    }
+
+    public static async PsAiRunResult RunPromptWithHistoryAsync(
+        PsAppConfig cfg, PsAiConversation conv, string userPrompt, string systemPrompt, PsCancelToken cancelToken) {
+        PsAppConfig cfgSnap = cfg != null ? cfg.Clone() : new PsAppConfig();
+        PsAiRunResult res = new PsAiRunResult();
+        if (cancelToken != null && cancelToken.IsCancelled()) {
+            res.cancelled = true;
+            res.errorText = "已取消 AI 指令";
+            return res;
+        }
+        AiConfig aiCfg = PsAiService.BuildChatConfig(cfgSnap);
+        AiClient client = new AiClient(aiCfg);
+        PsAiPlanner planner = new PsAiPlanner();
+        ToolRegistry reg = planner.BuildRegistry();
+        ToolAgent agent = new ToolAgent(client, reg);
+
+        List<AiMessage> msgs = null;
+        if (conv != null) {
+            msgs = conv.BuildMessages(systemPrompt, userPrompt);
+        } else {
+            msgs = new List<AiMessage>();
+            if (systemPrompt != null && systemPrompt != "") {
+                msgs.Add(AiMessage.System(systemPrompt));
+            }
+            msgs.Add(AiMessage.User(userPrompt));
+        }
+
+        List<AiMessage> outMsgs = await agent.Run(msgs);
+        client.Close();
+
+        if (cancelToken != null && cancelToken.IsCancelled()) {
+            res.cancelled = true;
+            res.errorText = "已取消 AI 指令";
+            return res;
+        }
+
+        if (outMsgs == null) {
+            res.ok = false;
+            res.errorText = agent.lastError != "" ? agent.lastError : client.LastError();
+            return res;
+        }
+
+        res.ok = true;
+        res.ops = planner.ops;
+        res.toolNotes = planner.notes;
+        if (outMsgs.Count > 0) {
+            AiMessage last = outMsgs[outMsgs.Count - 1];
+            res.replyText = last.content != null ? last.content : "";
+        }
+        if (conv != null) {
+            conv.AddUser(userPrompt);
+            if (res.replyText != "") {
+                conv.AddAssistant(res.replyText);
+            } else if (res.toolNotes.Count > 0) {
+                conv.AddAssistant("已执行 " + Convert.ToString(res.toolNotes.Count) + " 项编辑操作。");
+            }
+        }
+        return res;
+    }
+
+    static void ParseBezierPointsQ8(string ptsStr, bool smooth, bool closed,
+                                    List<int> axQ8, List<int> ayQ8,
+                                    List<int> inxQ8, List<int> inyQ8,
+                                    List<int> outxQ8, List<int> outyQ8) {
+        if (ptsStr == null || ptsStr == "") { return; }
+        int len = ptsStr.Length;
+        int start = 0;
+        while (start < len) {
+            int semi = ptsStr.IndexOf(";", start);
+            int end = semi >= 0 ? semi : len;
+            string token = ptsStr.Substring(start, end - start).Trim();
+            if (token != "") {
+                int comma = token.IndexOf(",");
+                if (comma > 0 && comma + 1 < token.Length) {
+                    string sx = token.Substring(0, comma).Trim();
+                    string sy = token.Substring(comma + 1).Trim();
+                    try {
+                        int px = Convert.ToInt32(sx) * 256;
+                        int py = Convert.ToInt32(sy) * 256;
+                        axQ8.Add(px);
+                        ayQ8.Add(py);
+                    } catch (Exception ex) {
+                    }
+                }
+            }
+            if (semi < 0) { break; }
+            start = semi + 1;
+        }
+        int n = axQ8.Count;
+        for (int i = 0; i < n; i = i + 1) {
+            if (smooth && n >= 3) {
+                int prev = closed ? ((i - 1 + n) % n) : Math.Max(0, i - 1);
+                int next = closed ? ((i + 1) % n) : Math.Min(n - 1, i + 1);
+                int tx = (axQ8[next] - axQ8[prev]) / 6;
+                int ty = (ayQ8[next] - ayQ8[prev]) / 6;
+                inxQ8.Add(axQ8[i] - tx);
+                inyQ8.Add(ayQ8[i] - ty);
+                outxQ8.Add(axQ8[i] + tx);
+                outyQ8.Add(ayQ8[i] + ty);
+            } else {
+                inxQ8.Add(axQ8[i]);
+                inyQ8.Add(ayQ8[i]);
+                outxQ8.Add(axQ8[i]);
+                outyQ8.Add(ayQ8[i]);
+            }
+        }
+    }
+
+    public static async PsOfficialLoginResult LoginOfficialAsync(string authEndpoint, string email, string password) {
+        PsOfficialLoginResult res = new PsOfficialLoginResult();
+        AiEndpoint ep = AiEndpoint.Parse(authEndpoint);
+        if (ep == null) {
+            res.errorText = "官方认证地址不合法: " + authEndpoint;
+            return res;
+        }
+        if (email == null || email.Trim() == "") {
+            res.errorText = "请输入官方账号邮箱";
+            return res;
+        }
+
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("email", email.Trim());
+        w.WriteProperty("password", password != null ? password : "");
+        w.WriteEndObject();
+        string payload = w.ToJson();
+
+        Socket.Initialize();
+        HttpClient http = ep.Tls()
+            ? HttpClient.CreateHttps(ep.Host(), ep.Port())
+            : new HttpClient(ep.Host(), ep.Port());
+        ExternalCallPolicy policy = ExternalCallPolicy.Default()
+            .ConnectTimeout(8000)
+            .ReadTimeout(15000)
+            .TotalTimeout(20000)
+            .Redirects(0)
+            .RetryNetwork(false);
+        if (ep.Local()) { policy.AllowLocalHttp(); }
+        http.SetCallPolicy(policy);
+        http.SetHeader("Content-Type", "application/json");
+        http.SetHeader("Accept", "application/json");
+
+        string reqPath = ep.Path() + "/auth/login";
+        try {
+            HttpResponse resp = await http.SendAsync("POST", reqPath, payload);
+            http.Close();
+            if (resp.statusCode < 200 || resp.statusCode >= 300) {
+                res.errorText = "登录失败 (HTTP " + Convert.ToString(resp.statusCode) + ")";
+                return res;
+            }
+            JsonValue root = JsonValue.Parse(resp.body);
+            if (root == null || !root.IsObject()) {
+                res.errorText = "登录响应 JSON 格式无效";
+                return res;
+            }
+            string tok = ReadJsonStr(root, "access_token", "");
+            if (tok == "") { tok = ReadJsonStr(root, "token", ""); }
+            if (tok == "") {
+                res.errorText = "登录响应缺少 access_token";
+                return res;
+            }
+            res.ok = true;
+            res.accessToken = tok;
+            res.displayName = ReadJsonStr(root, "display_name", email.Trim());
+            res.plan = ReadJsonStr(root, "plan", "pro");
+            res.chatModel = ReadJsonStr(root, "chat_model", "");
+            res.imageModel = ReadJsonStr(root, "image_model", "");
+            return res;
+        } catch (Exception ex) {
+            http.Close();
+            res.errorText = "连接官方认证服务失败: " + ex.Message;
+            return res;
+        }
+    }
+
+    public static async string TestCustomConnectionAsync(PsAppConfig cfg) {
+        AiConfig aiCfg = PsAiService.BuildChatConfig(cfg);
+        aiCfg.connectTimeoutMs = 6000;
+        aiCfg.readTimeoutMs = 15000;
+        aiCfg.totalTimeoutMs = 18000;
+        AiClient client = new AiClient(aiCfg);
+        string reply = await client.Complete("You are a connection probe.", "Reply with OK.");
+        string err = client.LastError();
+        client.Close();
+        if (reply == null) {
+            return "ERR:" + (err != "" ? err : "连接失败");
+        }
+        return "OK:" + aiCfg.model;
+    }
+
+    static string ReadJsonStr(JsonValue obj, string key, string fallback) {
+        JsonValue v = obj.Get(key);
+        if (v == null || !v.IsString()) { return fallback; }
+        return v.strVal != null ? v.strVal : fallback;
+    }
+}
