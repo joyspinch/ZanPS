@@ -63,12 +63,6 @@ public partial class PsTileDocument {
         NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
-        while (this.history.Count > 0) {
-            this.history[0].Dispose();
-            this.history.RemoveAt(0);
-        }
-        this.historyIndex = -1;
-        this.historyGeneration = this.historyGeneration + 1;
 
         this.width = nw;
         this.height = nh;
@@ -87,6 +81,14 @@ public partial class PsTileDocument {
             newL.blendMode = oldL.blendMode;
             newL.CopyAdjFrom(oldL);
             newL.CopyFxFrom(oldL);
+            if (newL.isTextLayer) {
+                newL.textX = newL.textX - x0;
+                newL.textY = newL.textY - y0;
+            }
+            if (newL.IsSmartObject()) {
+                newL.smartTx = newL.smartTx - x0;
+                newL.smartTy = newL.smartTy - y0;
+            }
             this.CommitLayerFromBuffer(newL, croppedBufs[i]);
             NativeMemory.Free(croppedBufs[i]);
             if (croppedMasks[i] != 0) {
@@ -98,6 +100,21 @@ public partial class PsTileDocument {
             }
             oldL.Dispose();
             this.layers[i] = newL;
+        }
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                g.posPx = g.isVertical ? (g.posPx - x0) : (g.posPx - y0);
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.xs.Count; k = k + 1) {
+                    p.xs[k] = p.xs[k] - x0;
+                    p.ys[k] = p.ys[k] - y0;
+                }
+            }
         }
         this.CommitHistory("裁剪画布 " + Convert.ToString(nw) + "×" + Convert.ToString(nh), false);
         return true;
@@ -328,6 +345,20 @@ public partial class PsTileDocument {
                 }
             }
         }
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                if (g.isVertical) { g.posPx = w - g.posPx; }
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.xs.Count; k = k + 1) {
+                    p.xs[k] = w - 1 - p.xs[k];
+                }
+            }
+        }
         this.CommitHistory("水平翻转画布", false);
         return true;
     }
@@ -389,12 +420,6 @@ public partial class PsTileDocument {
         NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
-        while (this.history.Count > 0) {
-            this.history[0].Dispose();
-            this.history.RemoveAt(0);
-        }
-        this.historyIndex = -1;
-        this.historyGeneration = this.historyGeneration + 1;
 
         this.width = nw;
         this.height = nh;
@@ -413,6 +438,12 @@ public partial class PsTileDocument {
             newL.blendMode = oldL.blendMode;
             newL.CopyAdjFrom(oldL);
             newL.CopyFxFrom(oldL);
+            if (newL.isTextLayer) {
+                int ox = newL.textX;
+                int oy = newL.textY;
+                newL.textX = oldH - 1 - oy;
+                newL.textY = ox;
+            }
             this.CommitLayerFromBuffer(newL, rotBufs[i]);
             NativeMemory.Free(rotBufs[i]);
             if (rotMasks[i] != 0) {
@@ -424,6 +455,28 @@ public partial class PsTileDocument {
             }
             oldL.Dispose();
             this.layers[i] = newL;
+        }
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                if (g.isVertical) {
+                    g.isVertical = false;
+                } else {
+                    g.isVertical = true;
+                    g.posPx = oldH - 1 - g.posPx;
+                }
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.xs.Count; k = k + 1) {
+                    int ox = p.xs[k];
+                    int oy = p.ys[k];
+                    p.xs[k] = oldH - 1 - oy;
+                    p.ys[k] = ox;
+                }
+            }
         }
         this.CommitHistory("顺时针旋转 90°", false);
         return true;
@@ -486,12 +539,6 @@ public partial class PsTileDocument {
         NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
-        while (this.history.Count > 0) {
-            this.history[0].Dispose();
-            this.history.RemoveAt(0);
-        }
-        this.historyIndex = -1;
-        this.historyGeneration = this.historyGeneration + 1;
 
         this.width = nw;
         this.height = nh;
@@ -510,6 +557,12 @@ public partial class PsTileDocument {
             newL.blendMode = oldL.blendMode;
             newL.CopyAdjFrom(oldL);
             newL.CopyFxFrom(oldL);
+            if (newL.isTextLayer) {
+                int ox = newL.textX;
+                int oy = newL.textY;
+                newL.textX = oy;
+                newL.textY = oldW - 1 - ox;
+            }
             this.CommitLayerFromBuffer(newL, rotBufs[i]);
             NativeMemory.Free(rotBufs[i]);
             if (rotMasks[i] != 0) {
@@ -521,6 +574,28 @@ public partial class PsTileDocument {
             }
             oldL.Dispose();
             this.layers[i] = newL;
+        }
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                if (g.isVertical) {
+                    g.isVertical = false;
+                    g.posPx = oldW - 1 - g.posPx;
+                } else {
+                    g.isVertical = true;
+                }
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.xs.Count; k = k + 1) {
+                    int ox = p.xs[k];
+                    int oy = p.ys[k];
+                    p.xs[k] = oy;
+                    p.ys[k] = oldW - 1 - ox;
+                }
+            }
         }
         this.CommitHistory("逆时针旋转 90°", false);
         return true;
@@ -576,6 +651,20 @@ public partial class PsTileDocument {
                     byte tmp = m[r0 + x];
                     m[r0 + x] = m[r1 + x];
                     m[r1 + x] = tmp;
+                }
+            }
+        }
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                if (!g.isVertical) { g.posPx = h - g.posPx; }
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.ys.Count; k = k + 1) {
+                    p.ys[k] = h - 1 - p.ys[k];
                 }
             }
         }
@@ -660,12 +749,6 @@ public partial class PsTileDocument {
         NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
-        while (this.history.Count > 0) {
-            this.history[0].Dispose();
-            this.history.RemoveAt(0);
-        }
-        this.historyIndex = -1;
-        this.historyGeneration = this.historyGeneration + 1;
 
         this.width = newW;
         this.height = newH;
@@ -684,6 +767,16 @@ public partial class PsTileDocument {
             newL.blendMode = oldL.blendMode;
             newL.CopyAdjFrom(oldL);
             newL.CopyFxFrom(oldL);
+            if (newL.isTextLayer) {
+                newL.textX = (int)((long)newL.textX * (long)newW / (long)oldW);
+                newL.textY = (int)((long)newL.textY * (long)newH / (long)oldH);
+                int scaledFs = (int)((long)newL.textFontSize * (long)newH / (long)oldH);
+                newL.textFontSize = Math.Max(8, Math.Min(240, scaledFs));
+            }
+            if (newL.IsSmartObject()) {
+                newL.smartTx = (int)((long)newL.smartTx * (long)newW / (long)oldW);
+                newL.smartTy = (int)((long)newL.smartTy * (long)newH / (long)oldH);
+            }
             this.CommitLayerFromBuffer(newL, scaledBufs[i]);
             NativeMemory.Free(scaledBufs[i]);
             if (scaledMasks[i] != 0) {
@@ -695,6 +788,23 @@ public partial class PsTileDocument {
             }
             oldL.Dispose();
             this.layers[i] = newL;
+        }
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                g.posPx = g.isVertical
+                    ? (int)((long)g.posPx * (long)newW / (long)oldW)
+                    : (int)((long)g.posPx * (long)newH / (long)oldH);
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.xs.Count; k = k + 1) {
+                    p.xs[k] = (int)((long)p.xs[k] * (long)newW / (long)oldW);
+                    p.ys[k] = (int)((long)p.ys[k] * (long)newH / (long)oldH);
+                }
+            }
         }
         this.CommitHistory("图像大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
         return true;
@@ -762,12 +872,6 @@ public partial class PsTileDocument {
         NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
-        while (this.history.Count > 0) {
-            this.history[0].Dispose();
-            this.history.RemoveAt(0);
-        }
-        this.historyIndex = -1;
-        this.historyGeneration = this.historyGeneration + 1;
 
         this.width = newW;
         this.height = newH;
@@ -786,6 +890,14 @@ public partial class PsTileDocument {
             newL.blendMode = oldL.blendMode;
             newL.CopyAdjFrom(oldL);
             newL.CopyFxFrom(oldL);
+            if (newL.isTextLayer) {
+                newL.textX = newL.textX + offX;
+                newL.textY = newL.textY + offY;
+            }
+            if (newL.IsSmartObject()) {
+                newL.smartTx = newL.smartTx + offX;
+                newL.smartTy = newL.smartTy + offY;
+            }
             this.CommitLayerFromBuffer(newL, bufs[i]);
             NativeMemory.Free(bufs[i]);
             if (masks[i] != 0) {
@@ -797,6 +909,21 @@ public partial class PsTileDocument {
             }
             oldL.Dispose();
             this.layers[i] = newL;
+        }
+        if (this.guides != null) {
+            for (int i = 0; i < this.guides.Count; i = i + 1) {
+                PsGuide g = this.guides[i];
+                g.posPx = g.isVertical ? (g.posPx + offX) : (g.posPx + offY);
+            }
+        }
+        if (this.savedPaths != null) {
+            for (int i = 0; i < this.savedPaths.Count; i = i + 1) {
+                PsSavedPath p = this.savedPaths[i];
+                for (int k = 0; k < p.xs.Count; k = k + 1) {
+                    p.xs[k] = p.xs[k] + offX;
+                    p.ys[k] = p.ys[k] + offY;
+                }
+            }
         }
         this.CommitHistory("画布大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
         return true;
@@ -861,12 +988,6 @@ public partial class PsTileDocument {
         NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
-        while (this.history.Count > 0) {
-            this.history[0].Dispose();
-            this.history.RemoveAt(0);
-        }
-        this.historyIndex = -1;
-        this.historyGeneration = this.historyGeneration + 1;
 
         this.width = newW;
         this.height = newH;
@@ -888,6 +1009,10 @@ public partial class PsTileDocument {
             if (newL.isTextLayer) {
                 newL.textX = newL.textX + eL;
                 newL.textY = newL.textY + eT;
+            }
+            if (newL.IsSmartObject()) {
+                newL.smartTx = newL.smartTx + eL;
+                newL.smartTy = newL.smartTy + eT;
             }
             if (!newL.IsGroupMarker() && !newL.IsAdjustment()) {
                 this.CommitLayerFromBuffer(newL, bufs[i]);

@@ -53,6 +53,8 @@ partial class ZanPS : Form {
     static Input ctxPromptInput;
     static string activeNoticeText;
     static long noticeExpireMs;
+    static List<PsToolInfo> cachedTools;
+    static int lastSyncedFgColor;
 
     static void OnLoad(Form form) {
         ui = form;
@@ -89,8 +91,79 @@ partial class ZanPS : Form {
         BuildLeftToolbox();
         BuildDockWorkspace(form);
         RefreshStatusAndUi();
+        app.OnUnhandledKey(OnGlobalKey);
         app.OnCloseGuard(ConfirmExit);
         form.OnExit(Cleanup);
+    }
+
+    static void OnGlobalKey(int k) {
+        if (ui == null || workspace == null) { return; }
+        App app = ui.GetApp();
+        if (app == null || app.window == null) { return; }
+        int mods = app.window.EventMods();
+        bool ctrl = (mods & 2) != 0;
+        bool shift = (mods & 1) != 0;
+        bool alt = (mods & 4) != 0;
+        if (ctrl && (k == 90 || k == 122)) {
+            workspace.ExecuteCommand(shift ? PsCommandId.Redo() : PsCommandId.Undo());
+            return;
+        }
+        if (ctrl && (k == 89 || k == 121)) {
+            workspace.ExecuteCommand(PsCommandId.Redo());
+            return;
+        }
+        if (ctrl && (k == 83 || k == 115)) {
+            workspace.ExecuteCommand(shift ? PsCommandId.SaveImage() : PsCommandId.SavePsd());
+            return;
+        }
+        if (ctrl && !shift && (k == 79 || k == 111)) {
+            workspace.ExecuteCommand(PsCommandId.OpenImage());
+            return;
+        }
+        if (ctrl && !shift && !alt && (k == 78 || k == 110)) {
+            workspace.ExecuteCommand(PsCommandId.NewDemo());
+            return;
+        }
+        if (ctrl && alt && !shift && (k == 78 || k == 110)) {
+            workspace.ExecuteCommand(PsCommandId.NewBlank());
+            return;
+        }
+        if (ctrl && (k == 84 || k == 116)) {
+            workspace.ExecuteCommand(PsCommandId.FreeTransform());
+            return;
+        }
+        if (ctrl && (k == 67 || k == 99)) {
+            workspace.ExecuteCommand(PsCommandId.EditCopy());
+            return;
+        }
+        if (ctrl && (k == 88 || k == 120)) {
+            workspace.ExecuteCommand(PsCommandId.EditCut());
+            return;
+        }
+        if (ctrl && (k == 86 || k == 118)) {
+            workspace.ExecuteCommand(PsCommandId.EditPaste());
+            return;
+        }
+        if (ctrl && (k == 65 || k == 97)) {
+            workspace.ExecuteCommand(PsCommandId.SelectAll());
+            return;
+        }
+        if (ctrl && (k == 68 || k == 100)) {
+            workspace.ExecuteCommand(PsCommandId.SelectClear());
+            return;
+        }
+        if (ctrl && (k == 48 || k == 96)) {
+            workspace.ExecuteCommand(PsCommandId.ViewZoomFit());
+            return;
+        }
+        if (ctrl && (k == 187 || k == 61 || k == 43 || k == 107)) {
+            workspace.ExecuteCommand(PsCommandId.ViewZoomIn());
+            return;
+        }
+        if (ctrl && (k == 189 || k == 45 || k == 109)) {
+            workspace.ExecuteCommand(PsCommandId.ViewZoomOut());
+            return;
+        }
     }
 
     static bool ConfirmExit() {
@@ -98,6 +171,9 @@ partial class ZanPS : Form {
     }
 
     static void Cleanup() {
+        if (ui != null && ui.GetApp() != null) {
+            ui.GetApp().OnUnhandledKey(null);
+        }
         if (popupMenu != null) {
             popupMenu.ActionSelected.Clear();
             popupMenu.Close();
@@ -141,6 +217,7 @@ partial class ZanPS : Form {
         ctxPromptInput = null;
         appConfig = null;
         editorState = null;
+        cachedTools = null;
         ui = null;
     }
 
@@ -181,6 +258,7 @@ partial class ZanPS : Form {
     static void BuildLeftToolbox() {
         Panel box = (Panel)ui.Ctl("LeftToolbox");
         if (box == null) { return; }
+        PsUiCleanup.DetachControlTree(box);
         box.RemoveAll();
         toolButtons = new List<Button>();
         toolIds = new List<string>();
@@ -303,6 +381,7 @@ partial class ZanPS : Form {
 
     static void RebuildDocTabs() {
         if (docTabBar == null || workspace == null || workspace.tabs == null) { return; }
+        PsUiCleanup.DetachControlTree(docTabBar);
         docTabBar.RemoveAll();
         activeTabSwitchBtn = null;
         for (int i = 0; i < workspace.tabs.Count; i = i + 1) {
@@ -545,17 +624,28 @@ partial class ZanPS : Form {
         if (colorSwatch != null) {
             colorSwatch.Invalidate();
         }
-        if (optToolIcon != null) {
-            List<PsToolInfo> tools = PsToolInfo.StandardTools();
-            for (int i = 0; i < tools.Count; i = i + 1) {
-                if (tools[i].id == editorState.activeTool) {
-                    optToolIcon.Name = tools[i].icon;
-                    break;
+        if (editorState.fgColor != lastSyncedFgColor) {
+            lastSyncedFgColor = editorState.fgColor;
+            if (rightPanels != null) {
+                rightPanels.RefreshColorReadout();
+                if (rightPanels.colorPicker != null) {
+                    rightPanels.colorPicker.SetColor(editorState.fgColor);
                 }
             }
         }
+        if (cachedTools == null) {
+            cachedTools = PsToolInfo.StandardTools();
+        }
+        string activeToolTitle = editorState.activeTool;
+        for (int i = 0; i < cachedTools.Count; i = i + 1) {
+            if (cachedTools[i].id == editorState.activeTool) {
+                if (optToolIcon != null) { optToolIcon.Name = cachedTools[i].icon; }
+                activeToolTitle = cachedTools[i].name + " (" + cachedTools[i].shortcut + ")";
+                break;
+            }
+        }
         if (optToolLabel != null) {
-            optToolLabel.Text = PsToolInfo.DisplayName(editorState.activeTool);
+            optToolLabel.Text = activeToolTitle;
         }
         RebuildToolOptions();
         if (workspace != null) {
@@ -581,7 +671,7 @@ partial class ZanPS : Form {
                 }
             }
             sb.SetText(1, docSlot);
-            sb.SetText(2, PsToolInfo.DisplayName(editorState.activeTool));
+            sb.SetText(2, activeToolTitle);
             string coordSlot = "X:" + Convert.ToString(editorState.cursorDocX) + " Y:" + Convert.ToString(editorState.cursorDocY);
             if (editorState.hoverValid) {
                 int hc = editorState.hoverColor;

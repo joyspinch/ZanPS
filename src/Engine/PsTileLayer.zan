@@ -446,6 +446,20 @@ public class PsTileLayer {
         }
     }
 
+    public void ReclaimTileIfTransparent(int tx, int ty) {
+        if (tx < 0 || ty < 0 || tx >= this.cols || ty >= this.rows) { return; }
+        int idx = ty * this.cols + tx;
+        PsTileBuffer cur = this.tiles[idx];
+        if (cur == null || cur.ptr == 0) { return; }
+        int pixCount = this.tileSize * this.tileSize;
+        Span<int> sp = new Span<int>(cur.ptr, pixCount);
+        for (int i = 0; i < pixCount; i = i + 1) {
+            if (((sp[i] >> 24) & 255) != 0) { return; }
+        }
+        cur.Release();
+        this.tiles[idx] = null;
+    }
+
     // O(瓦片数) 浅克隆：仅增加共享计数，零像素内存拷贝。
     public PsTileLayer CloneShallow() {
         PsTileLayer snap = new PsTileLayer(this.id, this.name, this.tileSize, this.cols, this.rows);

@@ -289,8 +289,7 @@ public class PsDocumentIo {
             byte[] png = PsNativeKernel.EncodePngToBytes(buf.Pixels, doc.width, doc.height);
             buf.Dispose();
             if (png == null || png.Length <= 0) { return false; }
-            File.WriteAllBytes(path, png);
-            return true;
+            return PsProjectFile.Write(path, png);
         }
         bool ok = buf.Save(path, quality);
         buf.Dispose();

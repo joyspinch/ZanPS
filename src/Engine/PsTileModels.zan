@@ -11,8 +11,10 @@ public class PsTileBuffer {
 
     public PsTileBuffer(int tileSize) {
         this.sizeBytes = tileSize * tileSize * 4;
-        this.ptr = NativeMemory.Alloc(this.sizeBytes);
-        NativeMemory.Fill(this.ptr, 0, this.sizeBytes);
+        this.ptr = this.sizeBytes > 0 ? NativeMemory.Alloc(this.sizeBytes) : 0;
+        if (this.ptr != 0) {
+            NativeMemory.Fill(this.ptr, 0, this.sizeBytes);
+        }
         this.shareCount = 1;
     }
 
@@ -162,29 +164,66 @@ public class PsAdjKind {
     }
 }
 
-// 历史快照：保存整套图层的 COW 引用与选区/活动层状态。
+// 历史快照：保存整套图层的 COW 引用、文档尺寸与参考线/路径元数据（支持几何操作 Undo/Redo）。
 public class PsDocSnapshot {
     public string actionName;
     public bool isAi;
     public int activeLayerIndex;
+    public int docWidth;
+    public int docHeight;
     public List<PsTileLayer> layers;
+    public List<PsGuide> guides;
+    public List<PsSavedPath> savedPaths;
 
     public PsDocSnapshot(string actionName, bool isAi, int activeLayerIndex, List<PsTileLayer> srcLayers) {
         this.actionName = actionName;
         this.isAi = isAi;
         this.activeLayerIndex = activeLayerIndex;
+        this.docWidth = 0;
+        this.docHeight = 0;
         this.layers = new List<PsTileLayer>();
+        this.guides = null;
+        this.savedPaths = null;
         for (int i = 0; i < srcLayers.Count; i = i + 1) {
             this.layers.Add(srcLayers[i].CloneShallow());
         }
     }
 
-    public void Dispose() {
-        if (this.layers == null) { return; }
-        for (int i = 0; i < this.layers.Count; i = i + 1) {
-            this.layers[i].Dispose();
+    public PsDocSnapshot(string actionName, bool isAi, int activeLayerIndex, List<PsTileLayer> srcLayers,
+                         int docWidth, int docHeight, List<PsGuide> srcGuides, List<PsSavedPath> srcPaths) {
+        this.actionName = actionName;
+        this.isAi = isAi;
+        this.activeLayerIndex = activeLayerIndex;
+        this.docWidth = docWidth;
+        this.docHeight = docHeight;
+        this.layers = new List<PsTileLayer>();
+        for (int i = 0; i < srcLayers.Count; i = i + 1) {
+            this.layers.Add(srcLayers[i].CloneShallow());
         }
-        this.layers.Clear();
+        if (srcGuides != null) {
+            this.guides = new List<PsGuide>();
+            for (int i = 0; i < srcGuides.Count; i = i + 1) {
+                this.guides.Add(new PsGuide(srcGuides[i].isVertical, srcGuides[i].posPx));
+            }
+        }
+        if (srcPaths != null) {
+            this.savedPaths = new List<PsSavedPath>();
+            for (int i = 0; i < srcPaths.Count; i = i + 1) {
+                PsSavedPath sp = srcPaths[i];
+                this.savedPaths.Add(new PsSavedPath(sp.name, sp.xs, sp.ys, sp.closed));
+            }
+        }
+    }
+
+    public void Dispose() {
+        if (this.layers != null) {
+            for (int i = 0; i < this.layers.Count; i = i + 1) {
+                this.layers[i].Dispose();
+            }
+            this.layers.Clear();
+        }
+        if (this.guides != null) { this.guides.Clear(); }
+        if (this.savedPaths != null) { this.savedPaths.Clear(); }
     }
 }
 

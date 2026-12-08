@@ -141,6 +141,7 @@ partial class ZanPS : Form {
         lastOptTool = tool;
         lastOptCropPending = cropPending;
         lastOptTransformPending = tfPending;
+        PsUiCleanup.DetachControlTree(optParamsHost);
         optParamsHost.RemoveAll();
         optParamValLabel = null;
         optHardValLabel = null;

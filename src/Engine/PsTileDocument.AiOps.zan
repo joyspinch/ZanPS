@@ -162,8 +162,8 @@ public partial class PsTileDocument {
         if (fPx > 0) {
             PsNativeKernel.FeatherMask(fMaskRoi, rw, rh, fPx);
         }
-        // 在 bgRoi 上执行边界色彩统计匹配与无缝过渡，提取色偏校正后的融合像素放入新非破坏性图层
-        PsNativeKernel.SeamlessBlend(bgRoi, srcRoi, rw, rh, maskRoi, fPx, 75);
+        // 在 bgRoi 上执行边界 Reinhard 色彩/方差统计匹配（feather=0 避免与下方非破坏性图层羽化掩码双重衰减）
+        PsNativeKernel.SeamlessBlend(bgRoi, srcRoi, rw, rh, maskRoi, 0, 75);
 
         NativeMemory.Fill(compFull, 0, fullBytes);
         Span<int> blendedSpan = new Span<int>(bgRoi, rw * rh);
@@ -314,24 +314,59 @@ public partial class PsTileDocument {
     public bool MoveLayerUp() {
         if (this.activeLayerIndex <= 0 || this.activeLayerIndex >= this.layers.Count) { return false; }
         int i = this.activeLayerIndex;
-        PsTileLayer tmp = this.layers[i];
-        this.layers[i] = this.layers[i - 1];
-        this.layers[i - 1] = tmp;
-        this.activeLayerIndex = i - 1;
+        PsTileLayer cur = this.layers[i];
+        int sIdx = i;
+        int eIdx = i;
+        if (cur.IsGroupStart()) {
+            eIdx = this.FindMatchingGroupEnd(i);
+            if (eIdx < sIdx) { return false; }
+        } else if (cur.IsGroupEnd()) {
+            sIdx = this.FindMatchingGroupStart(i);
+            if (sIdx < 0) { return false; }
+        }
+        if (sIdx <= 0) { return false; }
+        int dstIdx = sIdx - 1;
+        if (this.layers[dstIdx].IsGroupEnd()) {
+            int adjStart = this.FindMatchingGroupStart(dstIdx);
+            if (adjStart >= 0) { dstIdx = adjStart; }
+        }
+        List<PsTileLayer> block = new List<PsTileLayer>();
+        for (int k = sIdx; k <= eIdx; k = k + 1) { block.Add(this.layers[k]); }
+        for (int k = eIdx; k >= sIdx; k = k - 1) { this.layers.RemoveAt(k); }
+        for (int k = 0; k < block.Count; k = k + 1) { this.layers.Insert(dstIdx + k, block[k]); }
+        this.activeLayerIndex = dstIdx;
         this.NormalizeClippingMasks();
-        this.CommitHistory("上移图层 " + tmp.name, false);
+        this.CommitHistory("上移图层 " + block[0].name, false);
         return true;
     }
 
     public bool MoveLayerDown() {
         if (this.activeLayerIndex < 0 || this.activeLayerIndex >= this.layers.Count - 1) { return false; }
         int i = this.activeLayerIndex;
-        PsTileLayer tmp = this.layers[i];
-        this.layers[i] = this.layers[i + 1];
-        this.layers[i + 1] = tmp;
-        this.activeLayerIndex = i + 1;
+        PsTileLayer cur = this.layers[i];
+        int sIdx = i;
+        int eIdx = i;
+        if (cur.IsGroupStart()) {
+            eIdx = this.FindMatchingGroupEnd(i);
+            if (eIdx < sIdx) { return false; }
+        } else if (cur.IsGroupEnd()) {
+            sIdx = this.FindMatchingGroupStart(i);
+            if (sIdx < 0) { return false; }
+        }
+        if (eIdx >= this.layers.Count - 1) { return false; }
+        int belowEnd = eIdx + 1;
+        if (this.layers[belowEnd].IsGroupStart()) {
+            int adjEnd = this.FindMatchingGroupEnd(belowEnd);
+            if (adjEnd > belowEnd) { belowEnd = adjEnd; }
+        }
+        List<PsTileLayer> block = new List<PsTileLayer>();
+        for (int k = sIdx; k <= eIdx; k = k + 1) { block.Add(this.layers[k]); }
+        for (int k = eIdx; k >= sIdx; k = k - 1) { this.layers.RemoveAt(k); }
+        int insertAt = belowEnd - (eIdx - sIdx);
+        for (int k = 0; k < block.Count; k = k + 1) { this.layers.Insert(insertAt + k, block[k]); }
+        this.activeLayerIndex = insertAt;
         this.NormalizeClippingMasks();
-        this.CommitHistory("下移图层 " + tmp.name, false);
+        this.CommitHistory("下移图层 " + block[0].name, false);
         return true;
     }
 

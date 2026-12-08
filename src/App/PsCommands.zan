@@ -26,6 +26,8 @@ public partial class PsWorkspaceController {
     private FilePicker openPicker;
     private FilePicker savePicker;
     private PsDocumentTab saveTarget;
+    private PsDocumentTab pendingCloseAfterSave;
+    private int lastCopiedClipSeq;
 
     public PsCmdCallback onTabsChanged;
     public PsCmdCallback onUiRefresh;
@@ -43,6 +45,8 @@ public partial class PsWorkspaceController {
         this.tabs = new List<PsDocumentTab>();
         this.activeTabIndex = 0;
         this.tabSeq = 1;
+        this.pendingCloseAfterSave = null;
+        this.lastCopiedClipSeq = 0;
 
         if (canvas != null && canvas.doc != null) {
             string initTitle = (state != null && state.docName != "") ? state.docName : "未命名-1.zps";
@@ -138,8 +142,13 @@ public partial class PsWorkspaceController {
         if (result == 7) { return true; }
         if (result != 6) { return false; }
         this.SwitchTab(idx);
+        this.pendingCloseAfterSave = tab;
         this.SaveActiveProjectOrPrompt();
-        return !tab.IsDirty();
+        if (!tab.IsDirty()) {
+            this.pendingCloseAfterSave = null;
+            return true;
+        }
+        return false;
         #else
         if (this.onNotice != null) { this.onNotice("请先保存未保存的文档。"); }
         return false;
@@ -443,6 +452,7 @@ public partial class PsWorkspaceController {
     void OnSaveImagePicked() {
         PsDocumentTab cur = this.saveTarget;
         this.saveTarget = null;
+        this.pendingCloseAfterSave = null;
         if (this.savePicker == null || cur == null || cur.doc == null) { return; }
         string path = this.savePicker.SelectedPath();
         if (path == null || path == "") { return; }
@@ -457,9 +467,23 @@ public partial class PsWorkspaceController {
             if (cur != null && (lower == ".psd" || lower == ".zps")) {
                 cur.title = Path.GetFileName(path);
                 cur.MarkSaved(path);
+                if (this.pendingCloseAfterSave == cur) {
+                    this.pendingCloseAfterSave = null;
+                    int cIdx = -1;
+                    if (this.tabs != null) {
+                        for (int i = 0; i < this.tabs.Count; i = i + 1) {
+                            if (this.tabs[i] == cur) { cIdx = i; break; }
+                        }
+                    }
+                    if (cIdx >= 0 && this.tabs != null && this.tabs.Count > 1) {
+                        this.CloseTab(cIdx);
+                    }
+                }
                 if (this.onTabsChanged != null) { this.onTabsChanged(); }
                 if (this.onUiRefresh != null) { this.onUiRefresh(); }
             }
+        } else if (this.pendingCloseAfterSave == cur) {
+            this.pendingCloseAfterSave = null;
         }
         if (this.onNotice != null) {
             this.onNotice(ok ? ("已保存: " + Path.GetFileName(path)) : "导出失败");
@@ -478,6 +502,7 @@ public partial class PsWorkspaceController {
             this.tabs = null;
         }
         this.saveTarget = null;
+        this.pendingCloseAfterSave = null;
         this.onTabsChanged = null;
         this.onUiRefresh = null;
         this.onTriggerQuickAi = null;

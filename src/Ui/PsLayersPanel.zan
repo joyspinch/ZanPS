@@ -359,6 +359,7 @@ public class PsLayersPanel {
         if (this.layerListCol == null || this.canvas == null || this.canvas.doc == null) { return; }
         if (this.renameRow != null) { this.renameRow.SetShown(false); }
         PsTileDocument doc = this.canvas.doc;
+        PsUiCleanup.DetachControlTree(this.layerListCol);
         this.layerListCol.RemoveAll();
         if (this.rowOpacityLabels != null) {
             this.rowOpacityLabels.Clear();
@@ -603,7 +604,15 @@ public class PsLayersPanel {
             this.rowOpacityLabels[actIdx].Text = Convert.ToString(cur.opacity) + "%";
         }
         if (changed) {
-            this.canvas.doc.CommitHistory("图层属性 (" + cur.name + ")", false);
+            string histLabel = "图层属性 (" + cur.name + ")";
+            PsTileDocument d = this.canvas.doc;
+            if (d.history != null && d.historyIndex >= 0 && d.historyIndex == d.history.Count - 1
+                && d.history[d.historyIndex].actionName == histLabel && !d.history[d.historyIndex].isAi) {
+                d.history[d.historyIndex].Dispose();
+                d.history.RemoveAt(d.historyIndex);
+                d.historyIndex = d.historyIndex - 1;
+            }
+            d.CommitHistory(histLabel, false);
         }
         this.canvas.CompositeRefresh();
         if (this.onVisualPropsChanged != null) {

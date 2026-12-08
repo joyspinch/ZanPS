@@ -577,36 +577,61 @@ public partial class PsCanvasControl : Control {
             c.DrawRect(cx - 1, cy - 1, cw + 2, ch + 2, unchecked((int)0xFF2680EB), 1);
         }
 
-        // 自由变换预览框与角点+边中点 8 控制手柄（HiDPI 自适应）
+        // 自由变换预览框与角点+边中点 8 控制手柄（支持任意旋转角 + HiDPI 自适应）
         if (this.state.transformPending) {
             int z = Math.Max(1, this.state.zoomPercent);
-            int tw = Math.Max(8, dw * this.state.transformScaleX / 100);
-            int th = Math.Max(8, dh * this.state.transformScaleY / 100);
-            int tcx = dx + dw / 2 + this.state.transformTx * z / 100;
-            int tcy = dy + dh / 2 + this.state.transformTy * z / 100;
-            int tx = tcx - tw / 2;
-            int ty = tcy - th / 2;
-            c.DrawRect(tx, ty, tw, th, unchecked((int)0xFF2680EB), 2);
+            double halfW = Math.Max(4.0, (double)dw * (double)this.state.transformScaleX / 200.0);
+            double halfH = Math.Max(4.0, (double)dh * (double)this.state.transformScaleY / 200.0);
+            double tcx = (double)dx + (double)dw * 0.5 + (double)this.state.transformTx * (double)z / 100.0;
+            double tcy = (double)dy + (double)dh * 0.5 + (double)this.state.transformTy * (double)z / 100.0;
+            double rad = (double)this.state.transformAngle * 0.017453292519943295;
+            double ca = Math.Cos(rad);
+            double sa = Math.Sin(rad);
+            int rotLen = Math.Max(20, app.Scale(24));
+
+            int tlX = (int)(tcx + (-halfW) * ca - (-halfH) * sa + 0.5);
+            int tlY = (int)(tcy + (-halfW) * sa + (-halfH) * ca + 0.5);
+            int trX = (int)(tcx + (halfW) * ca - (-halfH) * sa + 0.5);
+            int trY = (int)(tcy + (halfW) * sa + (-halfH) * ca + 0.5);
+            int brX = (int)(tcx + (halfW) * ca - (halfH) * sa + 0.5);
+            int brY = (int)(tcy + (halfW) * sa + (halfH) * ca + 0.5);
+            int blX = (int)(tcx + (-halfW) * ca - (halfH) * sa + 0.5);
+            int blY = (int)(tcy + (-halfW) * sa + (halfH) * ca + 0.5);
+
+            int tmX = (int)(tcx - (-halfH) * sa + 0.5);
+            int tmY = (int)(tcy + (-halfH) * ca + 0.5);
+            int bmX = (int)(tcx - (halfH) * sa + 0.5);
+            int bmY = (int)(tcy + (halfH) * ca + 0.5);
+            int lmX = (int)(tcx + (-halfW) * ca + 0.5);
+            int lmY = (int)(tcy + (-halfW) * sa + 0.5);
+            int rmX = (int)(tcx + (halfW) * ca + 0.5);
+            int rmY = (int)(tcy + (halfW) * sa + 0.5);
+
+            int rkX = (int)(tcx - (-halfH - (double)rotLen) * sa + 0.5);
+            int rkY = (int)(tcy + (-halfH - (double)rotLen) * ca + 0.5);
+
+            int hEdge = unchecked((int)0xFF2680EB);
+            int hCol = unchecked((int)0xFFFFFFFF);
+            c.DrawLine(tlX, tlY, trX, trY, hEdge, 2);
+            c.DrawLine(trX, trY, brX, brY, hEdge, 2);
+            c.DrawLine(brX, brY, blX, blY, hEdge, 2);
+            c.DrawLine(blX, blY, tlX, tlY, hEdge, 2);
+
             int hs = Math.Max(6, app.Scale(6));
             int hHalf = hs / 2;
-            int hCol = unchecked((int)0xFFFFFFFF);
-            int hEdge = unchecked((int)0xFF2680EB);
-            // 4 角点手柄
-            c.FillRect(tx - hHalf, ty - hHalf, hs, hs, hCol); c.DrawRect(tx - hHalf, ty - hHalf, hs, hs, hEdge, 1);
-            c.FillRect(tx + tw - hHalf, ty - hHalf, hs, hs, hCol); c.DrawRect(tx + tw - hHalf, ty - hHalf, hs, hs, hEdge, 1);
-            c.FillRect(tx - hHalf, ty + th - hHalf, hs, hs, hCol); c.DrawRect(tx - hHalf, ty + th - hHalf, hs, hs, hEdge, 1);
-            c.FillRect(tx + tw - hHalf, ty + th - hHalf, hs, hs, hCol); c.DrawRect(tx + tw - hHalf, ty + th - hHalf, hs, hs, hEdge, 1);
-            // 4 边中点手柄（单轴拉伸）
-            c.FillRect(tcx - hHalf, ty - hHalf, hs, hs, hCol); c.DrawRect(tcx - hHalf, ty - hHalf, hs, hs, hEdge, 1);
-            c.FillRect(tcx - hHalf, ty + th - hHalf, hs, hs, hCol); c.DrawRect(tcx - hHalf, ty + th - hHalf, hs, hs, hEdge, 1);
-            c.FillRect(tx - hHalf, tcy - hHalf, hs, hs, hCol); c.DrawRect(tx - hHalf, tcy - hHalf, hs, hs, hEdge, 1);
-            c.FillRect(tx + tw - hHalf, tcy - hHalf, hs, hs, hCol); c.DrawRect(tx + tw - hHalf, tcy - hHalf, hs, hs, hEdge, 1);
-            // 顶部旋转手柄
-            int rotLen = Math.Max(20, app.Scale(24));
-            c.DrawLine(tcx, ty, tcx, ty - rotLen, hEdge, 1);
-            c.DrawCircle(tcx, ty - rotLen, Math.Max(4, app.Scale(5)), hCol, 2);
-            c.DrawCircle(tcx, ty - rotLen, Math.Max(5, app.Scale(6)), hEdge, 1);
-            c.DrawTextBold(tx + 8, ty + 8,
+            c.FillRect(tlX - hHalf, tlY - hHalf, hs, hs, hCol); c.DrawRect(tlX - hHalf, tlY - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(trX - hHalf, trY - hHalf, hs, hs, hCol); c.DrawRect(trX - hHalf, trY - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(blX - hHalf, blY - hHalf, hs, hs, hCol); c.DrawRect(blX - hHalf, blY - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(brX - hHalf, brY - hHalf, hs, hs, hCol); c.DrawRect(brX - hHalf, brY - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(tmX - hHalf, tmY - hHalf, hs, hs, hCol); c.DrawRect(tmX - hHalf, tmY - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(bmX - hHalf, bmY - hHalf, hs, hs, hCol); c.DrawRect(bmX - hHalf, bmY - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(lmX - hHalf, lmY - hHalf, hs, hs, hCol); c.DrawRect(lmX - hHalf, lmY - hHalf, hs, hs, hEdge, 1);
+            c.FillRect(rmX - hHalf, rmY - hHalf, hs, hs, hCol); c.DrawRect(rmX - hHalf, rmY - hHalf, hs, hs, hEdge, 1);
+
+            c.DrawLine(tmX, tmY, rkX, rkY, hEdge, 1);
+            c.DrawCircle(rkX, rkY, Math.Max(4, app.Scale(5)), hCol, 2);
+            c.DrawCircle(rkX, rkY, Math.Max(5, app.Scale(6)), hEdge, 1);
+            c.DrawTextBold(tlX + 8, tlY + 8,
                 "变换 " + Convert.ToString(this.state.transformScaleX) + "%×" + Convert.ToString(this.state.transformScaleY) + "% " + Convert.ToString(this.state.transformAngle) + "°",
                 unchecked((int)0xFF31A8FF), Math.Max(11, app.Scale(12)));
         }

@@ -522,6 +522,9 @@ public partial class PsTileDocument {
                 PsNativeKernel.StampBrush(
                     tile.ptr, ts, ts, localCxQ8, localCyQ8, radius * 256,
                     hardness, argb, flow, isEraser ? 1 : 0, tileMask);
+                if (isEraser) {
+                    layer.ReclaimTileIfTransparent(tx, ty);
+                }
             }
         }
     }

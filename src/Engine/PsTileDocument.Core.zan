@@ -34,11 +34,17 @@ public partial class PsTileDocument {
     private nint scratchAdjTile;
 
     public PsTileDocument(int width, int height, int tileSize = 128, int maxHistorySteps = 50) {
-        this.width = width;
-        this.height = height;
-        this.tileSize = tileSize > 0 ? tileSize : 128;
-        this.cols = (width + this.tileSize - 1) / this.tileSize;
-        this.rows = (height + this.tileSize - 1) / this.tileSize;
+        int safeW = width < 1 ? 1 : (width > 16384 ? 16384 : width);
+        int safeH = height < 1 ? 1 : (height > 16384 ? 16384 : height);
+        if ((long)safeW * (long)safeH > 268435456L) {
+            safeH = (int)(268435456L / (long)safeW);
+            if (safeH < 1) { safeH = 1; }
+        }
+        this.width = safeW;
+        this.height = safeH;
+        this.tileSize = tileSize >= 32 && tileSize <= 1024 ? tileSize : 128;
+        this.cols = (this.width + this.tileSize - 1) / this.tileSize;
+        this.rows = (this.height + this.tileSize - 1) / this.tileSize;
         this.layers = new List<PsTileLayer>();
         this.activeLayerIndex = 0;
         this.selectionMask = 0;
@@ -250,7 +256,8 @@ public partial class PsTileDocument {
             int cov = PsNativeKernel.RenderTextTrueType(
                 buf, w, h, layer.textContent, layer.textFontFamily,
                 layer.textX, layer.textY, layer.textFontSize, layer.textColor,
-                layer.textBold, layer.textItalic, layer.textAlign, layer.textLineHeightPct);
+                layer.textBold, layer.textItalic, layer.textAlign, layer.textLineHeightPct,
+                layer.textLetterSpacing);
             if (cov < 0) {
                 cov = PsNativeKernel.RenderTextBasic(
                     buf, w, h, layer.textContent,
@@ -367,6 +374,23 @@ public partial class PsTileDocument {
     public bool DuplicateActiveLayer() {
         PsTileLayer src = this.ActiveLayer();
         if (src == null) { return false; }
+        if (src.IsGroupStart() || src.IsGroupEnd()) {
+            int sIdx = src.IsGroupStart() ? this.activeLayerIndex : this.FindMatchingGroupStart(this.activeLayerIndex);
+            int eIdx = src.IsGroupStart() ? this.FindMatchingGroupEnd(this.activeLayerIndex) : this.activeLayerIndex;
+            if (sIdx < 0 || eIdx < sIdx) { return false; }
+            string grpName = this.layers[sIdx].name;
+            int count = eIdx - sIdx + 1;
+            for (int k = 0; k < count; k = k + 1) {
+                PsTileLayer copy = this.layers[sIdx + k].CloneShallow();
+                copy.id = "layer-dup-" + Convert.ToString(this.layers.Count + 1 + k);
+                if (k == 0) { copy.name = grpName + " 拷贝"; }
+                else if (k == count - 1 && copy.IsGroupEnd()) { copy.name = "</" + grpName + " 拷贝>"; }
+                this.layers.Insert(sIdx + k, copy);
+            }
+            this.activeLayerIndex = sIdx;
+            this.CommitHistory("复制图层组 " + grpName, false);
+            return true;
+        }
         PsTileLayer copy = src.CloneShallow();
         copy.id = "layer-dup-" + Convert.ToString(this.layers.Count + 1);
         copy.name = src.name + " 拷贝";
@@ -376,18 +400,36 @@ public partial class PsTileDocument {
     }
 
     void NormalizeClippingMasks() {
-        if (this.layers != null && this.layers.Count > 0) {
-            this.layers[this.layers.Count - 1].clippedToBelow = false;
+        if (this.layers == null || this.layers.Count == 0) { return; }
+        int last = this.layers.Count - 1;
+        this.layers[last].clippedToBelow = false;
+        for (int i = 0; i < last; i = i + 1) {
+            PsTileLayer cur = this.layers[i];
+            if (!cur.clippedToBelow) { continue; }
+            if (cur.IsGroupMarker()) {
+                cur.clippedToBelow = false;
+                continue;
+            }
+            PsTileLayer below = this.layers[i + 1];
+            if (below.IsGroupStart()) {
+                cur.clippedToBelow = false;
+            } else if (below.IsGroupEnd()) {
+                int sIdx = this.FindMatchingGroupStart(i + 1);
+                if (sIdx < 0 || !this.layers[sIdx].IsIsolatedGroup()) {
+                    cur.clippedToBelow = false;
+                }
+            }
         }
     }
 
     public bool ToggleClippingMaskActiveLayer() {
         PsTileLayer cur = this.ActiveLayer();
-        if (cur == null) { return false; }
+        if (cur == null || cur.IsGroupMarker()) { return false; }
         if (!cur.clippedToBelow && this.activeLayerIndex >= this.layers.Count - 1) {
             return false;
         }
         cur.clippedToBelow = !cur.clippedToBelow;
+        this.NormalizeClippingMasks();
         this.CommitHistory(cur.clippedToBelow ? ("创建剪贴蒙版 " + cur.name) : ("释放剪贴蒙版 " + cur.name), false);
         return true;
     }
@@ -396,6 +438,22 @@ public partial class PsTileDocument {
         if (this.layers.Count <= 1) { return false; }
         PsTileLayer target = this.ActiveLayer();
         if (target == null) { return false; }
+        if (target.IsGroupStart() || target.IsGroupEnd()) {
+            int sIdx = target.IsGroupStart() ? this.activeLayerIndex : this.FindMatchingGroupStart(this.activeLayerIndex);
+            int eIdx = target.IsGroupStart() ? this.FindMatchingGroupEnd(this.activeLayerIndex) : this.activeLayerIndex;
+            if (sIdx < 0 || eIdx < sIdx) { return false; }
+            int span = eIdx - sIdx + 1;
+            if (this.layers.Count - span <= 0) { return false; }
+            string gName = this.layers[sIdx].name;
+            for (int i = eIdx; i >= sIdx; i = i - 1) {
+                this.layers[i].Dispose();
+                this.layers.RemoveAt(i);
+            }
+            this.activeLayerIndex = sIdx < this.layers.Count ? sIdx : (this.layers.Count - 1);
+            this.NormalizeClippingMasks();
+            this.CommitHistory("删除图层组 " + gName, false);
+            return true;
+        }
         string nm = target.name;
         target.Dispose();
         this.layers.RemoveAt(this.activeLayerIndex);
@@ -414,7 +472,8 @@ public partial class PsTileDocument {
             this.history[last].Dispose();
             this.history.RemoveAt(last);
         }
-        PsDocSnapshot snap = new PsDocSnapshot(actionName, isAi, this.activeLayerIndex, this.layers);
+        PsDocSnapshot snap = new PsDocSnapshot(actionName, isAi, this.activeLayerIndex, this.layers,
+            this.width, this.height, this.guides, this.savedPaths);
         this.history.Add(snap);
         if (this.history.Count > this.maxHistorySteps) {
             this.history[0].Dispose();
@@ -450,6 +509,14 @@ public partial class PsTileDocument {
     }
 
     void RestoreFromSnapshot(PsDocSnapshot snap) {
+        if (snap == null) { return; }
+        if (snap.docWidth > 0 && snap.docHeight > 0 && (snap.docWidth != this.width || snap.docHeight != this.height)) {
+            this.ClearSelection();
+            this.width = snap.docWidth;
+            this.height = snap.docHeight;
+            this.cols = (this.width + this.tileSize - 1) / this.tileSize;
+            this.rows = (this.height + this.tileSize - 1) / this.tileSize;
+        }
         for (int i = 0; i < this.layers.Count; i = i + 1) {
             this.layers[i].Dispose();
         }
@@ -457,14 +524,29 @@ public partial class PsTileDocument {
         for (int i = 0; i < snap.layers.Count; i = i + 1) {
             this.layers.Add(snap.layers[i].CloneShallow());
         }
-        this.activeLayerIndex = snap.activeLayerIndex;
+        this.activeLayerIndex = Math.Max(0, Math.Min(this.layers.Count - 1, snap.activeLayerIndex));
+        if (snap.guides != null) {
+            this.guides.Clear();
+            for (int i = 0; i < snap.guides.Count; i = i + 1) {
+                this.guides.Add(new PsGuide(snap.guides[i].isVertical, snap.guides[i].posPx));
+            }
+        }
+        if (snap.savedPaths != null) {
+            this.savedPaths.Clear();
+            for (int i = 0; i < snap.savedPaths.Count; i = i + 1) {
+                PsSavedPath sp = snap.savedPaths[i];
+                this.savedPaths.Add(new PsSavedPath(sp.name, sp.xs, sp.ys, sp.closed));
+            }
+        }
     }
 
     void EnsureSelectionMask() {
         if (this.selectionMask == 0) {
             int total = this.width * this.height;
-            this.selectionMask = NativeMemory.Alloc(total);
-            NativeMemory.Fill(this.selectionMask, 0, total);
+            this.selectionMask = total > 0 ? NativeMemory.Alloc(total) : 0;
+            if (this.selectionMask != 0) {
+                NativeMemory.Fill(this.selectionMask, 0, total);
+            }
         }
     }
 

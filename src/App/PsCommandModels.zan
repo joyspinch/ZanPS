@@ -161,7 +161,9 @@ public class PsDocumentTab {
         this.doc = doc;
         this.zoomPercent = zoomPercent;
         this.filePath = "";
-        this.savedHistory = null;
+        this.savedHistory = (doc != null && doc.historyIndex >= 0 && doc.historyIndex < doc.history.Count)
+            ? doc.history[doc.historyIndex]
+            : null;
     }
 
     public bool IsDirty() {

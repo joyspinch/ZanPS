@@ -620,7 +620,7 @@ public partial class PsTileDocument {
         PsTileLayer layer = this.ActiveLayer();
         if (p == null || p.xs.Count < 2 || layer == null || layer.IsAdjustment() || layer.IsGroupMarker()) { return false; }
         int r = Math.Max(1, Math.Min(120, radius));
-        int h = Math.Max(0, Math.Min(100, hardness));
+        int h = Math.Max(0, Math.Min(100, hardness)) * 10;
         for (int i = 0; i + 1 < p.xs.Count; i = i + 1) {
             this.PaintBrushStroke(p.xs[i], p.ys[i], p.xs[i + 1], p.ys[i + 1], r, h, argb, 255, false);
         }
@@ -797,7 +797,8 @@ public partial class PsTileDocument {
 
     public int CreateNamedSnapshot(string name) {
         string nm = (name != null && name != "") ? name : ("快照 " + Convert.ToString(this.namedSnapshots.Count + 1));
-        PsDocSnapshot snap = new PsDocSnapshot(nm, false, this.activeLayerIndex, this.layers);
+        PsDocSnapshot snap = new PsDocSnapshot(nm, false, this.activeLayerIndex, this.layers,
+            this.width, this.height, this.guides, this.savedPaths);
         this.namedSnapshots.Add(snap);
         return this.namedSnapshots.Count - 1;
     }
@@ -806,14 +807,7 @@ public partial class PsTileDocument {
         if (idx < 0 || idx >= this.namedSnapshots.Count) { return false; }
         PsDocSnapshot snap = this.namedSnapshots[idx];
         if (snap == null || snap.layers == null || snap.layers.Count == 0) { return false; }
-        for (int i = 0; i < this.layers.Count; i = i + 1) {
-            this.layers[i].Dispose();
-        }
-        this.layers.Clear();
-        for (int i = 0; i < snap.layers.Count; i = i + 1) {
-            this.layers.Add(snap.layers[i].CloneShallow());
-        }
-        this.activeLayerIndex = Math.Max(0, Math.Min(this.layers.Count - 1, snap.activeLayerIndex));
+        this.RestoreFromSnapshot(snap);
         this.CommitHistory("恢复快照: " + snap.actionName, false);
         return true;
     }

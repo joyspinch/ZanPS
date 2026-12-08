@@ -421,6 +421,14 @@ public partial class PsTileDocument {
                                 int gOp255 = Math.Min(255, Math.Max(0, header.opacity * 255 / 100));
                                 nint gMask = (header.maskEnabled && header.maskBuf != null && header.maskBuf.ptr != 0 && header.maskBuf.bytes == pixCount)
                                     ? header.maskBuf.ptr : 0;
+                                if (startIdx > topIdx && this.layers[startIdx - 1].clippedToBelow) {
+                                    if (clipFull == 0) { clipFull = NativeMemory.Alloc(pixCount); }
+                                    if (clipFull != 0) {
+                                        this.FillBaseClipMask(clipFull, grpBuf, gOp255, gMask, pixCount);
+                                        baseClipActive = true;
+                                        hasAnyClipMask = true;
+                                    }
+                                }
                                 if (header.NeedsAdvancedComposite()) {
                                     this.CompositeLayerPixelsWithFx(header, dstArgb, grpBuf, gMask, gOp255, 0);
                                 } else {
@@ -574,6 +582,14 @@ public partial class PsTileDocument {
                                 if (header.maskEnabled && header.maskBuf != null && header.maskBuf.ptr != 0) {
                                     if (lmaskBuf == 0) { lmaskBuf = NativeMemory.Alloc(pixCount); }
                                     if (this.CopyLayerMaskRect(header, lmaskBuf, rx0, ry0, rw, rh)) { gMask = lmaskBuf; }
+                                }
+                                if (startIdx > topIdx && this.layers[startIdx - 1].clippedToBelow) {
+                                    if (clipRoi == 0) { clipRoi = NativeMemory.Alloc(pixCount); }
+                                    if (clipRoi != 0) {
+                                        this.FillBaseClipMask(clipRoi, grpBuf, gOp255, gMask, pixCount);
+                                        baseClipActive = true;
+                                        hasAnyClipMask = true;
+                                    }
                                 }
                                 if (header.NeedsAdvancedComposite()) {
                                     this.CompositeLayerPixelsWithFxSized(header, dstArgb, grpBuf, gMask, gOp255, 0, rw, rh);

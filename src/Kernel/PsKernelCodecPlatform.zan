@@ -255,6 +255,9 @@ public class PsKernelCodecPlatform {
     [DllImport("user32", EntryPoint = "GetClipboardData")]
     private static extern nint WinGetClipboardData(uint format);
 
+    [DllImport("user32", EntryPoint = "GetClipboardSequenceNumber")]
+    private static extern int WinGetClipboardSequenceNumber();
+
     [DllImport("kernel32", EntryPoint = "GlobalAlloc")]
     private static extern nint WinGlobalAlloc(uint flags, long bytes);
 
@@ -303,6 +306,14 @@ public class PsKernelCodecPlatform {
              | ((buf[off + 3] & 255) << 24);
     }
 #endif
+
+    public static int ClipboardSequenceNumber() {
+#if WINDOWS
+        return PsKernelCodecPlatform.WinGetClipboardSequenceNumber();
+#else
+        return 0;
+#endif
+    }
 
     public static int ClipboardWriteArgb(nint pixels, int w, int h) {
         if (pixels == 0 || w <= 0 || h <= 0 || w > 16384 || h > 16384) { return -1; }

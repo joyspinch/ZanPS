@@ -457,6 +457,10 @@ public class PsNativeKernel {
         return PsKernelCodecPlatform.EncodePngToBytes(pixels, w, h);
     }
 
+    public static int ClipboardSequenceNumber() {
+        return PsKernelCodecPlatform.ClipboardSequenceNumber();
+    }
+
     public static int ClipboardWriteArgb(nint pixels, int w, int h) {
         return PsKernelCodecPlatform.ClipboardWriteArgb(pixels, w, h);
     }

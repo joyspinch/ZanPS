@@ -330,7 +330,11 @@ public partial class PsCanvasControl : Control {
             this.state.cropPending = false;
         }
         if (this.doc == null || !this.doc.Undo()) { return false; }
-        this.CompositeRefresh();
+        if (this.compositeBuffer == null || this.compositeBuffer.Width != this.doc.width || this.compositeBuffer.Height != this.doc.height) {
+            this.SyncDocumentSizeChange();
+        } else {
+            this.CompositeRefresh();
+        }
         this.NotifyMutated();
         return true;
     }
@@ -342,7 +346,11 @@ public partial class PsCanvasControl : Control {
             this.state.cropPending = false;
         }
         if (this.doc == null || !this.doc.Redo()) { return false; }
-        this.CompositeRefresh();
+        if (this.compositeBuffer == null || this.compositeBuffer.Width != this.doc.width || this.compositeBuffer.Height != this.doc.height) {
+            this.SyncDocumentSizeChange();
+        } else {
+            this.CompositeRefresh();
+        }
         this.NotifyMutated();
         return true;
     }
@@ -354,7 +362,11 @@ public partial class PsCanvasControl : Control {
             this.state.cropPending = false;
         }
         if (this.doc == null || !this.doc.JumpToHistory(idx)) { return; }
-        this.CompositeRefresh();
+        if (this.compositeBuffer == null || this.compositeBuffer.Width != this.doc.width || this.compositeBuffer.Height != this.doc.height) {
+            this.SyncDocumentSizeChange();
+        } else {
+            this.CompositeRefresh();
+        }
         this.NotifyMutated();
     }
 
@@ -539,15 +551,19 @@ public partial class PsCanvasControl : Control {
         } else {
             off.DrawText(4, 4, layer.textContent, opaqueCol, fs);
         }
-        int dstX = Math.Max(0, Math.Min(docW - tw, layer.textX));
-        int dstY = Math.Max(0, Math.Min(docH - th, layer.textY));
+        int dstX = layer.textX;
+        int dstY = layer.textY;
         Span<int> dstSpan = new Span<int>(dstArgb, docW * docH);
         for (int y = 0; y < th; y = y + 1) {
-            int dyRow = (dstY + y) * docW + dstX;
+            int gy = dstY + y;
+            if (gy < 0 || gy >= docH) { continue; }
+            int dyRow = gy * docW;
             for (int x = 0; x < tw; x = x + 1) {
+                int gx = dstX + x;
+                if (gx < 0 || gx >= docW) { continue; }
                 int up = PsCanvasControl.UnpremultiplyPixel(off.GetPixel(x, y));
                 if (((up >> 24) & 255) > 0) {
-                    dstSpan[dyRow + x] = up;
+                    dstSpan[dyRow + gx] = up;
                 }
             }
         }

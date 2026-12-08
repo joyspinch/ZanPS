@@ -96,6 +96,9 @@ public partial class PsWorkspaceController {
         } else if (id == PsCommandId.EditCopy()) {
             bool okInt = this.canvas.CopySelection();
             bool okSys = this.canvas.doc != null && this.canvas.doc.CopySelectionOrLayerToSystemClipboard(false);
+            if (okSys) {
+                this.lastCopiedClipSeq = PsNativeKernel.ClipboardSequenceNumber();
+            }
             if (okInt || okSys) {
                 if (this.onNotice != null) {
                     this.onNotice(okSys ? "已复制到内部与系统剪贴板 (CF_DIBV5)" : "已复制到内部剪贴板");
@@ -106,6 +109,9 @@ public partial class PsWorkspaceController {
             return true;
         } else if (id == PsCommandId.EditCut()) {
             bool okSys = this.canvas.doc != null && this.canvas.doc.CopySelectionOrLayerToSystemClipboard(false);
+            if (okSys) {
+                this.lastCopiedClipSeq = PsNativeKernel.ClipboardSequenceNumber();
+            }
             if (this.canvas.CutSelection()) {
                 if (this.onNotice != null) {
                     this.onNotice(okSys ? "已剪切到内部与系统剪贴板 (CF_DIBV5)" : "已剪切到内部剪贴板");
@@ -115,10 +121,20 @@ public partial class PsWorkspaceController {
             }
             return true;
         } else if (id == PsCommandId.EditPaste()) {
+            int curSeq = PsNativeKernel.ClipboardSequenceNumber();
+            bool osChanged = curSeq != 0 && curSeq != this.lastCopiedClipSeq;
+            if (osChanged && this.canvas.doc != null && this.canvas.doc.PasteFromSystemClipboardAsLayer("剪贴板图层")) {
+                this.lastCopiedClipSeq = curSeq;
+                this.canvas.CompositeRefresh();
+                if (this.onUiRefresh != null) { this.onUiRefresh(); }
+                if (this.onNotice != null) { this.onNotice("已从外部系统剪贴板粘贴为新图层"); }
+                return true;
+            }
             if (this.canvas.PasteClipboard()) {
                 return true;
             }
             if (this.canvas.doc != null && this.canvas.doc.PasteFromSystemClipboardAsLayer("剪贴板图层")) {
+                this.lastCopiedClipSeq = curSeq;
                 this.canvas.CompositeRefresh();
                 if (this.onUiRefresh != null) { this.onUiRefresh(); }
                 if (this.onNotice != null) { this.onNotice("已从系统剪贴板粘贴为新图层"); }

@@ -46,31 +46,39 @@ public partial class PsCanvasControl : Control {
         }
 
         if (this.state.transformPending) {
-            int cx = this.doc.width / 2 + this.state.transformTx;
-            int cy = this.doc.height / 2 + this.state.transformTy;
-            int halfW = Math.Max(4, this.doc.width * this.state.transformScaleX / 200);
-            int halfH = Math.Max(4, this.doc.height * this.state.transformScaleY / 200);
-            int tol = Math.Max(12, 1800 / Math.Max(1, this.state.zoomPercent));
-            int rotY = cy - halfH - 24 * 100 / Math.Max(1, this.state.zoomPercent);
-            int rdx = dx >= cx ? (dx - cx) : (cx - dx);
-            int rdy = dy >= rotY ? (dy - rotY) : (rotY - dy);
-            if (rdx <= tol && rdy <= tol) {
+            double cx = (double)this.doc.width * 0.5 + (double)this.state.transformTx;
+            double cy = (double)this.doc.height * 0.5 + (double)this.state.transformTy;
+            double halfW = Math.Max(4.0, (double)this.doc.width * (double)this.state.transformScaleX / 200.0);
+            double halfH = Math.Max(4.0, (double)this.doc.height * (double)this.state.transformScaleY / 200.0);
+            int z = Math.Max(1, this.state.zoomPercent);
+            int rotLenScreen = a != null ? Math.Max(20, a.Scale(24)) : 24;
+            double rotLenDoc = (double)rotLenScreen * 100.0 / (double)z;
+            double rad = (double)this.state.transformAngle * 0.017453292519943295;
+            double ca = Math.Cos(rad);
+            double sa = Math.Sin(rad);
+            // 将点击点反旋回未旋转局部坐标系，使 8 手柄与旋转柄在任意角度/DPI 下与绘制完全对齐
+            double relX = (double)dx - cx;
+            double relY = (double)dy - cy;
+            double lx = relX * ca + relY * sa;
+            double ly = -relX * sa + relY * ca;
+            double tol = Math.Max(12.0, 1800.0 / (double)z);
+            if (Math.Abs(lx) <= tol && Math.Abs(ly - (-halfH - rotLenDoc)) <= tol) {
                 this.draggingTransformRotate = true;
                 this.draggingTransformCorner = 0;
                 this.draggingTransformMove = false;
                 this.transformStartAngle = this.state.transformAngle;
-                this.transformDragStartDeg = (int)(Math.Atan2((double)(dy - cy), (double)(dx - cx)) * 57.2957795);
+                this.transformDragStartDeg = (int)(Math.Atan2((double)(dy - (int)cy), (double)(dx - (int)cx)) * 57.2957795);
                 return;
             }
             int corner = 0;
-            if (Math.Abs(dx - (cx - halfW)) <= tol && Math.Abs(dy - (cy - halfH)) <= tol) { corner = 1; }
-            else if (Math.Abs(dx - (cx + halfW)) <= tol && Math.Abs(dy - (cy - halfH)) <= tol) { corner = 2; }
-            else if (Math.Abs(dx - (cx - halfW)) <= tol && Math.Abs(dy - (cy + halfH)) <= tol) { corner = 3; }
-            else if (Math.Abs(dx - (cx + halfW)) <= tol && Math.Abs(dy - (cy + halfH)) <= tol) { corner = 4; }
-            else if (Math.Abs(dx - cx) <= tol && Math.Abs(dy - (cy - halfH)) <= tol) { corner = 5; } // 顶边中点
-            else if (Math.Abs(dx - cx) <= tol && Math.Abs(dy - (cy + halfH)) <= tol) { corner = 6; } // 底边中点
-            else if (Math.Abs(dx - (cx - halfW)) <= tol && Math.Abs(dy - cy) <= tol) { corner = 7; } // 左边中点
-            else if (Math.Abs(dx - (cx + halfW)) <= tol && Math.Abs(dy - cy) <= tol) { corner = 8; } // 右边中点
+            if (Math.Abs(lx + halfW) <= tol && Math.Abs(ly + halfH) <= tol) { corner = 1; }
+            else if (Math.Abs(lx - halfW) <= tol && Math.Abs(ly + halfH) <= tol) { corner = 2; }
+            else if (Math.Abs(lx + halfW) <= tol && Math.Abs(ly - halfH) <= tol) { corner = 3; }
+            else if (Math.Abs(lx - halfW) <= tol && Math.Abs(ly - halfH) <= tol) { corner = 4; }
+            else if (Math.Abs(lx) <= tol && Math.Abs(ly + halfH) <= tol) { corner = 5; } // 顶边中点
+            else if (Math.Abs(lx) <= tol && Math.Abs(ly - halfH) <= tol) { corner = 6; } // 底边中点
+            else if (Math.Abs(lx + halfW) <= tol && Math.Abs(ly) <= tol) { corner = 7; } // 左边中点
+            else if (Math.Abs(lx - halfW) <= tol && Math.Abs(ly) <= tol) { corner = 8; } // 右边中点
             if (corner != 0) {
                 this.draggingTransformCorner = corner;
                 this.draggingTransformMove = false;
@@ -693,7 +701,6 @@ public partial class PsCanvasControl : Control {
             int picked = this.doc.ReadCompositePixel(dx, dy, this.compositeBuffer.Pixels);
             if ((picked & 0xFF000000) != 0) {
                 this.state.fgColor = picked;
-                this.NotifyMutated();
             }
         } else if (a != null) {
             a.RequestRedraw();

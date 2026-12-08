@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Imaging;
 using Gui;
 using Gui.Backend;
 using Gui.Widget;
@@ -218,6 +219,17 @@ public class PsLayerThumbControl : Control {
         } else {
             this.hasMask = false;
         }
+    }
+
+    public void ReleaseImageKeys() {
+        if (this.memKey != null && this.memKey != "") {
+            ImageCodec.Evict(this.memKey);
+        }
+        if (this.maskKey != null && this.maskKey != "") {
+            ImageCodec.Evict(this.maskKey);
+        }
+        this.hasImage = false;
+        this.hasMask = false;
     }
 
     public override void OnMeasure(App app) {
@@ -712,6 +724,13 @@ public class PsUiCleanup {
         } else if (c is TextInputBase) {
             TextInputBase ti = (TextInputBase)c;
             if (ti.Change != null) { ti.Change.Clear(); }
+            if (c is Input) {
+                Input inp = (Input)c;
+                if (inp.Submit != null) { inp.Submit.Clear(); }
+            }
+        } else if (c is PsLayerThumbControl) {
+            PsLayerThumbControl th = (PsLayerThumbControl)c;
+            th.ReleaseImageKeys();
         } else if (c is Segmented) {
             Segmented sg = (Segmented)c;
             if (sg.SelectionChanged != null) { sg.SelectionChanged.Clear(); }
