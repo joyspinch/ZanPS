@@ -86,7 +86,6 @@ partial class ZanPS : Form {
         editorState.docHeight = appConfig.workspace.defaultHeight;
 
         popupMenu = new RichMenu();
-        popupMenu.maxRows = 16;
         popupMenu.ActionSelected.Add(OnPopupMenuAction);
         popupMenu.Dismissed.Add(OnPopupMenuDismissed);
         activeOpenMenuKey = "";
