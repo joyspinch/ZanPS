@@ -4,6 +4,46 @@ using Gui.Widget;
 
 namespace ZanPS.Ui;
 
+// 自适应分栏：首帧 Arrange 按真实物理像素与 DPI 计算初始占比（右侧检查器锁定目标逻辑宽度，支持拖拽调节）。
+internal class PsAdaptiveSplitPanel : SplitPanel {
+    private int initMode; // 0 = 保留右侧固定逻辑宽度, 1 = 首格按总尺寸百分比
+    private int initValue;
+    private int minFirstLogical;
+    private int minSecondLogical;
+    private bool initialized;
+
+    public PsAdaptiveSplitPanel(int orient, int initMode, int initValue, int minFirstLogical, int minSecondLogical)
+        : base(orient, 600) {
+        this.initMode = initMode;
+        this.initValue = initValue;
+        this.minFirstLogical = minFirstLogical;
+        this.minSecondLogical = minSecondLogical;
+        this.initialized = false;
+    }
+
+    public override void Arrange(int px, int py, int pw, int ph) {
+        if (!this.initialized && pw > 0 && ph > 0) {
+            App app = this.FindApp();
+            int mf = app != null ? app.Scale(this.minFirstLogical) : this.minFirstLogical;
+            int ms = app != null ? app.Scale(this.minSecondLogical) : this.minSecondLogical;
+            this.MinSizes(mf, ms);
+            if (this.initMode == 0) {
+                int rightPx = app != null ? app.Scale(this.initValue) : this.initValue;
+                int wantFirst = pw - rightPx - SplitPanel.BarSize();
+                if (wantFirst < mf) { wantFirst = mf; }
+                this.FirstSize.Set(wantFirst);
+            } else {
+                int total = this.Orientation == SplitPanel.Horizontal() ? ph : pw;
+                int wantFirst = total * this.initValue / 100;
+                if (wantFirst < mf) { wantFirst = mf; }
+                this.FirstSize.Set(wantFirst);
+            }
+            this.initialized = true;
+        }
+        base.Arrange(px, py, pw, ph);
+    }
+}
+
 // Flex 工作区停靠壳：基于标准 SplitPanel + Tabs 组织左侧画布与右侧双段检查器（替代已移除的旧式 DockHost）。
 public class PsWorkspaceDock {
     public SplitPanel rootSplit;
@@ -13,14 +53,13 @@ public class PsWorkspaceDock {
     private bool rightVisible;
     private int savedCanvasWidth;
 
-    public PsWorkspaceDock(Control canvasHost, Control aiPanel, Control adjustPanel,
+    public PsWorkspaceDock(App app, Control canvasHost, Control aiPanel, Control adjustPanel,
                            Control colorPanel, Control layersPanel, int rightWidthPx) {
         this.rightVisible = true;
-        int initCanvasW = Math.Max(640, 1316 - rightWidthPx);
-        this.savedCanvasWidth = initCanvasW;
+        int rightLogical = rightWidthPx > 0 ? rightWidthPx : 340;
+        this.savedCanvasWidth = 960;
 
-        this.rootSplit = new SplitPanel(SplitPanel.Vertical(), initCanvasW);
-        this.rootSplit.MinSizes(420, 280);
+        this.rootSplit = new PsAdaptiveSplitPanel(SplitPanel.Vertical(), 0, rightLogical, 420, 280);
         this.rootSplit.SetProp("style", "flex:1;min-width:0;min-height:0;");
 
         Panel leftPane = this.rootSplit.First();
@@ -32,8 +71,7 @@ public class PsWorkspaceDock {
         Panel rightPane = this.rootSplit.Second();
         rightPane.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#262626;border-left:1px solid #191919;");
 
-        this.rightSplit = new SplitPanel(SplitPanel.Horizontal(), 380);
-        this.rightSplit.MinSizes(180, 180);
+        this.rightSplit = new PsAdaptiveSplitPanel(SplitPanel.Horizontal(), 1, 46, 180, 180);
         this.rightSplit.SetProp("style", "flex:1;min-width:0;min-height:0;");
 
         this.topTabs = new Tabs(Tabs.Card(), Tabs.Horizontal());

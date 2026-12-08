@@ -105,7 +105,7 @@ public class PsLayersPanel {
         this.opacitySlider.SetProp("style", "flex:1;min-width:0;");
         this.opacitySlider.Change.Add(this.OnLayerPropsChanged);
         this.opacityValLabel = new Label { Text = "100%", Class = "small" };
-        this.opacityValLabel.SetProp("style", "min-width:34px;text-align:right;");
+        this.opacityValLabel.SetProp("style", "min-width:44px;flex-shrink:0;text-align:right;");
         opRow.Add(opLbl);
         opRow.Add(this.opacitySlider);
         opRow.Add(this.opacityValLabel);
@@ -119,7 +119,7 @@ public class PsLayersPanel {
         this.fillSlider.SetProp("style", "flex:1;min-width:0;");
         this.fillSlider.Change.Add(this.OnLayerPropsChanged);
         this.fillValLabel = new Label { Text = "100%", Class = "small" };
-        this.fillValLabel.SetProp("style", "min-width:34px;text-align:right;");
+        this.fillValLabel.SetProp("style", "min-width:44px;flex-shrink:0;text-align:right;");
         fillRow.Add(fillLbl);
         fillRow.Add(this.fillSlider);
         fillRow.Add(this.fillValLabel);

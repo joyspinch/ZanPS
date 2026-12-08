@@ -56,7 +56,7 @@ partial class ZanPS : Form {
     static List<PsToolInfo> cachedTools;
     static int lastSyncedFgColor;
 
-    static void OnLoad(Form form) {
+    public void OnLoad(Form form) {
         ui = form;
         App app = form.GetApp();
         app.SetDark(true);
@@ -280,22 +280,22 @@ partial class ZanPS : Form {
         List<PsToolInfo> tools = PsToolInfo.StandardTools();
         Panel gridWrap = new Panel();
         if (twoCol) {
-            gridWrap.SetProp("style", "display:flex;flex-direction:row;flex-wrap:wrap;justify-content:center;gap:2px;");
+            gridWrap.SetProp("style", "flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:row;flex-wrap:wrap;align-content:flex-start;justify-content:center;gap:2px;");
         } else {
-            gridWrap.SetProp("style", "display:flex;flex-direction:column;align-items:center;gap:2px;");
+            gridWrap.SetProp("style", "flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;align-items:center;gap:1px;");
         }
 
         for (int i = 0; i < tools.Count; i = i + 1) {
             if (!twoCol && (i == 5 || i == 7 || i == 19)) {
                 Control sep = new Control("tool-sep");
-                sep.SetProp("style", "width:24px;height:1px;background:#3e3e3e;margin:3px 0;flex-shrink:0;");
+                sep.SetProp("style", "width:24px;height:1px;background:#3e3e3e;margin:2px 0;flex-shrink:0;");
                 gridWrap.Add(sep);
             }
             PsToolInfo t = tools[i];
             Button b = new Button("") { Class = "tiny ps-tool-btn", Icon = t.icon };
             b.name = t.shortcut;
             b.Tip = t.name + " (" + t.shortcut + ")";
-            b.SetProp("style", twoCol ? "width:29px;height:28px;padding:0;" : "width:32px;height:28px;padding:0;");
+            b.SetProp("style", twoCol ? "width:29px;height:28px;padding:0;flex-shrink:0;" : "width:32px;height:25px;padding:0;flex-shrink:0;");
             PsToolSelectAction act = new PsToolSelectAction(t.id);
             b.Click.Add(act.Invoke);
             toolButtons.Add(b);
@@ -304,15 +304,11 @@ partial class ZanPS : Form {
         }
         box.Add(gridWrap);
 
-        Control spacer = new Control("tool-spacer");
-        spacer.SetProp("style", "flex:1;min-height:0;");
-        box.Add(spacer);
-
         colorSwatch = new PsColorSwatchControl(editorState);
         colorSwatch.onSwap = OnSwapColors;
         colorSwatch.onReset = OnResetColors;
         colorSwatch.onPickColor = OnFocusColorPanel;
-        colorSwatch.SetProp("style", "flex-shrink:0;margin-bottom:4px;");
+        colorSwatch.SetProp("style", "flex-shrink:0;margin-top:4px;margin-bottom:4px;");
         box.Add(colorSwatch);
     }
 
@@ -353,8 +349,7 @@ partial class ZanPS : Form {
         Panel adjustPanel = rightPanels.BuildAdjustmentsPanel();
         Panel colorPanel = rightPanels.BuildColorAndHistoryPanel();
 
-        int rightExtent = Math.Max(340, form.GetApp().Scale(330));
-        dockHost = new PsWorkspaceDock(canvasHost, aiPanel, adjustPanel, colorPanel, layersPanel, rightExtent);
+        dockHost = new PsWorkspaceDock(form.GetApp(), canvasHost, aiPanel, adjustPanel, colorPanel, layersPanel, 340);
         wrap.Add(dockHost.Root());
 
         Modal modal = rightPanels.BuildSettingsModal();
