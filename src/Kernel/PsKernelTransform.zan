@@ -1,0 +1,1117 @@
+using System;
+
+namespace ZanPS.Engine;
+
+// 纯 Zan 几何缩放、仿射/透视变换、液化、镜头校正、网格变形与多图融合算子。
+public class PsKernelTransform {
+    private static double Pi() {
+        return 3.14159265358979323846;
+    }
+
+    private static double Lanczos3W(double x) {
+        if (x < 0.0) { x = -x; }
+        if (x < 1e-6) { return 1.0; }
+        if (x >= 3.0) { return 0.0; }
+        double px = 3.14159265358979323846 * x;
+        double px3 = px / 3.0;
+        return (Math.Sin(px) / px) * (Math.Sin(px3) / px3);
+    }
+
+    private static void ResizeBilinearRange(nint dstPtr, int dstW, int dstH, nint srcPtr, int srcW, int srcH,
+                                            int yStart, int yEnd) {
+        Span<int> dst = new Span<int>(dstPtr, dstW * dstH);
+        Span<int> src = new Span<int>(srcPtr, srcW * srcH);
+        double scaleX = (double)srcW / (double)dstW;
+        double scaleY = (double)srcH / (double)dstH;
+        for (int dy = yStart; dy < yEnd; dy = dy + 1) {
+            double sy = ((double)dy + 0.5) * scaleY - 0.5;
+            int drow = dy * dstW;
+            for (int dx = 0; dx < dstW; dx = dx + 1) {
+                double sx = ((double)dx + 0.5) * scaleX - 0.5;
+                dst[drow + dx] = PsKernelMath.SampleBilinearPremul(src, srcW, srcH, sx, sy, true);
+            }
+        }
+    }
+
+    public static void ResizeBilinear(nint dst, int dstW, int dstH, nint src, int srcW, int srcH) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return; }
+        long dstCount64 = (long)dstW * (long)dstH;
+        long srcCount64 = (long)srcW * (long)srcH;
+        if (dstCount64 <= 0 || dstCount64 > 2147483647L || srcCount64 <= 0 || srcCount64 > 2147483647L) {
+            return;
+        }
+        int grain = PsKernelMath.Clamp(32768 / dstW, 8, 64);
+        PsKernelMath.ParallelFor(dstH, grain, (int y0, int y1) => {
+            PsKernelTransform.ResizeBilinearRange(dst, dstW, dstH, src, srcW, srcH, y0, y1);
+        });
+    }
+
+    private static void Lanczos3HorizRange(nint srcPtr, int srcW, int srcH, float[] tmp, int dstW,
+                                           double scaleX, double supportX, double invScaleX,
+                                           int xStart, int xEnd) {
+        Span<int> src = new Span<int>(srcPtr, srcW * srcH);
+        int maxTaps = (int)Math.Ceiling(supportX * 2.0) + 4;
+        if (maxTaps < 8) { maxTaps = 8; }
+        double[] weights = new double[maxTaps];
+
+        for (int dx = xStart; dx < xEnd; dx = dx + 1) {
+            double center = ((double)dx + 0.5) * scaleX - 0.5;
+            int left = (int)Math.Floor(center - supportX);
+            int right = (int)Math.Ceiling(center + supportX);
+            if (left < 0) { left = 0; }
+            if (right >= srcW) { right = srcW - 1; }
+            int taps = right - left + 1;
+            if (taps > weights.Length) {
+                weights = new double[taps];
+            }
+
+            double wsum = 0.0;
+            for (int k = 0; k < taps; k = k + 1) {
+                double w = PsKernelTransform.Lanczos3W(((double)(left + k) - center) * invScaleX);
+                weights[k] = w;
+                wsum = wsum + w;
+            }
+            double norm = Math.Abs(wsum) > 1e-6 ? (1.0 / wsum) : 1.0;
+            for (int k = 0; k < taps; k = k + 1) {
+                weights[k] = weights[k] * norm;
+            }
+
+            for (int sy = 0; sy < srcH; sy = sy + 1) {
+                double aa = 0.0;
+                double ar = 0.0;
+                double ag = 0.0;
+                double ab = 0.0;
+                int srow = sy * srcW;
+                for (int k = 0; k < taps; k = k + 1) {
+                    double w = weights[k];
+                    int p = src[srow + left + k];
+                    double a = (double)((p >> 24) & 255);
+                    double af = a / 255.0;
+                    aa = aa + a * w;
+                    ar = ar + (double)((p >> 16) & 255) * af * w;
+                    ag = ag + (double)((p >> 8) & 255) * af * w;
+                    ab = ab + (double)(p & 255) * af * w;
+                }
+                int ti = (sy * dstW + dx) * 4;
+                tmp[ti + 0] = (float)aa;
+                tmp[ti + 1] = (float)ar;
+                tmp[ti + 2] = (float)ag;
+                tmp[ti + 3] = (float)ab;
+            }
+        }
+    }
+
+    private static void Lanczos3VertRange(float[] tmp, int srcH, nint dstPtr, int dstW, int dstH,
+                                          double scaleY, double supportY, double invScaleY,
+                                          int yStart, int yEnd) {
+        Span<int> dst = new Span<int>(dstPtr, dstW * dstH);
+        int maxTaps = (int)Math.Ceiling(supportY * 2.0) + 4;
+        if (maxTaps < 8) { maxTaps = 8; }
+        double[] weights = new double[maxTaps];
+
+        for (int dy = yStart; dy < yEnd; dy = dy + 1) {
+            double center = ((double)dy + 0.5) * scaleY - 0.5;
+            int top = (int)Math.Floor(center - supportY);
+            int bot = (int)Math.Ceiling(center + supportY);
+            if (top < 0) { top = 0; }
+            if (bot >= srcH) { bot = srcH - 1; }
+            int taps = bot - top + 1;
+            if (taps > weights.Length) {
+                weights = new double[taps];
+            }
+
+            double wsum = 0.0;
+            for (int k = 0; k < taps; k = k + 1) {
+                double w = PsKernelTransform.Lanczos3W(((double)(top + k) - center) * invScaleY);
+                weights[k] = w;
+                wsum = wsum + w;
+            }
+            double norm = Math.Abs(wsum) > 1e-6 ? (1.0 / wsum) : 1.0;
+            for (int k = 0; k < taps; k = k + 1) {
+                weights[k] = weights[k] * norm;
+            }
+
+            int drow = dy * dstW;
+            for (int dx = 0; dx < dstW; dx = dx + 1) {
+                double aa = 0.0;
+                double ar = 0.0;
+                double ag = 0.0;
+                double ab = 0.0;
+                for (int k = 0; k < taps; k = k + 1) {
+                    double w = weights[k];
+                    int ti = ((top + k) * dstW + dx) * 4;
+                    aa = aa + (double)tmp[ti + 0] * w;
+                    ar = ar + (double)tmp[ti + 1] * w;
+                    ag = ag + (double)tmp[ti + 2] * w;
+                    ab = ab + (double)tmp[ti + 3] * w;
+                }
+                int oa = PsKernelMath.Clamp255((int)Math.Floor(aa + 0.5));
+                if (oa == 0 || aa <= 1e-6) {
+                    dst[drow + dx] = 0;
+                    continue;
+                }
+                double invAf = 255.0 / aa;
+                int orC = PsKernelMath.Clamp255((int)Math.Floor(ar * invAf + 0.5));
+                int ogC = PsKernelMath.Clamp255((int)Math.Floor(ag * invAf + 0.5));
+                int obC = PsKernelMath.Clamp255((int)Math.Floor(ab * invAf + 0.5));
+                dst[drow + dx] = (oa << 24) | (orC << 16) | (ogC << 8) | obC;
+            }
+        }
+    }
+
+    public static int ResizeLanczos3(nint dst, int dstW, int dstH, nint src, int srcW, int srcH) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return -1; }
+        long dstCount64 = (long)dstW * (long)dstH;
+        long srcCount64 = (long)srcW * (long)srcH;
+        long tmpFloats64 = (long)srcH * (long)dstW * 4L;
+        if (dstCount64 <= 0 || dstCount64 > 536870911L ||
+            srcCount64 <= 0 || srcCount64 > 536870911L ||
+            tmpFloats64 <= 0 || tmpFloats64 > 2147483647L) {
+            return -1;
+        }
+        if (dstW == srcW && dstH == srcH) {
+            if (dst != src) {
+                NativeMemory.Copy(dst, src, (int)dstCount64 * 4);
+            }
+            return 0;
+        }
+
+        float[] tmp = new float[(int)tmpFloats64];
+
+        double scaleX = (double)srcW / (double)dstW;
+        double supportX = scaleX > 1.0 ? (3.0 * scaleX) : 3.0;
+        double invScaleX = scaleX > 1.0 ? (1.0 / scaleX) : 1.0;
+        int hGrain = PsKernelMath.Clamp(16384 / srcH, 8, 64);
+        PsKernelMath.ParallelFor(dstW, hGrain, (int x0, int x1) => {
+            PsKernelTransform.Lanczos3HorizRange(src, srcW, srcH, tmp, dstW, scaleX, supportX, invScaleX, x0, x1);
+        });
+
+        double scaleY = (double)srcH / (double)dstH;
+        double supportY = scaleY > 1.0 ? (3.0 * scaleY) : 3.0;
+        double invScaleY = scaleY > 1.0 ? (1.0 / scaleY) : 1.0;
+        int vGrain = PsKernelMath.Clamp(16384 / dstW, 8, 64);
+        PsKernelMath.ParallelFor(dstH, vGrain, (int y0, int y1) => {
+            PsKernelTransform.Lanczos3VertRange(tmp, srcH, dst, dstW, dstH, scaleY, supportY, invScaleY, y0, y1);
+        });
+
+        return 0;
+    }
+
+    private static void TransformAffineRange(nint dstPtr, int dstW, int dstH, nint srcPtr, int srcW, int srcH,
+                                             double cx, double cy, double invSx, double invSy,
+                                             double cs, double sn, double tx, double ty,
+                                             int yStart, int yEnd) {
+        Span<int> dst = new Span<int>(dstPtr, dstW * dstH);
+        Span<int> src = new Span<int>(srcPtr, srcW * srcH);
+        for (int dy = yStart; dy < yEnd; dy = dy + 1) {
+            int drow = dy * dstW;
+            double ry = (double)dy - (cy + ty);
+            for (int dx = 0; dx < dstW; dx = dx + 1) {
+                double rx = (double)dx - (cx + tx);
+                double u = (rx * cs + ry * sn) * invSx + cx;
+                double v = (-rx * sn + ry * cs) * invSy + cy;
+                dst[drow + dx] = PsKernelMath.SampleBilinearPremul(src, srcW, srcH, u, v, false);
+            }
+        }
+    }
+
+    public static void TransformAffine(nint dst, int dstW, int dstH, nint src, int srcW, int srcH,
+                                       int cxQ8, int cyQ8, int scaleXQ8, int scaleYQ8,
+                                       int angleMdeg, int txQ8, int tyQ8) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return; }
+        long dstCount64 = (long)dstW * (long)dstH;
+        long srcCount64 = (long)srcW * (long)srcH;
+        if (dstCount64 <= 0 || dstCount64 > 2147483647L || srcCount64 <= 0 || srcCount64 > 2147483647L) {
+            return;
+        }
+        double cx = (double)cxQ8 / 256.0;
+        double cy = (double)cyQ8 / 256.0;
+        double sx = (double)scaleXQ8 / 256.0;
+        double sy = (double)scaleYQ8 / 256.0;
+        if (Math.Abs(sx) < 0.01) { sx = sx < 0.0 ? -0.01 : 0.01; }
+        if (Math.Abs(sy) < 0.01) { sy = sy < 0.0 ? -0.01 : 0.01; }
+        double invSx = 1.0 / sx;
+        double invSy = 1.0 / sy;
+        double rad = (double)angleMdeg * (PsKernelTransform.Pi() / 180000.0);
+        double cs = Math.Cos(rad);
+        double sn = Math.Sin(rad);
+        double tx = (double)txQ8 / 256.0;
+        double ty = (double)tyQ8 / 256.0;
+
+        int grain = PsKernelMath.Clamp(32768 / dstW, 8, 64);
+        PsKernelMath.ParallelFor(dstH, grain, (int y0, int y1) => {
+            PsKernelTransform.TransformAffineRange(dst, dstW, dstH, src, srcW, srcH,
+                                                   cx, cy, invSx, invSy, cs, sn, tx, ty, y0, y1);
+        });
+    }
+
+    private static void SamplePatchBilinearPremul(int[] patch, int bx0, int by0, int bw, int bh,
+                                                  double sx, double sy,
+                                                  out double outPa, out double outPr,
+                                                  out double outPg, out double outPb) {
+        double lx = sx - (double)bx0;
+        double ly = sy - (double)by0;
+        if (lx < 0.0) { lx = 0.0; }
+        if (ly < 0.0) { ly = 0.0; }
+        if (lx > (double)(bw - 1)) { lx = (double)(bw - 1); }
+        if (ly > (double)(bh - 1)) { ly = (double)(bh - 1); }
+
+        int ix = (int)lx;
+        int iy = (int)ly;
+        int ix1 = ix + 1 < bw ? (ix + 1) : ix;
+        int iy1 = iy + 1 < bh ? (iy + 1) : iy;
+        double fx = lx - (double)ix;
+        double fy = ly - (double)iy;
+        double w00 = (1.0 - fx) * (1.0 - fy);
+        double w10 = fx * (1.0 - fy);
+        double w01 = (1.0 - fx) * fy;
+        double w11 = fx * fy;
+
+        int p00 = patch[iy * bw + ix];
+        int p10 = patch[iy * bw + ix1];
+        int p01 = patch[iy1 * bw + ix];
+        int p11 = patch[iy1 * bw + ix1];
+
+        double a00 = (double)((p00 >> 24) & 255);
+        double a10 = (double)((p10 >> 24) & 255);
+        double a01 = (double)((p01 >> 24) & 255);
+        double a11 = (double)((p11 >> 24) & 255);
+
+        outPa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        outPr = ((double)((p00 >> 16) & 255) * a00) * w00
+              + ((double)((p10 >> 16) & 255) * a10) * w10
+              + ((double)((p01 >> 16) & 255) * a01) * w01
+              + ((double)((p11 >> 16) & 255) * a11) * w11;
+        outPg = ((double)((p00 >> 8) & 255) * a00) * w00
+              + ((double)((p10 >> 8) & 255) * a10) * w10
+              + ((double)((p01 >> 8) & 255) * a01) * w01
+              + ((double)((p11 >> 8) & 255) * a11) * w11;
+        outPb = ((double)(p00 & 255) * a00) * w00
+              + ((double)(p10 & 255) * a10) * w10
+              + ((double)(p01 & 255) * a01) * w01
+              + ((double)(p11 & 255) * a11) * w11;
+    }
+
+    public static void LiquifyDab(nint pixels, int w, int h, int cx, int cy, int radius,
+                                  int strength255, int mode, int dirXQ8, int dirYQ8,
+                                  nint selMask, int preserveAlpha) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0 || strength255 <= 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+
+        int x0 = cx - radius; if (x0 < 0) { x0 = 0; }
+        int y0 = cy - radius; if (y0 < 0) { y0 = 0; }
+        int x1 = cx + radius; if (x1 >= w) { x1 = w - 1; }
+        int y1 = cy + radius; if (y1 >= h) { y1 = h - 1; }
+        if (x1 < x0 || y1 < y0) { return; }
+
+        double strNorm = (double)PsKernelMath.Clamp(strength255, 1, 255) / 255.0;
+        double pushX = 0.0;
+        double pushY = 0.0;
+        if (mode == 0) {
+            pushX = (double)dirXQ8 / 256.0;
+            pushY = (double)dirYQ8 / 256.0;
+            double pLen = Math.Sqrt(pushX * pushX + pushY * pushY);
+            if (pLen < 0.05) { return; }
+            double maxPush = (double)radius * 0.65;
+            if (pLen > maxPush) {
+                double sc = maxPush / pLen;
+                pushX = pushX * sc;
+                pushY = pushY * sc;
+            }
+            pushX = pushX * strNorm;
+            pushY = pushY * strNorm;
+        }
+
+        int pad = radius + 4;
+        int bx0 = x0 - pad; if (bx0 < 0) { bx0 = 0; }
+        int by0 = y0 - pad; if (by0 < 0) { by0 = 0; }
+        int bx1 = x1 + pad; if (bx1 >= w) { bx1 = w - 1; }
+        int by1 = y1 + pad; if (by1 >= h) { by1 = h - 1; }
+        int bw = bx1 - bx0 + 1;
+        int bh = by1 - by0 + 1;
+
+        Span<int> pix = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        int[] patch = new int[bw * bh];
+        for (int py = 0; py < bh; py = py + 1) {
+            int srcRow = (by0 + py) * w + bx0;
+            int dstRow = py * bw;
+            for (int px = 0; px < bw; px = px + 1) {
+                patch[dstRow + px] = pix[srcRow + px];
+            }
+        }
+
+        double r = (double)radius;
+        double r2 = r * r;
+
+        for (int py = y0; py <= y1; py = py + 1) {
+            double dy = (double)(py - cy);
+            double dy2 = dy * dy;
+            int row = py * w;
+            for (int px = x0; px <= x1; px = px + 1) {
+                double dx = (double)(px - cx);
+                double d2 = dx * dx + dy2;
+                if (d2 >= r2) { continue; }
+
+                int idx = row + px;
+                double mCov = 1.0;
+                if (hasMask) {
+                    int mv = mask[idx] & 255;
+                    if (mv == 0) { continue; }
+                    mCov = (double)mv / 255.0;
+                }
+
+                int cur = patch[(py - by0) * bw + (px - bx0)];
+                int ca = (cur >> 24) & 255;
+                if (preserveAlpha != 0 && ca == 0) { continue; }
+
+                double rNorm2 = d2 / r2;
+                double f = (1.0 - rNorm2) * (1.0 - rNorm2) * mCov;
+
+                double sx = (double)px;
+                double sy = (double)py;
+                if (mode == 0) {
+                    sx = sx - pushX * f;
+                    sy = sy - pushY * f;
+                } else if (mode == 1) {
+                    double sc = 1.0 - 0.42 * strNorm * f;
+                    sx = (double)cx + dx * sc;
+                    sy = (double)cy + dy * sc;
+                } else {
+                    double sc = 1.0 + 0.60 * strNorm * f;
+                    sx = (double)cx + dx * sc;
+                    sy = (double)cy + dy * sc;
+                }
+
+                double opa = 0.0;
+                double opr = 0.0;
+                double opg = 0.0;
+                double opb = 0.0;
+                PsKernelTransform.SamplePatchBilinearPremul(patch, bx0, by0, bw, bh, sx, sy,
+                                                            out opa, out opr, out opg, out opb);
+                int oa = preserveAlpha != 0 ? ca : PsKernelMath.Clamp255((int)Math.Floor(opa + 0.5));
+                if (oa == 0) {
+                    pix[idx] = 0;
+                } else {
+                    double denom = opa > 0.5 ? opa : (double)ca;
+                    if (denom < 0.5) { denom = 1.0; }
+                    int nr = PsKernelMath.Clamp255((int)Math.Floor(opr / denom + 0.5));
+                    int ng = PsKernelMath.Clamp255((int)Math.Floor(opg / denom + 0.5));
+                    int nb = PsKernelMath.Clamp255((int)Math.Floor(opb / denom + 0.5));
+                    pix[idx] = (oa << 24) | (nr << 16) | (ng << 8) | nb;
+                }
+            }
+        }
+    }
+
+    private static int Solve8x8Linear(double[] a, double[] x) {
+        for (int col = 0; col < 8; col = col + 1) {
+            int piv = col;
+            double best = Math.Abs(a[col * 9 + col]);
+            for (int row = col + 1; row < 8; row = row + 1) {
+                double v = Math.Abs(a[row * 9 + col]);
+                if (v > best) {
+                    best = v;
+                    piv = row;
+                }
+            }
+            if (best < 1e-11) { return -1; }
+            if (piv != col) {
+                for (int k = col; k < 9; k = k + 1) {
+                    double tmp = a[col * 9 + k];
+                    a[col * 9 + k] = a[piv * 9 + k];
+                    a[piv * 9 + k] = tmp;
+                }
+            }
+            double diag = a[col * 9 + col];
+            for (int k = col; k < 9; k = k + 1) {
+                a[col * 9 + k] = a[col * 9 + k] / diag;
+            }
+            for (int row = 0; row < 8; row = row + 1) {
+                if (row == col) { continue; }
+                double f = a[row * 9 + col];
+                if (Math.Abs(f) < 1e-15) { continue; }
+                for (int k = col; k < 9; k = k + 1) {
+                    a[row * 9 + k] = a[row * 9 + k] - f * a[col * 9 + k];
+                }
+            }
+        }
+        for (int i = 0; i < 8; i = i + 1) {
+            x[i] = a[i * 9 + 8];
+        }
+        return 0;
+    }
+
+    private static void TransformPerspectiveRange(nint dstPtr, int dstW, int dstH, nint srcPtr, int srcW, int srcH,
+                                                  double h0, double h1, double h2, double h3,
+                                                  double h4, double h5, double h6, double h7,
+                                                  int bx0, int bx1, int by0, int yStart, int yEnd) {
+        Span<int> dst = new Span<int>(dstPtr, dstW * dstH);
+        Span<int> src = new Span<int>(srcPtr, srcW * srcH);
+        double maxSx = (double)(srcW - 1);
+        double maxSy = (double)(srcH - 1);
+        for (int yi = yStart; yi < yEnd; yi = yi + 1) {
+            int dy = by0 + yi;
+            double Y = (double)dy + 0.5;
+            int drow = dy * dstW;
+            for (int dx = bx0; dx <= bx1; dx = dx + 1) {
+                double X = (double)dx + 0.5;
+                double denom = h6 * X + h7 * Y + 1.0;
+                if (Math.Abs(denom) < 1e-9) { continue; }
+                double u = (h0 * X + h1 * Y + h2) / denom;
+                double v = (h3 * X + h4 * Y + h5) / denom;
+                if (u < -1e-4 || u > 1.0001 || v < -1e-4 || v > 1.0001) { continue; }
+
+                double sx = PsKernelMath.ClampD(u * (double)srcW - 0.5, 0.0, maxSx);
+                double sy = PsKernelMath.ClampD(v * (double)srcH - 0.5, 0.0, maxSy);
+                int px = PsKernelMath.SampleBilinearPremul(src, srcW, srcH, sx, sy, true);
+                if (px != 0) {
+                    dst[drow + dx] = px;
+                }
+            }
+        }
+    }
+
+    public static int TransformPerspective(nint dst, int dstW, int dstH, nint src, int srcW, int srcH,
+                                           int x0Q8, int y0Q8, int x1Q8, int y1Q8,
+                                           int x2Q8, int y2Q8, int x3Q8, int y3Q8) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return -1; }
+        long dstCount64 = (long)dstW * (long)dstH;
+        long srcCount64 = (long)srcW * (long)srcH;
+        if (dstCount64 <= 0 || dstCount64 > 2147483647L || srcCount64 <= 0 || srcCount64 > 2147483647L) {
+            return -1;
+        }
+
+        double[] qx = new double[4];
+        double[] qy = new double[4];
+        qx[0] = (double)x0Q8 / 256.0; qy[0] = (double)y0Q8 / 256.0;
+        qx[1] = (double)x1Q8 / 256.0; qy[1] = (double)y1Q8 / 256.0;
+        qx[2] = (double)x2Q8 / 256.0; qy[2] = (double)y2Q8 / 256.0;
+        qx[3] = (double)x3Q8 / 256.0; qy[3] = (double)y3Q8 / 256.0;
+
+        double[] su = new double[4];
+        double[] sv = new double[4];
+        su[0] = 0.0; sv[0] = 0.0;
+        su[1] = 1.0; sv[1] = 0.0;
+        su[2] = 1.0; sv[2] = 1.0;
+        su[3] = 0.0; sv[3] = 1.0;
+
+        double[] mat = new double[72];
+        for (int i = 0; i < 4; i = i + 1) {
+            double X = qx[i];
+            double Y = qy[i];
+            double U = su[i];
+            double V = sv[i];
+            int r0 = (i * 2) * 9;
+            mat[r0 + 0] = X; mat[r0 + 1] = Y; mat[r0 + 2] = 1.0;
+            mat[r0 + 6] = -X * U; mat[r0 + 7] = -Y * U; mat[r0 + 8] = U;
+            int r1 = (i * 2 + 1) * 9;
+            mat[r1 + 3] = X; mat[r1 + 4] = Y; mat[r1 + 5] = 1.0;
+            mat[r1 + 6] = -X * V; mat[r1 + 7] = -Y * V; mat[r1 + 8] = V;
+        }
+
+        double[] hv = new double[8];
+        if (PsKernelTransform.Solve8x8Linear(mat, hv) != 0) { return -1; }
+
+        int dstCount = (int)dstCount64;
+        Span<int> dSpan = new Span<int>(dst, dstCount);
+        for (int i = 0; i < dstCount; i = i + 1) {
+            dSpan[i] = 0;
+        }
+
+        double minX = qx[0]; double maxX = qx[0];
+        double minY = qy[0]; double maxY = qy[0];
+        for (int i = 1; i < 4; i = i + 1) {
+            if (qx[i] < minX) { minX = qx[i]; }
+            if (qx[i] > maxX) { maxX = qx[i]; }
+            if (qy[i] < minY) { minY = qy[i]; }
+            if (qy[i] > maxY) { maxY = qy[i]; }
+        }
+        int bx0 = PsKernelMath.Clamp((int)Math.Floor(minX) - 1, 0, dstW - 1);
+        int bx1 = PsKernelMath.Clamp((int)Math.Ceiling(maxX) + 1, 0, dstW - 1);
+        int by0 = PsKernelMath.Clamp((int)Math.Floor(minY) - 1, 0, dstH - 1);
+        int by1 = PsKernelMath.Clamp((int)Math.Ceiling(maxY) + 1, 0, dstH - 1);
+        int rows = by1 - by0 + 1;
+        if (rows <= 0 || bx1 < bx0) { return 0; }
+
+        double h0 = hv[0]; double h1 = hv[1]; double h2 = hv[2]; double h3 = hv[3];
+        double h4 = hv[4]; double h5 = hv[5]; double h6 = hv[6]; double h7 = hv[7];
+        int spanW = bx1 - bx0 + 1;
+        int grain = PsKernelMath.Clamp(32768 / spanW, 8, 64);
+        PsKernelMath.ParallelFor(rows, grain, (int y0, int y1) => {
+            PsKernelTransform.TransformPerspectiveRange(dst, dstW, dstH, src, srcW, srcH,
+                                                        h0, h1, h2, h3, h4, h5, h6, h7,
+                                                        bx0, bx1, by0, y0, y1);
+        });
+        return 0;
+    }
+
+    private static double SampleChannelLens(int[] src, int w, int h, double fx, double fy, int shift) {
+        if (fx < 0.0 || fy < 0.0 || fx > (double)(w - 1) || fy > (double)(h - 1)) {
+            if (shift == 24 && (fx < -0.5 || fy < -0.5 || fx > (double)w - 0.5 || fy > (double)h - 0.5)) {
+                return 0.0;
+            }
+            if (fx < 0.0) { fx = 0.0; }
+            if (fy < 0.0) { fy = 0.0; }
+            if (fx > (double)(w - 1)) { fx = (double)(w - 1); }
+            if (fy > (double)(h - 1)) { fy = (double)(h - 1); }
+        }
+        int x0 = (int)Math.Floor(fx);
+        int y0 = (int)Math.Floor(fy);
+        int x1 = x0 + 1 < w ? (x0 + 1) : (w - 1);
+        int y1 = y0 + 1 < h ? (y0 + 1) : (h - 1);
+        double tx = fx - (double)x0;
+        double ty = fy - (double)y0;
+        double w00 = (1.0 - tx) * (1.0 - ty);
+        double w10 = tx * (1.0 - ty);
+        double w01 = (1.0 - tx) * ty;
+        double w11 = tx * ty;
+
+        int p00 = src[y0 * w + x0];
+        int p10 = src[y0 * w + x1];
+        int p01 = src[y1 * w + x0];
+        int p11 = src[y1 * w + x1];
+
+        if (shift == 24) {
+            return (double)((p00 >> 24) & 255) * w00
+                 + (double)((p10 >> 24) & 255) * w10
+                 + (double)((p01 >> 24) & 255) * w01
+                 + (double)((p11 >> 24) & 255) * w11;
+        }
+        double a00 = (double)((p00 >> 24) & 255);
+        double a10 = (double)((p10 >> 24) & 255);
+        double a01 = (double)((p01 >> 24) & 255);
+        double a11 = (double)((p11 >> 24) & 255);
+        double outA = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        if (outA <= 1e-6) { return 0.0; }
+        double num = (double)((p00 >> shift) & 255) * a00 * w00
+                   + (double)((p10 >> shift) & 255) * a10 * w10
+                   + (double)((p01 >> shift) & 255) * a01 * w01
+                   + (double)((p11 >> shift) & 255) * a11 * w11;
+        return num / outA;
+    }
+
+    private static void LensCorrectionRange(nint pixelsPtr, int[] src, int w, int h,
+                                            double cx, double cy, double invMaxR,
+                                            double k1, double k2, double zoom,
+                                            double scaleR, double scaleB, int vig, double vigK,
+                                            nint selMaskPtr, int yStart, int yEnd) {
+        int count = w * h;
+        Span<int> pixels = new Span<int>(pixelsPtr, count);
+        bool hasMask = selMaskPtr != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(selMaskPtr, count) : new Span<byte>(pixelsPtr, 0);
+
+        for (int y = yStart; y < yEnd; y = y + 1) {
+            double dy = (double)y - cy;
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                int idx = row + x;
+                double sm = 1.0;
+                if (hasMask) {
+                    int mv = mask[idx] & 255;
+                    if (mv == 0) { continue; }
+                    sm = (double)mv / 255.0;
+                }
+                double dx = (double)x - cx;
+                double nx = dx * invMaxR * zoom;
+                double ny = dy * invMaxR * zoom;
+                double r2 = nx * nx + ny * ny;
+                double radial = 1.0 + k1 * r2 + k2 * r2 * r2;
+
+                double gx = cx + dx * zoom * radial;
+                double gy = cy + dy * zoom * radial;
+                double rx = cx + dx * zoom * radial * scaleR;
+                double ry = cy + dy * zoom * radial * scaleR;
+                double bx = cx + dx * zoom * radial * scaleB;
+                double by = cy + dy * zoom * radial * scaleB;
+
+                double fa = PsKernelTransform.SampleChannelLens(src, w, h, gx, gy, 24);
+                double fr = PsKernelTransform.SampleChannelLens(src, w, h, rx, ry, 16);
+                double fg = PsKernelTransform.SampleChannelLens(src, w, h, gx, gy, 8);
+                double fb = PsKernelTransform.SampleChannelLens(src, w, h, bx, by, 0);
+
+                if (vig != 0) {
+                    double r2Raw = (dx * invMaxR) * (dx * invMaxR) + (dy * invMaxR) * (dy * invMaxR);
+                    double gain = 1.0 + vigK * r2Raw;
+                    if (gain < 0.15) { gain = 0.15; }
+                    if (gain > 2.50) { gain = 2.50; }
+                    fr = fr * gain;
+                    fg = fg * gain;
+                    fb = fb * gain;
+                }
+
+                if (sm < 1.0) {
+                    int op = src[idx];
+                    double oa0 = (double)((op >> 24) & 255);
+                    double or0 = (double)((op >> 16) & 255);
+                    double og0 = (double)((op >> 8) & 255);
+                    double ob0 = (double)(op & 255);
+                    fa = oa0 + (fa - oa0) * sm;
+                    fr = or0 + (fr - or0) * sm;
+                    fg = og0 + (fg - og0) * sm;
+                    fb = ob0 + (fb - ob0) * sm;
+                }
+
+                int oa = PsKernelMath.Clamp255((int)Math.Floor(fa + 0.5));
+                int orC = PsKernelMath.Clamp255((int)Math.Floor(fr + 0.5));
+                int ogC = PsKernelMath.Clamp255((int)Math.Floor(fg + 0.5));
+                int obC = PsKernelMath.Clamp255((int)Math.Floor(fb + 0.5));
+                pixels[idx] = (oa << 24) | (orC << 16) | (ogC << 8) | obC;
+            }
+        }
+    }
+
+    public static int LensCorrection(nint pixels, int w, int h, int distortion, int caRed, int caBlue,
+                                     int vignetteFix, bool autoScale, nint selMask) {
+        if (pixels == 0 || w <= 1 || h <= 1) { return -1; }
+        int dist = PsKernelMath.Clamp(distortion, -100, 100);
+        int cr = PsKernelMath.Clamp(caRed, -100, 100);
+        int cb = PsKernelMath.Clamp(caBlue, -100, 100);
+        int vig = PsKernelMath.Clamp(vignetteFix, -100, 100);
+        if (dist == 0 && cr == 0 && cb == 0 && vig == 0) { return 0; }
+
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        Span<int> pix = new Span<int>(pixels, count);
+        int[] src = new int[count];
+        for (int i = 0; i < count; i = i + 1) {
+            src[i] = pix[i];
+        }
+
+        double cx = 0.5 * (double)(w - 1);
+        double cy = 0.5 * (double)(h - 1);
+        double maxR = Math.Sqrt(cx * cx + cy * cy);
+        if (maxR < 1.0) { maxR = 1.0; }
+        double invMaxR = 1.0 / maxR;
+
+        double k1 = (double)dist * 0.0035;
+        double k2 = k1 * 0.18;
+        double zoom = 1.0;
+        if (autoScale && k1 < 0.0) {
+            double cornerF = 1.0 + k1 + k2;
+            if (cornerF > 0.35 && cornerF < 1.0) {
+                zoom = cornerF;
+            }
+        }
+        double scaleR = 1.0 + (double)cr * 0.00025;
+        double scaleB = 1.0 + (double)cb * 0.00025;
+        double vigK = (double)vig * 0.0085;
+
+        int grain = PsKernelMath.Clamp(32768 / w, 8, 64);
+        PsKernelMath.ParallelFor(h, grain, (int y0, int y1) => {
+            PsKernelTransform.LensCorrectionRange(pixels, src, w, h, cx, cy, invMaxR,
+                                                  k1, k2, zoom, scaleR, scaleB, vig, vigK,
+                                                  selMask, y0, y1);
+        });
+        return 0;
+    }
+
+    private static void WarpBufferRange(nint dstPtr, nint srcPtr, int w, int h, int style,
+                                        double cx, double cy, double bw, double bh, double bnorm,
+                                        int yStart, int yEnd) {
+        int count = w * h;
+        Span<int> dst = new Span<int>(dstPtr, count);
+        Span<int> src = new Span<int>(srcPtr, count);
+        double pi = PsKernelTransform.Pi();
+        double invHalfBw = 1.0 / (0.5 * bw);
+        double invHalfBh = 1.0 / (0.5 * bh);
+
+        for (int y = yStart; y < yEnd; y = y + 1) {
+            int row = y * w;
+            double v = ((double)y - cy) * invHalfBh;
+            for (int x = 0; x < w; x = x + 1) {
+                double u = ((double)x - cx) * invHalfBw;
+                double sx = (double)x;
+                double sy = (double)y;
+
+                if (style == 1) {
+                    double uc = PsKernelMath.ClampD(u, -1.5, 1.5);
+                    double dy = bnorm * 0.45 * bh * (1.0 - uc * uc);
+                    sy = (double)y + dy;
+                } else if (style == 2) {
+                    double dy = bnorm * 0.35 * bh * Math.Sin(u * pi * 0.75);
+                    sy = (double)y - dy;
+                } else if (style == 3) {
+                    double dy = bnorm * 0.32 * bh * Math.Sin(u * pi);
+                    sy = (double)y - dy;
+                } else if (style == 4) {
+                    double uc = PsKernelMath.ClampD(u, -1.2, 1.2);
+                    double scaleY = 1.0 + bnorm * 0.48 * (1.0 - 0.65 * uc * uc);
+                    if (scaleY < 0.35) { scaleY = 0.35; }
+                    sy = cy + (v / scaleY) * (0.5 * bh);
+                }
+
+                dst[row + x] = PsKernelMath.SampleBilinearPremul(src, w, h, sx, sy, false);
+            }
+        }
+    }
+
+    public static int WarpBuffer(nint pixels, int w, int h, int warpStyle, int bendPct) {
+        if (pixels == 0 || w <= 1 || h <= 1) { return -1; }
+        int style = PsKernelMath.Clamp(warpStyle, 0, 4);
+        int bend = PsKernelMath.Clamp(bendPct, -100, 100);
+        if (style == 0 || bend == 0) { return 0; }
+
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 536870911L) { return -1; }
+        int count = (int)count64;
+        Span<int> pix = new Span<int>(pixels, count);
+
+        int x0 = w; int y0 = h; int x1 = -1; int y1 = -1;
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                if (((pix[row + x] >> 24) & 255) > 0) {
+                    if (x < x0) { x0 = x; }
+                    if (x > x1) { x1 = x; }
+                    if (y < y0) { y0 = y; }
+                    if (y > y1) { y1 = y; }
+                }
+            }
+        }
+        if (x1 < x0 || y1 < y0) { return 0; }
+
+        nint srcPtr = NativeMemory.Alloc(count * 4);
+        if (srcPtr == 0) { return -1; }
+        try {
+            NativeMemory.Copy(srcPtr, pixels, count * 4);
+            for (int i = 0; i < count; i = i + 1) {
+                pix[i] = 0;
+            }
+
+            double bw = (double)(x1 - x0 + 1);
+            double bh = (double)(y1 - y0 + 1);
+            if (bw < 2.0) { bw = 2.0; }
+            if (bh < 2.0) { bh = 2.0; }
+            double cx = 0.5 * (double)(x0 + x1);
+            double cy = 0.5 * (double)(y0 + y1);
+            double bnorm = (double)bend / 100.0;
+
+            int grain = PsKernelMath.Clamp(32768 / w, 8, 64);
+            PsKernelMath.ParallelFor(h, grain, (int ys, int ye) => {
+                PsKernelTransform.WarpBufferRange(pixels, srcPtr, w, h, style, cx, cy, bw, bh, bnorm, ys, ye);
+            });
+        } finally {
+            NativeMemory.Free(srcPtr);
+        }
+        return 0;
+    }
+
+    private static double CatmullRom(double p0, double p1, double p2, double p3, double t) {
+        double t2 = t * t;
+        double t3 = t2 * t;
+        return 0.5 * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+    }
+
+    private static double SampleGridBicubic(Span<int> gridQ8, int gc, int gr, double u, double v) {
+        int ix = (int)Math.Floor(u);
+        int iy = (int)Math.Floor(v);
+        double tx = u - (double)ix;
+        double ty = v - (double)iy;
+
+        double c0 = 0.0; double c1 = 0.0; double c2 = 0.0; double c3 = 0.0;
+        for (int j = 0; j < 4; j = j + 1) {
+            int gy = PsKernelMath.Clamp(iy + j - 1, 0, gr - 1);
+            int grow = gy * gc;
+            int gx0 = PsKernelMath.Clamp(ix - 1, 0, gc - 1);
+            int gx1 = PsKernelMath.Clamp(ix, 0, gc - 1);
+            int gx2 = PsKernelMath.Clamp(ix + 1, 0, gc - 1);
+            int gx3 = PsKernelMath.Clamp(ix + 2, 0, gc - 1);
+            double r0 = (double)gridQ8[grow + gx0] / 256.0;
+            double r1 = (double)gridQ8[grow + gx1] / 256.0;
+            double r2 = (double)gridQ8[grow + gx2] / 256.0;
+            double r3 = (double)gridQ8[grow + gx3] / 256.0;
+            double cv = PsKernelTransform.CatmullRom(r0, r1, r2, r3, tx);
+            if (j == 0) { c0 = cv; }
+            else if (j == 1) { c1 = cv; }
+            else if (j == 2) { c2 = cv; }
+            else { c3 = cv; }
+        }
+        return PsKernelTransform.CatmullRom(c0, c1, c2, c3, ty);
+    }
+
+    private static void MeshWarpRange(nint dstPtr, nint srcPtr, int w, int h,
+                                      int gridCols, int gridRows, nint dxQ8Ptr, nint dyQ8Ptr,
+                                      int yStart, int yEnd) {
+        int count = w * h;
+        int gridCount = gridCols * gridRows;
+        Span<int> dst = new Span<int>(dstPtr, count);
+        Span<int> src = new Span<int>(srcPtr, count);
+        Span<int> dxSpan = new Span<int>(dxQ8Ptr, gridCount);
+        Span<int> dySpan = new Span<int>(dyQ8Ptr, gridCount);
+
+        double invW = (double)(gridCols - 1) / (double)(w - 1);
+        double invH = (double)(gridRows - 1) / (double)(h - 1);
+
+        for (int y = yStart; y < yEnd; y = y + 1) {
+            double v = (double)y * invH;
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                double u = (double)x * invW;
+                double dx = PsKernelTransform.SampleGridBicubic(dxSpan, gridCols, gridRows, u, v);
+                double dy = PsKernelTransform.SampleGridBicubic(dySpan, gridCols, gridRows, u, v);
+                double sx = (double)x - dx;
+                double sy = (double)y - dy;
+                dst[row + x] = PsKernelMath.SampleBilinearPremul(src, w, h, sx, sy, false);
+            }
+        }
+    }
+
+    public static int MeshWarp(nint pixels, int w, int h, int gridCols, int gridRows, nint dxQ8, nint dyQ8) {
+        if (pixels == 0 || dxQ8 == 0 || dyQ8 == 0 || w <= 1 || h <= 1) { return -1; }
+        if (gridCols < 2 || gridCols > 16 || gridRows < 2 || gridRows > 16) { return -1; }
+
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 536870911L) { return -1; }
+        int count = (int)count64;
+
+        nint srcPtr = NativeMemory.Alloc(count * 4);
+        if (srcPtr == 0) { return -1; }
+        try {
+            NativeMemory.Copy(srcPtr, pixels, count * 4);
+            int grain = PsKernelMath.Clamp(32768 / w, 8, 64);
+            PsKernelMath.ParallelFor(h, grain, (int y0, int y1) => {
+                PsKernelTransform.MeshWarpRange(pixels, srcPtr, w, h, gridCols, gridRows, dxQ8, dyQ8, y0, y1);
+            });
+        } finally {
+            NativeMemory.Free(srcPtr);
+        }
+        return 0;
+    }
+
+    private static double PxLuma01(int p) {
+        double r = (double)((p >> 16) & 255) / 255.0;
+        double g = (double)((p >> 8) & 255) / 255.0;
+        double b = (double)(p & 255) / 255.0;
+        return 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+
+    // 与 zanps_gaussian_blur 等价的灰度权重图平滑（r>3 使用 3 遍 O(1) 滑动窗盒式模糊，r<=3 使用可分离高斯核）。
+    private static void BlurGrayU8(int[] data, int w, int h, int radius) {
+        int r = PsKernelMath.Clamp(radius, 0, 128);
+        if (r == 0 || w <= 0 || h <= 0) { return; }
+        int count = w * h;
+        int[] tmp = new int[count];
+
+        if (r > 3) {
+            int br = (int)Math.Floor((double)r * 0.62 + 0.5);
+            if (br < 1) { br = 1; }
+            int ksize = br * 2 + 1;
+            int half = ksize >> 1;
+            for (int pass = 0; pass < 3; pass = pass + 1) {
+                for (int y = 0; y < h; y = y + 1) {
+                    int row = y * w;
+                    long sum = 0;
+                    for (int k = -br; k <= br; k = k + 1) {
+                        int sx = PsKernelMath.Clamp(k, 0, w - 1);
+                        sum = sum + (long)data[row + sx];
+                    }
+                    for (int x = 0; x < w; x = x + 1) {
+                        tmp[row + x] = (int)((sum + (long)half) / (long)ksize);
+                        int xOut = PsKernelMath.Clamp(x - br, 0, w - 1);
+                        int xIn = PsKernelMath.Clamp(x + br + 1, 0, w - 1);
+                        sum = sum + (long)data[row + xIn] - (long)data[row + xOut];
+                    }
+                }
+                for (int x = 0; x < w; x = x + 1) {
+                    long sum = 0;
+                    for (int k = -br; k <= br; k = k + 1) {
+                        int sy = PsKernelMath.Clamp(k, 0, h - 1);
+                        sum = sum + (long)tmp[sy * w + x];
+                    }
+                    for (int y = 0; y < h; y = y + 1) {
+                        data[y * w + x] = (int)((sum + (long)half) / (long)ksize);
+                        int yOut = PsKernelMath.Clamp(y - br, 0, h - 1);
+                        int yIn = PsKernelMath.Clamp(y + br + 1, 0, h - 1);
+                        sum = sum + (long)tmp[yIn * w + x] - (long)tmp[yOut * w + x];
+                    }
+                }
+            }
+            return;
+        }
+
+        int ksizeG = r * 2 + 1;
+        double sigma = (double)r * 0.45;
+        if (sigma < 0.5) { sigma = 0.5; }
+        double[] fk = new double[ksizeG];
+        double fsum = 0.0;
+        for (int i = -r; i <= r; i = i + 1) {
+            double v = Math.Exp(-((double)(i * i)) / (2.0 * sigma * sigma));
+            fk[i + r] = v;
+            fsum = fsum + v;
+        }
+        int[] ikern = new int[ksizeG];
+        int isum = 0;
+        for (int i = 0; i < ksizeG; i = i + 1) {
+            ikern[i] = (int)Math.Floor(fk[i] / fsum * 65536.0 + 0.5);
+            isum = isum + ikern[i];
+        }
+        ikern[r] = ikern[r] + (65536 - isum);
+
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                long acc = 0;
+                for (int k = -r; k <= r; k = k + 1) {
+                    int sx = PsKernelMath.Clamp(x + k, 0, w - 1);
+                    acc = acc + (long)data[row + sx] * (long)ikern[k + r];
+                }
+                tmp[row + x] = (int)((acc + 32768L) >> 16);
+            }
+        }
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                long acc = 0;
+                for (int k = -r; k <= r; k = k + 1) {
+                    int sy = PsKernelMath.Clamp(y + k, 0, h - 1);
+                    acc = acc + (long)tmp[sy * w + x] * (long)ikern[k + r];
+                }
+                data[row + x] = PsKernelMath.Clamp255((int)((acc + 32768L) >> 16));
+            }
+        }
+    }
+
+    private static double EvalExposureQuality(Span<int> im, int w, int x, int y, int xm, int xp, int ym, int yp,
+                                              double wc, double ws, double we) {
+        int idx = y * w + x;
+        int p = im[idx];
+        double r = (double)((p >> 16) & 255) / 255.0;
+        double g = (double)((p >> 8) & 255) / 255.0;
+        double b = (double)(p & 255) / 255.0;
+        double lc = PsKernelTransform.PxLuma01(p);
+        double lap = Math.Abs(
+            PsKernelTransform.PxLuma01(im[ym * w + x])
+          + PsKernelTransform.PxLuma01(im[yp * w + x])
+          + PsKernelTransform.PxLuma01(im[y * w + xm])
+          + PsKernelTransform.PxLuma01(im[y * w + xp])
+          - 4.0 * lc);
+        double mu = (r + g + b) / 3.0;
+        double sat = Math.Sqrt(((r - mu) * (r - mu) + (g - mu) * (g - mu) + (b - mu) * (b - mu)) / 3.0);
+        double er = Math.Exp(-((r - 0.5) * (r - 0.5)) / 0.08);
+        double eg = Math.Exp(-((g - 0.5) * (g - 0.5)) / 0.08);
+        double eb = Math.Exp(-((b - 0.5) * (b - 0.5)) / 0.08);
+        double expo = er * eg * eb;
+
+        double wt = 1.0;
+        if (wc > 0.0) { wt = wt * Math.Pow(lap + 0.02, wc); }
+        if (ws > 0.0) { wt = wt * Math.Pow(sat + 0.02, ws); }
+        if (we > 0.0) { wt = wt * Math.Pow(expo + 0.005, we); }
+        return wt + 1e-4;
+    }
+
+    public static int ExposureFusion2(nint imgA, nint imgB, nint outDst, int w, int h,
+                                      int contrastW, int satW, int exposedW) {
+        if (imgA == 0 || imgB == 0 || outDst == 0 || w <= 0 || h <= 0) { return -1; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        double wc = (double)PsKernelMath.Clamp(contrastW, 0, 100) / 100.0;
+        double ws = (double)PsKernelMath.Clamp(satW, 0, 100) / 100.0;
+        double we = (double)PsKernelMath.Clamp(exposedW, 0, 100) / 100.0;
+
+        Span<int> spA = new Span<int>(imgA, count);
+        Span<int> spB = new Span<int>(imgB, count);
+        Span<int> spOut = new Span<int>(outDst, count);
+        int[] wmask = new int[count];
+
+        for (int y = 0; y < h; y = y + 1) {
+            int ym = y > 0 ? (y - 1) : 0;
+            int yp = y + 1 < h ? (y + 1) : (h - 1);
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                int xm = x > 0 ? (x - 1) : 0;
+                int xp = x + 1 < w ? (x + 1) : (w - 1);
+                double qa = PsKernelTransform.EvalExposureQuality(spA, w, x, y, xm, xp, ym, yp, wc, ws, we);
+                double qb = PsKernelTransform.EvalExposureQuality(spB, w, x, y, xm, xp, ym, yp, wc, ws, we);
+                double wa = qa / (qa + qb);
+                wmask[row + x] = PsKernelMath.Clamp255((int)Math.Floor(wa * 255.0 + 0.5));
+            }
+        }
+
+        int blurR = (w < 32 || h < 32) ? 2 : 5;
+        PsKernelTransform.BlurGrayU8(wmask, w, h, blurR);
+
+        for (int i = 0; i < count; i = i + 1) {
+            double wa = (double)wmask[i] / 255.0;
+            double wb = 1.0 - wa;
+            int pa = spA[i];
+            int pb = spB[i];
+            int oa = PsKernelMath.Clamp255((int)Math.Floor((double)((pa >> 24) & 255) * wa + (double)((pb >> 24) & 255) * wb + 0.5));
+            int orC = PsKernelMath.Clamp255((int)Math.Floor((double)((pa >> 16) & 255) * wa + (double)((pb >> 16) & 255) * wb + 0.5));
+            int ogC = PsKernelMath.Clamp255((int)Math.Floor((double)((pa >> 8) & 255) * wa + (double)((pb >> 8) & 255) * wb + 0.5));
+            int obC = PsKernelMath.Clamp255((int)Math.Floor((double)(pa & 255) * wa + (double)(pb & 255) * wb + 0.5));
+            spOut[i] = (oa << 24) | (orC << 16) | (ogC << 8) | obC;
+        }
+        return 0;
+    }
+
+    private static int EvalFocusEnergy(Span<int> im, int w, int x, int y, int xm, int xp, int ym, int yp) {
+        double lc = PsKernelTransform.PxLuma01(im[y * w + x]);
+        double ll = PsKernelTransform.PxLuma01(im[y * w + xm]);
+        double lr = PsKernelTransform.PxLuma01(im[y * w + xp]);
+        double lt = PsKernelTransform.PxLuma01(im[ym * w + x]);
+        double lb = PsKernelTransform.PxLuma01(im[yp * w + x]);
+        double energy = Math.Abs(lr - ll) + Math.Abs(lb - lt) + Math.Abs(ll + lr + lt + lb - 4.0 * lc);
+        return PsKernelMath.Clamp255((int)Math.Floor(energy * 255.0 + 0.5));
+    }
+
+    public static int FocusStack2(nint imgA, nint imgB, nint outDst, int w, int h, int smoothRadius) {
+        if (imgA == 0 || imgB == 0 || outDst == 0 || w <= 0 || h <= 0) { return -1; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+        int srad = PsKernelMath.Clamp(smoothRadius > 0 ? smoothRadius : 4, 1, 16);
+
+        Span<int> spA = new Span<int>(imgA, count);
+        Span<int> spB = new Span<int>(imgB, count);
+        Span<int> spOut = new Span<int>(outDst, count);
+        int[] saBuf = new int[count];
+        int[] sbBuf = new int[count];
+
+        for (int y = 0; y < h; y = y + 1) {
+            int ym = y > 0 ? (y - 1) : 0;
+            int yp = y + 1 < h ? (y + 1) : (h - 1);
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                int xm = x > 0 ? (x - 1) : 0;
+                int xp = x + 1 < w ? (x + 1) : (w - 1);
+                saBuf[row + x] = PsKernelTransform.EvalFocusEnergy(spA, w, x, y, xm, xp, ym, yp);
+                sbBuf[row + x] = PsKernelTransform.EvalFocusEnergy(spB, w, x, y, xm, xp, ym, yp);
+            }
+        }
+
+        PsKernelTransform.BlurGrayU8(saBuf, w, h, srad);
+        PsKernelTransform.BlurGrayU8(sbBuf, w, h, srad);
+
+        for (int i = 0; i < count; i = i + 1) {
+            double ea = (double)saBuf[i];
+            double eb = (double)sbBuf[i];
+            double diff = ea - eb;
+            double wa = 0.0;
+            if (diff > 6.0) { wa = 1.0; }
+            else if (diff < -6.0) { wa = 0.0; }
+            else { wa = PsKernelMath.ClampD(0.5 + diff / 12.0, 0.0, 1.0); }
+            double wb = 1.0 - wa;
+
+            int pa = spA[i];
+            int pb = spB[i];
+            int oa = PsKernelMath.Clamp255((int)Math.Floor((double)((pa >> 24) & 255) * wa + (double)((pb >> 24) & 255) * wb + 0.5));
+            int orC = PsKernelMath.Clamp255((int)Math.Floor((double)((pa >> 16) & 255) * wa + (double)((pb >> 16) & 255) * wb + 0.5));
+            int ogC = PsKernelMath.Clamp255((int)Math.Floor((double)((pa >> 8) & 255) * wa + (double)((pb >> 8) & 255) * wb + 0.5));
+            int obC = PsKernelMath.Clamp255((int)Math.Floor((double)(pa & 255) * wa + (double)(pb & 255) * wb + 0.5));
+            spOut[i] = (oa << 24) | (orC << 16) | (ogC << 8) | obC;
+        }
+        return 0;
+    }
+}

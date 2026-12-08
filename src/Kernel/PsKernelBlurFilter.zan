@@ -1,0 +1,807 @@
+using System;
+using System.Interop;
+
+namespace ZanPS.Engine;
+
+internal class PsBoxBlurPassCtx {
+    public int[] cur;
+    public int[] tmp;
+    public int w;
+    public int h;
+    public int br;
+    public long ksize;
+    public long half;
+
+    public PsBoxBlurPassCtx(int[] cur, int[] tmp, int w, int h, int br, int ksize, int half) {
+        this.cur = cur;
+        this.tmp = tmp;
+        this.w = w;
+        this.h = h;
+        this.br = br;
+        this.ksize = (long)ksize;
+        this.half = (long)half;
+    }
+
+    public void RunHorizontal(int yStart, int yEnd) {
+        int[] curArr = this.cur;
+        int[] tmpArr = this.tmp;
+        int width = this.w;
+        int rad = this.br;
+        long ks = this.ksize;
+        long hf = this.half;
+        int maxX = width - 1;
+        for (int y = yStart; y < yEnd; y = y + 1) {
+            int row = y * width;
+            long sa = 0L;
+            long sr = 0L;
+            long sg = 0L;
+            long sb = 0L;
+            for (int k = -rad; k <= rad; k = k + 1) {
+                int sx = PsKernelMath.Clamp(k, 0, maxX);
+                int si = (row + sx) * 4;
+                sa = sa + (long)curArr[si + 0];
+                sr = sr + (long)curArr[si + 1];
+                sg = sg + (long)curArr[si + 2];
+                sb = sb + (long)curArr[si + 3];
+            }
+            for (int x = 0; x < width; x = x + 1) {
+                int di = (row + x) * 4;
+                tmpArr[di + 0] = (int)((sa + hf) / ks);
+                tmpArr[di + 1] = (int)((sr + hf) / ks);
+                tmpArr[di + 2] = (int)((sg + hf) / ks);
+                tmpArr[di + 3] = (int)((sb + hf) / ks);
+                int xOut = PsKernelMath.Clamp(x - rad, 0, maxX);
+                int xIn = PsKernelMath.Clamp(x + rad + 1, 0, maxX);
+                int oi = (row + xOut) * 4;
+                int ii = (row + xIn) * 4;
+                sa = sa + (long)curArr[ii + 0] - (long)curArr[oi + 0];
+                sr = sr + (long)curArr[ii + 1] - (long)curArr[oi + 1];
+                sg = sg + (long)curArr[ii + 2] - (long)curArr[oi + 2];
+                sb = sb + (long)curArr[ii + 3] - (long)curArr[oi + 3];
+            }
+        }
+    }
+
+    public void RunVertical(int xStart, int xEnd) {
+        int[] curArr = this.cur;
+        int[] tmpArr = this.tmp;
+        int width = this.w;
+        int height = this.h;
+        int rad = this.br;
+        long ks = this.ksize;
+        long hf = this.half;
+        int maxY = height - 1;
+        for (int x = xStart; x < xEnd; x = x + 1) {
+            long sa = 0L;
+            long sr = 0L;
+            long sg = 0L;
+            long sb = 0L;
+            for (int k = -rad; k <= rad; k = k + 1) {
+                int sy = PsKernelMath.Clamp(k, 0, maxY);
+                int si = (sy * width + x) * 4;
+                sa = sa + (long)tmpArr[si + 0];
+                sr = sr + (long)tmpArr[si + 1];
+                sg = sg + (long)tmpArr[si + 2];
+                sb = sb + (long)tmpArr[si + 3];
+            }
+            for (int y = 0; y < height; y = y + 1) {
+                int di = (y * width + x) * 4;
+                curArr[di + 0] = (int)((sa + hf) / ks);
+                curArr[di + 1] = (int)((sr + hf) / ks);
+                curArr[di + 2] = (int)((sg + hf) / ks);
+                curArr[di + 3] = (int)((sb + hf) / ks);
+                int yOut = PsKernelMath.Clamp(y - rad, 0, maxY);
+                int yIn = PsKernelMath.Clamp(y + rad + 1, 0, maxY);
+                int oi = (yOut * width + x) * 4;
+                int ii = (yIn * width + x) * 4;
+                sa = sa + (long)tmpArr[ii + 0] - (long)tmpArr[oi + 0];
+                sr = sr + (long)tmpArr[ii + 1] - (long)tmpArr[oi + 1];
+                sg = sg + (long)tmpArr[ii + 2] - (long)tmpArr[oi + 2];
+                sb = sb + (long)tmpArr[ii + 3] - (long)tmpArr[oi + 3];
+            }
+        }
+    }
+}
+
+internal class PsSurfaceBlurCtx {
+    public nint pixels;
+    public int[] src;
+    public nint selMask;
+    public double[] rangeLut;
+    public double[] spatial;
+    public int w;
+    public int h;
+    public int rad;
+    public int kdim;
+    public int count;
+
+    public PsSurfaceBlurCtx(nint pixels, int[] src, nint selMask, double[] rangeLut, double[] spatial,
+                            int w, int h, int rad, int kdim, int count) {
+        this.pixels = pixels;
+        this.src = src;
+        this.selMask = selMask;
+        this.rangeLut = rangeLut;
+        this.spatial = spatial;
+        this.w = w;
+        this.h = h;
+        this.rad = rad;
+        this.kdim = kdim;
+        this.count = count;
+    }
+
+    public void RunRows(int yStart, int yEnd) {
+        Span<int> dst = new Span<int>(this.pixels, this.count);
+        bool hasMask = this.selMask != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(this.selMask, this.count) : new Span<byte>(this.pixels, 0);
+        int[] srcArr = this.src;
+        double[] rLut = this.rangeLut;
+        double[] spLut = this.spatial;
+        int width = this.w;
+        int height = this.h;
+        int r = this.rad;
+        int kd = this.kdim;
+
+        for (int py = yStart; py < yEnd; py = py + 1) {
+            int y0 = py - r < 0 ? 0 : py - r;
+            int y1 = py + r >= height ? height - 1 : py + r;
+            int row = py * width;
+            for (int px = 0; px < width; px = px + 1) {
+                int idx = row + px;
+                int mv = hasMask ? (mask[idx] & 255) : 255;
+                if (mv == 0) { continue; }
+                int cp = srcArr[idx];
+                int ca = (cp >> 24) & 255;
+                if (ca == 0) { continue; }
+
+                int cr = (cp >> 16) & 255;
+                int cg = (cp >> 8) & 255;
+                int cb = cp & 255;
+
+                int x0 = px - r < 0 ? 0 : px - r;
+                int x1 = px + r >= width ? width - 1 : px + r;
+
+                double sumW = 0.0;
+                double sumR = 0.0;
+                double sumG = 0.0;
+                double sumB = 0.0;
+                for (int ny = y0; ny <= y1; ny = ny + 1) {
+                    int dy = ny - py;
+                    int krow = (dy + r) * kd;
+                    int nrow = ny * width;
+                    for (int nx = x0; nx <= x1; nx = nx + 1) {
+                        int np = srcArr[nrow + nx];
+                        int na = (np >> 24) & 255;
+                        if (na == 0) { continue; }
+                        int nr = (np >> 16) & 255;
+                        int ng = (np >> 8) & 255;
+                        int nb = np & 255;
+
+                        int dr = nr > cr ? (nr - cr) : (cr - nr);
+                        int dg = ng > cg ? (ng - cg) : (cg - ng);
+                        int db = nb > cb ? (nb - cb) : (cb - nb);
+                        int dAvg = (dr + dg + db + 1) / 3;
+                        double rw = rLut[dAvg < 255 ? dAvg : 255];
+                        if (rw <= 0.0001) { continue; }
+
+                        double sw = spLut[krow + (nx - px + r)];
+                        double wt = (sw * rw) * ((double)na / 255.0);
+                        sumW = sumW + wt;
+                        sumR = sumR + wt * (double)nr;
+                        sumG = sumG + wt * (double)ng;
+                        sumB = sumB + wt * (double)nb;
+                    }
+                }
+
+                if (sumW > 0.0001) {
+                    int fr = PsKernelMath.Clamp255((int)(sumR / sumW + 0.5));
+                    int fg = PsKernelMath.Clamp255((int)(sumG / sumW + 0.5));
+                    int fb = PsKernelMath.Clamp255((int)(sumB / sumW + 0.5));
+                    if (mv < 255) {
+                        fr = cr + ((fr - cr) * mv) / 255;
+                        fg = cg + ((fg - cg) * mv) / 255;
+                        fb = cb + ((fb - cb) * mv) / 255;
+                    }
+                    dst[idx] = (ca << 24) | (fr << 16) | (fg << 8) | fb;
+                }
+            }
+        }
+    }
+}
+
+// 纯 Zan 模糊与高频/表面空间滤波算子：高斯模糊、蒙版羽化、USM 锐化、动感模糊、高反差保留、径向模糊、表面模糊。
+public class PsKernelBlurFilter {
+    private static void SamplePatchBilinearPremul(int[] patch, int w, int h, double sx, double sy,
+                                                  out double outPa, out double outPr, out double outPg, out double outPb) {
+        double lx = sx;
+        double ly = sy;
+        double maxX = (double)(w - 1);
+        double maxY = (double)(h - 1);
+        if (lx < 0.0) { lx = 0.0; }
+        if (ly < 0.0) { ly = 0.0; }
+        if (lx > maxX) { lx = maxX; }
+        if (ly > maxY) { ly = maxY; }
+
+        int ix = (int)lx;
+        int iy = (int)ly;
+        int ix1 = ix + 1 < w ? ix + 1 : ix;
+        int iy1 = iy + 1 < h ? iy + 1 : iy;
+        double fx = lx - (double)ix;
+        double fy = ly - (double)iy;
+        double w00 = (1.0 - fx) * (1.0 - fy);
+        double w10 = fx * (1.0 - fy);
+        double w01 = (1.0 - fx) * fy;
+        double w11 = fx * fy;
+
+        int p00 = patch[iy * w + ix];
+        int p10 = patch[iy * w + ix1];
+        int p01 = patch[iy1 * w + ix];
+        int p11 = patch[iy1 * w + ix1];
+
+        double a00 = (double)((p00 >> 24) & 255);
+        double a10 = (double)((p10 >> 24) & 255);
+        double a01 = (double)((p01 >> 24) & 255);
+        double a11 = (double)((p11 >> 24) & 255);
+
+        outPa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        outPr = ((double)((p00 >> 16) & 255) * a00) * w00
+              + ((double)((p10 >> 16) & 255) * a10) * w10
+              + ((double)((p01 >> 16) & 255) * a01) * w01
+              + ((double)((p11 >> 16) & 255) * a11) * w11;
+        outPg = ((double)((p00 >> 8) & 255) * a00) * w00
+              + ((double)((p10 >> 8) & 255) * a10) * w10
+              + ((double)((p01 >> 8) & 255) * a01) * w01
+              + ((double)((p11 >> 8) & 255) * a11) * w11;
+        outPb = ((double)(p00 & 255) * a00) * w00
+              + ((double)(p10 & 255) * a10) * w10
+              + ((double)(p01 & 255) * a01) * w01
+              + ((double)(p11 & 255) * a11) * w11;
+    }
+
+    public static int GaussianBlur(nint dst, nint src, int w, int h, int radius) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return -1; }
+        int r = PsKernelMath.Clamp(radius, 0, 128);
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 * 4L > 2147483647L) { return -1; }
+        int count = (int)count64;
+        if (r == 0) {
+            if (dst != src) {
+                NativeMemory.Copy(dst, src, count * 4);
+            }
+            return 0;
+        }
+
+        Span<int> srcSpan = new Span<int>(src, count);
+        Span<int> dstSpan = new Span<int>(dst, count);
+
+        // r > 3 使用 3-pass O(1) 滑动窗口预乘盒式模糊 + 多线程分片并行。
+        if (r > 3) {
+            int br = (int)((double)r * 0.62 + 0.5);
+            if (br < 1) { br = 1; }
+            int[] cur = new int[count * 4];
+            int[] tmp = new int[count * 4];
+            for (int i = 0; i < count; i = i + 1) {
+                int p = srcSpan[i];
+                int a = (p >> 24) & 255;
+                int off = i * 4;
+                cur[off + 0] = a;
+                cur[off + 1] = PsKernelMath.Div255(((p >> 16) & 255) * a);
+                cur[off + 2] = PsKernelMath.Div255(((p >> 8) & 255) * a);
+                cur[off + 3] = PsKernelMath.Div255((p & 255) * a);
+            }
+            int ksizeBox = br * 2 + 1;
+            int halfBox = ksizeBox >> 1;
+            PsBoxBlurPassCtx pctx = new PsBoxBlurPassCtx(cur, tmp, w, h, br, ksizeBox, halfBox);
+            int hGrain = w > 0 ? PsKernelMath.Clamp(32768 / w, 16, 128) : 64;
+            int vGrain = h > 0 ? PsKernelMath.Clamp(32768 / h, 16, 128) : 64;
+            for (int pass = 0; pass < 3; pass = pass + 1) {
+                PsKernelMath.ParallelFor(h, hGrain, pctx.RunHorizontal);
+                PsKernelMath.ParallelFor(w, vGrain, pctx.RunVertical);
+            }
+            for (int i = 0; i < count; i = i + 1) {
+                int off = i * 4;
+                int oa = PsKernelMath.Clamp255(cur[off + 0]);
+                if (oa == 0) {
+                    dstSpan[i] = 0;
+                    continue;
+                }
+                int srC = PsKernelMath.Clamp255((cur[off + 1] * 255 + (oa >> 1)) / oa);
+                int sgC = PsKernelMath.Clamp255((cur[off + 2] * 255 + (oa >> 1)) / oa);
+                int sbC = PsKernelMath.Clamp255((cur[off + 3] * 255 + (oa >> 1)) / oa);
+                dstSpan[i] = (oa << 24) | (srC << 16) | (sgC << 8) | sbC;
+            }
+            return 0;
+        }
+
+        int ksize = r * 2 + 1;
+        double sigma = (double)r * 0.45;
+        if (sigma < 0.5) { sigma = 0.5; }
+
+        double[] kernel = new double[ksize];
+        double sum = 0.0;
+        for (int i = -r; i <= r; i = i + 1) {
+            double v = Math.Exp(-((double)(i * i)) / (2.0 * sigma * sigma));
+            kernel[i + r] = v;
+            sum = sum + v;
+        }
+        int[] ikern = new int[ksize];
+        int isum = 0;
+        for (int i = 0; i < ksize; i = i + 1) {
+            ikern[i] = (int)((kernel[i] / sum) * 65536.0 + 0.5);
+            isum = isum + ikern[i];
+        }
+        ikern[r] = ikern[r] + (65536 - isum);
+
+        int[] premul = new int[count * 4];
+        int[] tmpBuf = new int[count * 4];
+        for (int i = 0; i < count; i = i + 1) {
+            int p = srcSpan[i];
+            int a = (p >> 24) & 255;
+            int off = i * 4;
+            premul[off + 0] = a;
+            premul[off + 1] = PsKernelMath.Div255(((p >> 16) & 255) * a);
+            premul[off + 2] = PsKernelMath.Div255(((p >> 8) & 255) * a);
+            premul[off + 3] = PsKernelMath.Div255((p & 255) * a);
+        }
+
+        // 水平卷积：premul -> tmpBuf
+        int maxX = w - 1;
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                long accA = 0L;
+                long accR = 0L;
+                long accG = 0L;
+                long accB = 0L;
+                for (int k = -r; k <= r; k = k + 1) {
+                    int sx = PsKernelMath.Clamp(x + k, 0, maxX);
+                    long wgt = (long)ikern[k + r];
+                    int si = (row + sx) * 4;
+                    accA = accA + (long)premul[si + 0] * wgt;
+                    accR = accR + (long)premul[si + 1] * wgt;
+                    accG = accG + (long)premul[si + 2] * wgt;
+                    accB = accB + (long)premul[si + 3] * wgt;
+                }
+                int di = (row + x) * 4;
+                tmpBuf[di + 0] = (int)((accA + 32768L) >> 16);
+                tmpBuf[di + 1] = (int)((accR + 32768L) >> 16);
+                tmpBuf[di + 2] = (int)((accG + 32768L) >> 16);
+                tmpBuf[di + 3] = (int)((accB + 32768L) >> 16);
+            }
+        }
+
+        // 垂直卷积：tmpBuf -> dst（反预乘恢复直通 ARGB）
+        int maxY = h - 1;
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            for (int x = 0; x < w; x = x + 1) {
+                long accA = 0L;
+                long accR = 0L;
+                long accG = 0L;
+                long accB = 0L;
+                for (int k = -r; k <= r; k = k + 1) {
+                    int sy = PsKernelMath.Clamp(y + k, 0, maxY);
+                    long wgt = (long)ikern[k + r];
+                    int si = (sy * w + x) * 4;
+                    accA = accA + (long)tmpBuf[si + 0] * wgt;
+                    accR = accR + (long)tmpBuf[si + 1] * wgt;
+                    accG = accG + (long)tmpBuf[si + 2] * wgt;
+                    accB = accB + (long)tmpBuf[si + 3] * wgt;
+                }
+                int oa = PsKernelMath.Clamp255((int)((accA + 32768L) >> 16));
+                if (oa == 0) {
+                    dstSpan[row + x] = 0;
+                    continue;
+                }
+                int pr = (int)((accR + 32768L) >> 16);
+                int pg = (int)((accG + 32768L) >> 16);
+                int pb = (int)((accB + 32768L) >> 16);
+                int sr = PsKernelMath.Clamp255((pr * 255 + (oa >> 1)) / oa);
+                int sg = PsKernelMath.Clamp255((pg * 255 + (oa >> 1)) / oa);
+                int sb = PsKernelMath.Clamp255((pb * 255 + (oa >> 1)) / oa);
+                dstSpan[row + x] = (oa << 24) | (sr << 16) | (sg << 8) | sb;
+            }
+        }
+
+        return 0;
+    }
+
+    // O(W*H) 滑动窗口 2-pass 分离盒式模糊羽化蒙版（严格保持原盒式均值语义）。
+    public static int FeatherMask(nint mask, int w, int h, int radius) {
+        if (mask == 0 || w <= 0 || h <= 0) { return -1; }
+        int r = PsKernelMath.Clamp(radius, 0, 64);
+        if (r == 0) { return 0; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        Span<byte> m = new Span<byte>(mask, count);
+        byte[] tmp = new byte[count];
+        int[] colSum = new int[w];
+        int ksize = r * 2 + 1;
+        int maxX = w - 1;
+        int maxY = h - 1;
+
+        for (int pass = 0; pass < 2; pass = pass + 1) {
+            // 水平滑动窗口：m -> tmp
+            for (int y = 0; y < h; y = y + 1) {
+                int row = y * w;
+                int sum = 0;
+                for (int k = -r; k <= r; k = k + 1) {
+                    int sx = PsKernelMath.Clamp(k, 0, maxX);
+                    sum = sum + (m[row + sx] & 255);
+                }
+                for (int x = 0; x < w; x = x + 1) {
+                    tmp[row + x] = (byte)((sum + r) / ksize);
+                    int xOut = PsKernelMath.Clamp(x - r, 0, maxX);
+                    int xIn = PsKernelMath.Clamp(x + r + 1, 0, maxX);
+                    sum = sum + (m[row + xIn] & 255) - (m[row + xOut] & 255);
+                }
+            }
+
+            // 垂直滑动窗口（按行顺序扫描列累加器以优化缓存局部性）：tmp -> m
+            for (int x = 0; x < w; x = x + 1) {
+                colSum[x] = 0;
+            }
+            for (int k = -r; k <= r; k = k + 1) {
+                int sy = PsKernelMath.Clamp(k, 0, maxY);
+                int srow = sy * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    colSum[x] = colSum[x] + (tmp[srow + x] & 255);
+                }
+            }
+            for (int y = 0; y < h; y = y + 1) {
+                int drow = y * w;
+                int yOut = PsKernelMath.Clamp(y - r, 0, maxY);
+                int yIn = PsKernelMath.Clamp(y + r + 1, 0, maxY);
+                int orow = yOut * w;
+                int irow = yIn * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    int s = colSum[x];
+                    m[drow + x] = (byte)((s + r) / ksize);
+                    colSum[x] = s + (tmp[irow + x] & 255) - (tmp[orow + x] & 255);
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    public static int UnsharpMask(nint dst, nint src, int w, int h, int radius, int amountPct, int threshold) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return -1; }
+        int r = PsKernelMath.Clamp(radius, 1, 16);
+        int amt = PsKernelMath.Clamp(amountPct, 0, 400);
+        int thr = PsKernelMath.Clamp(threshold, 0, 64);
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 * 4L > 2147483647L) { return -1; }
+        int count = (int)count64;
+        if (amt == 0) {
+            if (dst != src) {
+                NativeMemory.Copy(dst, src, count * 4);
+            }
+            return 0;
+        }
+
+        nint blurredPtr = NativeMemory.Alloc(count * 4);
+        if (blurredPtr == 0) { return -1; }
+        if (PsKernelBlurFilter.GaussianBlur(blurredPtr, src, w, h, r) != 0) {
+            NativeMemory.Free(blurredPtr);
+            return -1;
+        }
+
+        Span<int> srcSpan = new Span<int>(src, count);
+        Span<int> dstSpan = new Span<int>(dst, count);
+        Span<int> blurSpan = new Span<int>(blurredPtr, count);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int sp = srcSpan[i];
+            int bp = blurSpan[i];
+            int a = (sp >> 24) & 255;
+            if (a == 0) {
+                dstSpan[i] = 0;
+                continue;
+            }
+            int sr = (sp >> 16) & 255;
+            int sg = (sp >> 8) & 255;
+            int sb = sp & 255;
+
+            int dr = sr - ((bp >> 16) & 255);
+            int dg = sg - ((bp >> 8) & 255);
+            int db = sb - (bp & 255);
+
+            if (dr >= thr || dr <= -thr) { sr = sr + (dr * amt) / 100; }
+            if (dg >= thr || dg <= -thr) { sg = sg + (dg * amt) / 100; }
+            if (db >= thr || db <= -thr) { sb = sb + (db * amt) / 100; }
+
+            dstSpan[i] = (a << 24)
+                       | (PsKernelMath.Clamp255(sr) << 16)
+                       | (PsKernelMath.Clamp255(sg) << 8)
+                       | PsKernelMath.Clamp255(sb);
+        }
+
+        NativeMemory.Free(blurredPtr);
+        return 0;
+    }
+
+    public static int MotionBlur(nint pixels, int w, int h, int angleDeg, int distancePx, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        int dist = PsKernelMath.Clamp(distancePx, 1, 64);
+        if (dist <= 1) { return 0; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        Span<int> dst = new Span<int>(pixels, count);
+        int[] src = new int[count];
+        for (int i = 0; i < count; i = i + 1) {
+            src[i] = dst[i];
+        }
+        bool hasMask = selMask != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        double rad = (double)angleDeg * (3.14159265358979323846 / 180.0);
+        double ux = Math.Cos(rad);
+        double uy = Math.Sin(rad);
+        double half = 0.5 * (double)dist;
+        int samples = dist;
+
+        for (int py = 0; py < h; py = py + 1) {
+            int row = py * w;
+            for (int px = 0; px < w; px = px + 1) {
+                int idx = row + px;
+                int mv = hasMask ? (mask[idx] & 255) : 255;
+                if (mv == 0) { continue; }
+
+                double sumW = 0.0;
+                double sumA = 0.0;
+                double sumR = 0.0;
+                double sumG = 0.0;
+                double sumB = 0.0;
+                for (int s = 0; s <= samples; s = s + 1) {
+                    double t = -half + (double)s;
+                    double wt = 1.0 - Math.Abs(t) / (half + 0.75);
+                    if (wt < 0.1) { wt = 0.1; }
+                    double sx = (double)px + t * ux;
+                    double sy = (double)py + t * uy;
+                    double pa = 0.0;
+                    double pr = 0.0;
+                    double pg = 0.0;
+                    double pb = 0.0;
+                    PsKernelBlurFilter.SamplePatchBilinearPremul(src, w, h, sx, sy, out pa, out pr, out pg, out pb);
+                    sumW = sumW + wt;
+                    sumA = sumA + wt * pa;
+                    sumR = sumR + wt * pr;
+                    sumG = sumG + wt * pg;
+                    sumB = sumB + wt * pb;
+                }
+                double oa = sumA / sumW;
+                int ba = PsKernelMath.Clamp255((int)(oa + 0.5));
+                int br = 0;
+                int bg = 0;
+                int bb = 0;
+                if (oa > 0.5) {
+                    double invA = 1.0 / oa;
+                    br = PsKernelMath.Clamp255((int)((sumR / sumW) * invA + 0.5));
+                    bg = PsKernelMath.Clamp255((int)((sumG / sumW) * invA + 0.5));
+                    bb = PsKernelMath.Clamp255((int)((sumB / sumW) * invA + 0.5));
+                }
+                if (mv >= 255) {
+                    dst[idx] = (ba << 24) | (br << 16) | (bg << 8) | bb;
+                } else {
+                    int orig = src[idx];
+                    int oa0 = (orig >> 24) & 255;
+                    int or0 = (orig >> 16) & 255;
+                    int og0 = (orig >> 8) & 255;
+                    int ob0 = orig & 255;
+                    int na = oa0 + ((ba - oa0) * mv) / 255;
+                    int nr = or0 + ((br - or0) * mv) / 255;
+                    int ng = og0 + ((bg - og0) * mv) / 255;
+                    int nb = ob0 + ((bb - ob0) * mv) / 255;
+                    dst[idx] = (na << 24) | (nr << 16) | (ng << 8) | nb;
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    public static int HighPass(nint pixels, int w, int h, int radius, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        int r = PsKernelMath.Clamp(radius, 1, 64);
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 * 4L > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        nint blurPtr = NativeMemory.Alloc(count * 4);
+        if (blurPtr == 0) { return -1; }
+        if (PsKernelBlurFilter.GaussianBlur(blurPtr, pixels, w, h, r) != 0) {
+            NativeMemory.Free(blurPtr);
+            return -1;
+        }
+
+        Span<int> dst = new Span<int>(pixels, count);
+        Span<int> blur = new Span<int>(blurPtr, count);
+        bool hasMask = selMask != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int mv = hasMask ? (mask[i] & 255) : 255;
+            if (mv == 0) { continue; }
+            int orig = dst[i];
+            int bp = blur[i];
+            int oa = (orig >> 24) & 255;
+            int orC = (orig >> 16) & 255;
+            int ogC = (orig >> 8) & 255;
+            int obC = orig & 255;
+            int br = (bp >> 16) & 255;
+            int bg = (bp >> 8) & 255;
+            int bb = bp & 255;
+            int hr = PsKernelMath.Clamp255(128 + orC - br);
+            int hg = PsKernelMath.Clamp255(128 + ogC - bg);
+            int hb = PsKernelMath.Clamp255(128 + obC - bb);
+            if (mv < 255) {
+                hr = orC + ((hr - orC) * mv) / 255;
+                hg = ogC + ((hg - ogC) * mv) / 255;
+                hb = obC + ((hb - obC) * mv) / 255;
+            }
+            dst[i] = (oa << 24) | (hr << 16) | (hg << 8) | hb;
+        }
+
+        NativeMemory.Free(blurPtr);
+        return 0;
+    }
+
+    public static int RadialBlur(nint pixels, int w, int h, int mode, int amount, int cxPct, int cyPct, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        int amt = PsKernelMath.Clamp(amount, 1, 100);
+        int cxp = PsKernelMath.Clamp(cxPct, 0, 100);
+        int cyp = PsKernelMath.Clamp(cyPct, 0, 100);
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        Span<int> dst = new Span<int>(pixels, count);
+        int[] src = new int[count];
+        for (int i = 0; i < count; i = i + 1) {
+            src[i] = dst[i];
+        }
+        bool hasMask = selMask != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        double cx = (double)w * ((double)cxp / 100.0);
+        double cy = (double)h * ((double)cyp / 100.0);
+
+        int samples = 17;
+        double[] cosT = new double[17];
+        double[] sinT = new double[17];
+        double[] zoomT = new double[17];
+        double[] wtArr = new double[17];
+
+        if (mode == 1) {
+            double maxAng = ((double)amt / 100.0) * 0.55;
+            for (int s = 0; s < samples; s = s + 1) {
+                double u = ((double)s / (double)(samples - 1)) * 2.0 - 1.0;
+                double th = u * maxAng;
+                cosT[s] = Math.Cos(th);
+                sinT[s] = Math.Sin(th);
+                double wt = 1.0 - 0.65 * Math.Abs(u);
+                wtArr[s] = wt > 0.15 ? wt : 0.15;
+            }
+        } else {
+            double span = ((double)amt / 100.0) * 0.45;
+            for (int s = 0; s < samples; s = s + 1) {
+                double u = (double)s / (double)(samples - 1);
+                zoomT[s] = 1.0 - u * span;
+                double wt = 1.0 - 0.60 * u;
+                wtArr[s] = wt > 0.15 ? wt : 0.15;
+            }
+        }
+
+        for (int py = 0; py < h; py = py + 1) {
+            double vy = (double)py - cy;
+            int row = py * w;
+            for (int px = 0; px < w; px = px + 1) {
+                int idx = row + px;
+                int mv = hasMask ? (mask[idx] & 255) : 255;
+                if (mv == 0) { continue; }
+                double vx = (double)px - cx;
+
+                double sumW = 0.0;
+                double sumA = 0.0;
+                double sumR = 0.0;
+                double sumG = 0.0;
+                double sumB = 0.0;
+                for (int s = 0; s < samples; s = s + 1) {
+                    double sx = 0.0;
+                    double sy = 0.0;
+                    if (mode == 1) {
+                        sx = cx + vx * cosT[s] - vy * sinT[s];
+                        sy = cy + vx * sinT[s] + vy * cosT[s];
+                    } else {
+                        sx = cx + vx * zoomT[s];
+                        sy = cy + vy * zoomT[s];
+                    }
+                    double pa = 0.0;
+                    double pr = 0.0;
+                    double pg = 0.0;
+                    double pb = 0.0;
+                    PsKernelBlurFilter.SamplePatchBilinearPremul(src, w, h, sx, sy, out pa, out pr, out pg, out pb);
+                    double ws = wtArr[s];
+                    sumW = sumW + ws;
+                    sumA = sumA + ws * pa;
+                    sumR = sumR + ws * pr;
+                    sumG = sumG + ws * pg;
+                    sumB = sumB + ws * pb;
+                }
+                double oa = sumA / sumW;
+                int ba = PsKernelMath.Clamp255((int)(oa + 0.5));
+                int br = 0;
+                int bg = 0;
+                int bb = 0;
+                if (oa > 0.5) {
+                    double invA = 1.0 / oa;
+                    br = PsKernelMath.Clamp255((int)((sumR / sumW) * invA + 0.5));
+                    bg = PsKernelMath.Clamp255((int)((sumG / sumW) * invA + 0.5));
+                    bb = PsKernelMath.Clamp255((int)((sumB / sumW) * invA + 0.5));
+                }
+                if (mv >= 255) {
+                    dst[idx] = (ba << 24) | (br << 16) | (bg << 8) | bb;
+                } else {
+                    int orig = src[idx];
+                    int oa0 = (orig >> 24) & 255;
+                    int or0 = (orig >> 16) & 255;
+                    int og0 = (orig >> 8) & 255;
+                    int ob0 = orig & 255;
+                    int na = oa0 + ((ba - oa0) * mv) / 255;
+                    int nr = or0 + ((br - or0) * mv) / 255;
+                    int ng = og0 + ((bg - og0) * mv) / 255;
+                    int nb = ob0 + ((bb - ob0) * mv) / 255;
+                    dst[idx] = (na << 24) | (nr << 16) | (ng << 8) | nb;
+                }
+            }
+        }
+
+        return 0;
+    }
+
+    public static int SurfaceBlur(nint pixels, int w, int h, int radius, int threshold, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        int rad = PsKernelMath.Clamp(radius, 1, 12);
+        int th = PsKernelMath.Clamp(threshold, 5, 80);
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        Span<int> dst = new Span<int>(pixels, count);
+        int[] src = new int[count];
+        for (int i = 0; i < count; i = i + 1) {
+            src[i] = dst[i];
+        }
+
+        double[] rangeLut = new double[256];
+        double sigmaR = (double)th * 0.85;
+        double inv2Sr2 = 1.0 / (2.0 * sigmaR * sigmaR);
+        for (int d = 0; d < 256; d = d + 1) {
+            if (d > th * 2) {
+                rangeLut[d] = 0.0;
+            } else {
+                rangeLut[d] = Math.Exp(-((double)(d * d)) * inv2Sr2);
+            }
+        }
+
+        int kdim = rad * 2 + 1;
+        double[] spatial = new double[kdim * kdim];
+        double sigmaS = (double)rad * 0.55;
+        if (sigmaS < 1.0) { sigmaS = 1.0; }
+        double inv2Ss2 = 1.0 / (2.0 * sigmaS * sigmaS);
+        for (int dy = -rad; dy <= rad; dy = dy + 1) {
+            for (int dx = -rad; dx <= rad; dx = dx + 1) {
+                spatial[(dy + rad) * kdim + (dx + rad)] =
+                    Math.Exp(-((double)(dx * dx + dy * dy)) * inv2Ss2);
+            }
+        }
+
+        PsSurfaceBlurCtx sctx = new PsSurfaceBlurCtx(pixels, src, selMask, rangeLut, spatial, w, h, rad, kdim, count);
+        PsKernelMath.ParallelFor(h, 16, sctx.RunRows);
+        return 0;
+    }
+}

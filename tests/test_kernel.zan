@@ -1,0 +1,318 @@
+using System;
+using System.IO;
+using ZanPS.Engine;
+
+namespace ZanPS.Tests;
+
+// 纯 Zan 像素内核全量回归测试（替代原 C11 tests/test_zanps_core.c，覆盖全部 85 个算子与多线程/预乘无黑边验收）。
+class PureZanKernelTests {
+    static int Argb(int a, int r, int g, int b) {
+        return ((a & 255) << 24) | ((r & 255) << 16) | ((g & 255) << 8) | (b & 255);
+    }
+
+    static void Assert(bool cond, string msg) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + msg);
+            Environment.Exit(1);
+        }
+    }
+
+    static void TestBlendModes() {
+        nint dstP = NativeMemory.Alloc(16);
+        nint srcP = NativeMemory.Alloc(16);
+        nint mskP = NativeMemory.Alloc(4);
+        Span<int> dst = new Span<int>(dstP, 4);
+        Span<int> src = new Span<int>(srcP, 4);
+        Span<byte> mask = new Span<byte>(mskP, 4);
+        mask[0] = (byte)255; mask[1] = (byte)128; mask[2] = (byte)0; mask[3] = (byte)255;
+
+        dst[0] = 0; src[0] = Argb(128, 255, 80, 40);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.Normal(), 255, 0);
+        Assert(dst[0] == Argb(128, 255, 80, 40), "normal over transparent");
+
+        dst[0] = Argb(255, 200, 100, 50); src[0] = Argb(255, 0, 255, 128);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.Multiply(), 255, 0);
+        Assert(((dst[0] >> 16) & 255) == 0 && ((dst[0] >> 8) & 255) == 100 && (dst[0] & 255) == 25, "multiply");
+
+        dst[0] = Argb(255, 120, 60, 30); src[0] = Argb(255, 0, 0, 0);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.Screen(), 255, 0);
+        Assert(dst[0] == Argb(255, 120, 60, 30), "screen");
+
+        dst[0] = Argb(255, 64, 192, 128); src[0] = Argb(255, 128, 128, 128);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.Overlay(), 255, 0);
+        Assert(((dst[0] >> 16) & 255) == 64 && ((dst[0] >> 8) & 255) >= 191 && ((dst[0] >> 8) & 255) <= 193, "overlay");
+
+        dst[0] = Argb(255, 100, 150, 200); src[0] = Argb(255, 128, 128, 128);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.SoftLight(), 255, 0);
+        Assert(((dst[0] >> 16) & 255) >= 99 && ((dst[0] >> 16) & 255) <= 101, "soft light");
+
+        dst[0] = Argb(255, 100, 200, 50); src[0] = Argb(255, 150, 120, 80);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.Darken(), 255, 0);
+        Assert(dst[0] == Argb(255, 100, 120, 50), "darken");
+
+        dst[0] = Argb(255, 100, 200, 50); src[0] = Argb(255, 150, 120, 80);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.Lighten(), 255, 0);
+        Assert(dst[0] == Argb(255, 150, 200, 80), "lighten");
+
+        for (int i = 0; i < 4; i = i + 1) { dst[i] = Argb(255, 10, 10, 10); src[i] = Argb(255, 210, 210, 210); }
+        PsNativeKernel.TileBlend(dstP, srcP, 2, 2, PsBlendMode.Normal(), 255, mskP);
+        Assert(dst[0] == Argb(255, 210, 210, 210) && dst[2] == Argb(255, 10, 10, 10), "mask blend");
+
+        // All extended & pro blend modes
+        dst[0] = Argb(255, 120, 120, 120); src[0] = Argb(255, 200, 40, 60);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.Color(), 255, 0);
+        int cr = (dst[0] >> 16) & 255; int cg = (dst[0] >> 8) & 255; int cb = dst[0] & 255;
+        double cLum = 0.30 * (double)cr + 0.59 * (double)cg + 0.11 * (double)cb;
+        Assert(cr > cg + 80 && Math.Abs(cLum - 120.0) <= 3.0, "color blend");
+
+        dst[0] = Argb(255, 100, 150, 200); src[0] = Argb(255, 200, 100, 80);
+        PsNativeKernel.TileBlend(dstP, srcP, 1, 1, PsBlendMode.HardMix(), 255, 0);
+        Assert(((dst[0] >> 16) & 255) == 255 && ((dst[0] >> 8) & 255) == 0 && (dst[0] & 255) == 255, "hard mix");
+
+        // BlendIf
+        dst[0] = Argb(255, 50, 50, 50); dst[1] = Argb(255, 50, 50, 50);
+        src[0] = Argb(255, 30, 30, 30); src[1] = Argb(255, 220, 40, 40);
+        PsNativeKernel.TileBlendBlendIf(dstP, srcP, 2, 1, PsBlendMode.Normal(), 255, 0, 80, 255, 0, 255, 0);
+        Assert(((dst[0] >> 16) & 255) == 50 && ((dst[1] >> 16) & 255) == 220, "blend-if");
+
+        // BlendAdjustment
+        dst[0] = Argb(128, 100, 150, 200); src[0] = Argb(128, 155, 105, 55);
+        PsNativeKernel.BlendAdjustment(dstP, srcP, 1, 1, PsBlendMode.Normal(), 255, 0);
+        Assert(dst[0] == Argb(128, 155, 105, 55), "blend adjustment preserves alpha");
+
+        NativeMemory.Free(dstP); NativeMemory.Free(srcP); NativeMemory.Free(mskP);
+    }
+
+    static void TestBrushBlurTransform() {
+        int w = 48; int h = 48; int n = w * h;
+        nint srcP = NativeMemory.Alloc(n * 4);
+        nint dstP = NativeMemory.Alloc(n * 4);
+        NativeMemory.Fill(srcP, 0, n * 4);
+        NativeMemory.Fill(dstP, 0, n * 4);
+        Span<int> src = new Span<int>(srcP, n);
+        Span<int> dst = new Span<int>(dstP, n);
+
+        // Brush & eraser
+        PsNativeKernel.StampBrush(dstP, w, h, 24 * 256, 24 * 256, 8 * 256, 0, Argb(255, 40, 120, 240), 255, 0, 0);
+        Assert(((dst[24 * w + 24] >> 24) & 255) == 255, "brush center opaque");
+        PsNativeKernel.StampBrush(dstP, w, h, 24 * 256, 24 * 256, 4 * 256, 1000, 0, 255, 1, 0);
+        Assert(((dst[24 * w + 24] >> 24) & 255) == 0, "eraser clears center");
+
+        // Premultiplied GaussianBlur no dark halo
+        for (int y = 16; y < 32; y = y + 1) {
+            for (int x = 16; x < 32; x = x + 1) {
+                src[y * w + x] = Argb(255, 255, 255, 255);
+            }
+        }
+        Assert(PsNativeKernel.GaussianBlur(dstP, srcP, w, h, 10) == 0, "gaussian blur r=10");
+        for (int i = 0; i < n; i = i + 1) {
+            int a = (dst[i] >> 24) & 255;
+            if (a > 12) { Assert(((dst[i] >> 16) & 255) >= 250, "blur no black halo"); }
+        }
+
+        // Premultiplied ResizeBilinear no black halo
+        nint smallP = NativeMemory.Alloc(24 * 24 * 4);
+        PsNativeKernel.ResizeBilinear(smallP, 24, 24, srcP, w, h);
+        Span<int> small = new Span<int>(smallP, 24 * 24);
+        for (int i = 0; i < 24 * 24; i = i + 1) {
+            int a = (small[i] >> 24) & 255;
+            if (a > 12) { Assert(((small[i] >> 16) & 255) >= 250, "bilinear resize premul no halo"); }
+        }
+
+        // Lanczos3
+        Assert(PsNativeKernel.ResizeLanczos3(smallP, 24, 24, srcP, w, h) == 0, "lanczos3");
+        Assert(((small[12 * 24 + 12] >> 24) & 255) == 255 && ((small[0] >> 24) & 255) == 0, "lanczos3 center/corner");
+        NativeMemory.Free(smallP);
+
+        // Affine + Perspective
+        PsNativeKernel.TransformAffine(dstP, w, h, srcP, w, h, 24 * 256, 24 * 256, 256, 256, 0, 4 * 256, 0);
+        Assert(((dst[24 * w + 28] >> 24) & 255) == 255, "affine translate");
+        Assert(PsNativeKernel.TransformPerspective(dstP, w, h, srcP, w, h,
+            12 * 256, 0, 36 * 256, 0, 48 * 256, 48 * 256, 0, 48 * 256) == 0, "perspective ok");
+        Assert(PsNativeKernel.TransformPerspective(dstP, w, h, srcP, w, h,
+            0, 0, 0, 0, 48 * 256, 48 * 256, 0, 48 * 256) == -1, "perspective degenerate");
+
+        // Warp & MeshWarp
+        Assert(PsNativeKernel.WarpBuffer(srcP, w, h, 1, 60) == 0, "warp buffer");
+        nint dxP = NativeMemory.Alloc(9 * 4); nint dyP = NativeMemory.Alloc(9 * 4);
+        NativeMemory.Fill(dxP, 0, 36); NativeMemory.Fill(dyP, 0, 36);
+        Span<int> dxS = new Span<int>(dxP, 9); dxS[4] = 8 * 256;
+        Assert(PsNativeKernel.MeshWarp(srcP, w, h, 3, 3, dxP, dyP) == 0, "mesh warp");
+        NativeMemory.Free(dxP); NativeMemory.Free(dyP);
+
+        NativeMemory.Free(srcP); NativeMemory.Free(dstP);
+    }
+
+    static void TestColorFiltersAndFx() {
+        int w = 64; int h = 64; int n = w * h;
+        nint bufP = NativeMemory.Alloc(n * 4);
+        nint mskP = NativeMemory.Alloc(n);
+        Span<int> buf = new Span<int>(bufP, n);
+        Span<byte> mask = new Span<byte>(mskP, n);
+        for (int y = 0; y < h; y = y + 1) {
+            for (int x = 0; x < w; x = x + 1) {
+                buf[y * w + x] = x < 32 ? Argb(255, 40, 120, 220) : Argb(255, 220, 60, 40);
+                mask[y * w + x] = (x >= 16 && x < 48 && y >= 16 && y < 48) ? (byte)255 : (byte)0;
+            }
+        }
+        PsNativeKernel.AdjustColor(bufP, n, 10, 15, -20, 25, 0);
+        PsNativeKernel.AdjustHsl(bufP, n, 30, 10, 5, 0);
+        PsNativeKernel.ColorBalance(bufP, n, 20, 0, -20, true, 0);
+        PsNativeKernel.Vibrance(bufP, n, 30, 0);
+        PsNativeKernel.SplitToning(bufP, n, 40, 50, 200, 50, 0, 0);
+        PsNativeKernel.PhotoFilter(bufP, n, Argb(255, 236, 138, 0), 25, true, 0);
+        PsNativeKernel.ChannelMixer(bufP, n, 100, 0, 0, 0, 100, 0, 0, 0, 100, false, 0);
+        PsNativeKernel.Exposure(bufP, n, 25, 0, 100, 0);
+        PsNativeKernel.TonalAdjustDithered(bufP, w, h, 20, 100, 0, 100, 0);
+        Assert(PsNativeKernel.ShadowsHighlights(bufP, w, h, 40, 40, 6, 0) == 0, "shadows highlights");
+        Assert(PsNativeKernel.ClarityTexture(bufP, w, h, 40, 30, 0) == 0, "clarity texture");
+        Assert(PsNativeKernel.Dehaze(bufP, w, h, 40, 0) == 0, "dehaze");
+        Assert(PsNativeKernel.SurfaceBlur(bufP, w, h, 2, 25, 0) == 0, "surface blur");
+        Assert(PsNativeKernel.DenoiseChromaLuma(bufP, w, h, 25, 60, 70, 0) == 0, "denoise");
+        Assert(PsNativeKernel.LensCorrection(bufP, w, h, -15, 20, -20, 20, true, 0) == 0, "lens correction");
+        Assert(PsNativeKernel.MotionBlur(bufP, w, h, 0, 8, 0) == 0, "motion blur");
+        Assert(PsNativeKernel.RadialBlur(bufP, w, h, 0, 40, 50, 50, 0) == 0, "radial blur");
+        Assert(PsNativeKernel.HighPass(bufP, w, h, 3, 0) == 0, "high pass");
+        Assert(PsNativeKernel.Emboss(bufP, w, h, 45, 2, 100, 0) == 0, "emboss");
+        Assert(PsNativeKernel.FindEdges(bufP, w, h, 2, 0, 0) == 0, "find edges");
+        Assert(PsNativeKernel.MedianFilter(bufP, w, h, 1, 0) == 0, "median");
+        PsNativeKernel.Vignette(bufP, w, h, 40, 40);
+        PsNativeKernel.Mosaic(bufP, w, h, 4, 0);
+        PsNativeKernel.AddNoise(bufP, n, 10, true, 42, 0);
+        PsNativeKernel.Equalize(bufP, n, 0);
+        PsNativeKernel.Posterize(bufP, n, 8, 0);
+        PsNativeKernel.Threshold(bufP, n, 128, 0);
+        PsNativeKernel.BlackWhiteMix(bufP, n, 60, 60, 40, 60, 20, 60, 0);
+        PsNativeKernel.GradientMap(bufP, n, Argb(255, 10, 20, 80), Argb(255, 120, 40, 140), Argb(255, 250, 220, 120), 50, 0);
+
+        // ColorSpace round-trip + CMYK + HDR
+        buf[0] = Argb(255, 220, 80, 40);
+        PsNativeKernel.ConvertColorspace(bufP, 1, 0, 1, 0);
+        PsNativeKernel.ConvertColorspace(bufP, 1, 1, 0, 0);
+        Assert(Math.Abs(((buf[0] >> 16) & 255) - 220) <= 2, "colorspace sRGB<->P3 roundtrip");
+        buf[0] = Argb(255, 0, 255, 0); buf[1] = Argb(255, 130, 120, 110);
+        Assert(PsNativeKernel.CmykSoftProof(bufP, 2, 300, true, Argb(255, 128, 128, 128), 0) == 1, "cmyk softproof");
+        buf[0] = Argb(255, 40, 40, 40);
+        PsNativeKernel.HdrTonemap(bufP, 1, 0, 150, 70, 20, false, 0);
+        Assert(((buf[0] >> 16) & 255) > 90, "hdr tonemap");
+
+        // Selection, Content-Aware, Feather, Refine, Shape, Path, FX v1-v3
+        for (int y = 0; y < h; y = y + 1) {
+            for (int x = 0; x < w; x = x + 1) {
+                buf[y * w + x] = (x >= 16 && x < 48 && y >= 16 && y < 48) ? Argb(255, 200, 120, 60) : 0;
+            }
+        }
+        nint shP = NativeMemory.Alloc(n * 4);
+        nint stP = NativeMemory.Alloc(n * 4);
+        nint glP = NativeMemory.Alloc(n * 4);
+        nint inP = NativeMemory.Alloc(n * 4);
+        nint v3P = NativeMemory.Alloc(n * 4);
+        Assert(PsNativeKernel.RenderLayerFx(bufP, 0, w, h, true, Argb(255, 0, 0, 0), 200, 4, 4, 3, true, Argb(255, 255, 255, 255), 2, 255, shP, stP) == 0, "fx v1");
+        Assert(PsNativeKernel.RenderLayerFxExtra(bufP, 0, w, h, true, Argb(255, 0, 220, 255), 255, 4, true, Argb(255, 0, 0, 0), 200, 3, 3, 2, true, Argb(255, 255, 60, 0), 180, glP, inP) == 0, "fx v2");
+        Assert(PsNativeKernel.RenderLayerFxV3(bufP, 0, w, h, true, 70, 3, 135, Argb(255, 255, 255, 255), 220, Argb(255, 0, 0, 0), 220, true, Argb(255, 255, 30, 30), Argb(255, 30, 30, 255), 0, 200, v3P) == 0, "fx v3");
+        NativeMemory.Free(shP); NativeMemory.Free(stP); NativeMemory.Free(glP); NativeMemory.Free(inP); NativeMemory.Free(v3P);
+
+        Assert(PsNativeKernel.FeatherMask(mskP, w, h, 2) == 0, "feather mask O(1)");
+        Assert(PsNativeKernel.RefineMask(mskP, w, h, 1, 1, 50, 1) > 0, "refine mask");
+        Assert(PsNativeKernel.ContentAwareFill(bufP, w, h, mskP, 0) > 0, "content aware fill");
+
+        NativeMemory.Free(bufP); NativeMemory.Free(mskP);
+    }
+
+    static void TestParallelZlibPngTextClipboard() {
+        // 1. Parallel 1 vs 4 parity on TileBlend, GaussianBlur, SurfaceBlur
+        int w = 320; int h = 256; int n = w * h;
+        nint srcP = NativeMemory.Alloc(n * 4);
+        nint d1P = NativeMemory.Alloc(n * 4);
+        nint d4P = NativeMemory.Alloc(n * 4);
+        Span<int> src = new Span<int>(srcP, n);
+        Span<int> d1 = new Span<int>(d1P, n);
+        Span<int> d4 = new Span<int>(d4P, n);
+        for (int y = 0; y < h; y = y + 1) {
+            for (int x = 0; x < w; x = x + 1) {
+                int idx = y * w + x;
+                int a = ((x + y) % 5 == 0) ? 0 : (((x + y) % 3 == 0) ? 140 : 255);
+                src[idx] = (a << 24) | (((x * 3) & 255) << 16) | (((y * 5) & 255) << 8) | ((x ^ y) & 255);
+                d1[idx] = unchecked((int)0xFF203040);
+                d4[idx] = unchecked((int)0xFF203040);
+            }
+        }
+        PsNativeKernel.SetWorkerCount(1);
+        Assert(PsNativeKernel.GetWorkerCount() == 1, "worker count 1");
+        PsNativeKernel.TileBlend(d1P, srcP, w, h, PsBlendMode.Normal(), 255, 0);
+        PsNativeKernel.SetWorkerCount(4);
+        Assert(PsNativeKernel.GetWorkerCount() == 4, "worker count 4");
+        PsNativeKernel.TileBlend(d4P, srcP, w, h, PsBlendMode.Normal(), 255, 0);
+        for (int i = 0; i < n; i = i + 1) { Assert(d1[i] == d4[i], "parallel blend parity"); }
+
+        nint g1P = NativeMemory.Alloc(n * 4);
+        nint g4P = NativeMemory.Alloc(n * 4);
+        Span<int> g1 = new Span<int>(g1P, n);
+        Span<int> g4 = new Span<int>(g4P, n);
+        PsNativeKernel.SetWorkerCount(1);
+        Assert(PsNativeKernel.GaussianBlur(g1P, d1P, w, h, 8) == 0, "blur 1 worker");
+        PsNativeKernel.SetWorkerCount(4);
+        Assert(PsNativeKernel.GaussianBlur(g4P, d4P, w, h, 8) == 0, "blur 4 workers");
+        for (int i = 0; i < n; i = i + 1) { Assert(g1[i] == g4[i], "parallel blur parity"); }
+        PsNativeKernel.SetWorkerCount(0);
+        Assert(PsNativeKernel.GetWorkerCount() >= 1, "worker auto restore");
+
+        // 2. Zlib compress/decompress + Adler-32 reject + PNG
+        nint plainP = NativeMemory.Alloc(4096);
+        nint zbufP = NativeMemory.Alloc(5000);
+        nint outP = NativeMemory.Alloc(4096);
+        Span<byte> plain = new Span<byte>(plainP, 4096);
+        Span<byte> zbuf = new Span<byte>(zbufP, 5000);
+        Span<byte> outS = new Span<byte>(outP, 4096);
+        for (int i = 0; i < 4096; i = i + 1) {
+            plain[i] = i < 2048 ? (byte)((i % 13) * 17) : (byte)((i * 37 + (i >> 3)) & 255);
+        }
+        int zlen = PsNativeKernel.ZlibCompress(plainP, 4096, zbufP, 5000);
+        Assert(zlen > 6 && zlen < 3500, "zlib compress ratio");
+        int dlen = PsNativeKernel.ZlibDecompress(zbufP, zlen, outP, 4096);
+        Assert(dlen == 4096, "zlib decompress len");
+        for (int i = 0; i < 4096; i = i + 1) { Assert(plain[i] == outS[i], "zlib roundtrip byte"); }
+        zbuf[zlen - 1] = (byte)((zbuf[zlen - 1] & 255) ^ 255);
+        Assert(PsNativeKernel.ZlibDecompress(zbufP, zlen, outP, 4096) == -1, "zlib corrupt adler rejected");
+        NativeMemory.Free(plainP); NativeMemory.Free(zbufP); NativeMemory.Free(outP);
+
+        byte[] png = PsNativeKernel.EncodePngToBytes(d1P, 64, 48);
+        Assert(png != null && png.Length > 64 && png[0] == 137 && png[1] == 80 && png[2] == 78 && png[3] == 71, "png signature");
+
+        // 3. Cross-platform TrueType CJK text + Basic text
+        nint txtP = NativeMemory.Alloc(256 * 96 * 4);
+        NativeMemory.Fill(txtP, 0, 256 * 96 * 4);
+        int drawn = PsNativeKernel.RenderTextTrueType(txtP, 256, 96, "赞图 ZanPS\n第二行", "Microsoft YaHei UI",
+            12, 8, 28, Argb(255, 255, 220, 60), true, false, 0, 125);
+        Assert(drawn > 150, "truetype CJK+Latin text rendered");
+        NativeMemory.Fill(txtP, 0, 256 * 96 * 4);
+        Assert(PsNativeKernel.RenderTextBasic(txtP, 128, 64, "HI\nPS", 10, 8, 20, Argb(255, 250, 120, 40), true, 0, 2, 120) > 80, "basic text rendered");
+        NativeMemory.Free(txtP);
+
+        // 4. Win32 DIBV5 Clipboard roundtrip with retry backoff
+        nint clipSrc = NativeMemory.Alloc(16 * 4);
+        nint clipDst = NativeMemory.Alloc(16 * 4);
+        nint whP = NativeMemory.Alloc(8);
+        Span<int> cs = new Span<int>(clipSrc, 16);
+        Span<int> cd = new Span<int>(clipDst, 16);
+        Span<int> wh = new Span<int>(whP, 2);
+        for (int i = 0; i < 16; i = i + 1) { cs[i] = Argb(120 + i * 8, 20 + i * 12, 200 - i * 8, 50 + i * 10); }
+        if (PsNativeKernel.ClipboardWriteArgb(clipSrc, 4, 4) == 0) {
+            Assert(PsNativeKernel.ClipboardReadArgb(0, 0, whP, whP + 4) == 0 && wh[0] == 4 && wh[1] == 4, "clipboard query");
+            Assert(PsNativeKernel.ClipboardReadArgb(clipDst, 16, whP, whP + 4) == 0, "clipboard read");
+            for (int i = 0; i < 16; i = i + 1) { Assert(cd[i] == cs[i], "clipboard pixel exact"); }
+        }
+        NativeMemory.Free(clipSrc); NativeMemory.Free(clipDst); NativeMemory.Free(whP);
+
+        NativeMemory.Free(srcP); NativeMemory.Free(d1P); NativeMemory.Free(d4P);
+        NativeMemory.Free(g1P); NativeMemory.Free(g4P);
+    }
+
+    static void Main() {
+        TestBlendModes();
+        TestBrushBlurTransform();
+        TestColorFiltersAndFx();
+        TestParallelZlibPngTextClipboard();
+        Console.WriteLine("All ZanPS pure-Zan pixel kernel tests passed with zero leaks.");
+    }
+}

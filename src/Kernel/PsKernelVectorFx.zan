@@ -1,0 +1,715 @@
+using System;
+
+namespace ZanPS.Engine;
+
+// 纯 Zan 矢量形状 SDF、三次贝塞尔路径光栅化与图层样式 FX (v1/v2/v3) 渲染算子。
+public class PsKernelVectorFx {
+    private static int ShapeBlendOver(int dst, int srcArgb, double cov) {
+        if (cov <= 0.001) { return dst; }
+        double saRaw = (double)((srcArgb >> 24) & 255) / 255.0;
+        double sa = saRaw * cov;
+        if (sa <= 0.001) { return dst; }
+        if (sa >= 0.998) { return unchecked((int)0xFF000000) | (srcArgb & 0x00FFFFFF); }
+        double sr = (double)((srcArgb >> 16) & 255);
+        double sg = (double)((srcArgb >> 8) & 255);
+        double sb = (double)(srcArgb & 255);
+        double da = (double)((dst >> 24) & 255) / 255.0;
+        double dr = (double)((dst >> 16) & 255);
+        double dg = (double)((dst >> 8) & 255);
+        double db = (double)(dst & 255);
+        double oa = sa + da * (1.0 - sa);
+        if (oa <= 0.0005) { return 0; }
+        double invOa = 1.0 / oa;
+        double orC = (sr * sa + dr * da * (1.0 - sa)) * invOa;
+        double ogC = (sg * sa + dg * da * (1.0 - sa)) * invOa;
+        double obC = (sb * sa + db * da * (1.0 - sa)) * invOa;
+        return (PsKernelMath.Clamp255((int)(oa * 255.0 + 0.5)) << 24)
+             | (PsKernelMath.Clamp255((int)(orC + 0.5)) << 16)
+             | (PsKernelMath.Clamp255((int)(ogC + 0.5)) << 8)
+             | PsKernelMath.Clamp255((int)(obC + 0.5));
+    }
+
+    public static void DrawShape(nint pixelsPtr, int w, int h, int x0, int y0, int x1, int y1,
+                                 int shapeKind, int cornerRadius, int fillArgb, int strokeArgb,
+                                 int strokeWidth, nint selMaskPtr) {
+        if (pixelsPtr == 0 || w <= 0 || h <= 0) { return; }
+        int sw = strokeWidth > 0 ? PsKernelMath.Clamp(strokeWidth, 0, 64) : 0;
+        int pad = (sw / 2) + 3;
+        int rx0 = x0 < x1 ? x0 : x1;
+        int ry0 = y0 < y1 ? y0 : y1;
+        int rx1 = x0 > x1 ? x0 : x1;
+        int ry1 = y0 > y1 ? y0 : y1;
+        int bx0 = rx0 - pad; if (bx0 < 0) { bx0 = 0; }
+        int by0 = ry0 - pad; if (by0 < 0) { by0 = 0; }
+        int bx1 = rx1 + pad; if (bx1 >= w) { bx1 = w - 1; }
+        int by1 = ry1 + pad; if (by1 >= h) { by1 = h - 1; }
+        if (bx1 < bx0 || by1 < by0) { return; }
+
+        double cx = 0.5 * (double)(rx0 + rx1);
+        double cy = 0.5 * (double)(ry0 + ry1);
+        double hw = 0.5 * (double)(rx1 - rx0);
+        double hh = 0.5 * (double)(ry1 - ry0);
+        if (shapeKind != 2 && (hw < 0.5 || hh < 0.5)) { return; }
+
+        double cr = (double)(cornerRadius > 0 ? cornerRadius : 0);
+        double minHalf = hw < hh ? hw : hh;
+        if (cr > minHalf) { cr = minHalf; }
+
+        double segVx = (double)(x1 - x0);
+        double segVy = (double)(y1 - y0);
+        double segLen2 = segVx * segVx + segVy * segVy;
+        double lineHalfW = sw > 0 ? 0.5 * (double)sw : 1.5;
+        int lineCol = ((strokeArgb >> 24) & 255) > 0 ? strokeArgb : fillArgb;
+        bool hasFill = ((fillArgb >> 24) & 255) > 0;
+        bool hasStroke = sw > 0 && ((strokeArgb >> 24) & 255) > 0;
+
+        int total = w * h;
+        Span<int> pixels = new Span<int>(pixelsPtr, total);
+        bool hasMask = selMaskPtr != 0;
+        Span<byte> selMask = hasMask ? new Span<byte>(selMaskPtr, total) : new Span<byte>(pixelsPtr, 0);
+
+        for (int py = by0; py <= by1; py = py + 1) {
+            int row = py * w;
+            double pyf = (double)py + 0.5;
+            for (int px = bx0; px <= bx1; px = px + 1) {
+                int idx = row + px;
+                double mCov = 1.0;
+                if (hasMask) {
+                    int mv = selMask[idx] & 255;
+                    if (mv == 0) { continue; }
+                    mCov = (double)mv / 255.0;
+                }
+                double pxf = (double)px + 0.5;
+                if (shapeKind == 2) {
+                    double t = 0.0;
+                    if (segLen2 > 1e-6) {
+                        t = PsKernelMath.ClampD(((pxf - (double)x0 - 0.5) * segVx + (pyf - (double)y0 - 0.5) * segVy) / segLen2, 0.0, 1.0);
+                    }
+                    double sx = (double)x0 + 0.5 + t * segVx;
+                    double sy = (double)y0 + 0.5 + t * segVy;
+                    double d = Math.Sqrt((pxf - sx) * (pxf - sx) + (pyf - sy) * (pyf - sy)) - lineHalfW;
+                    double cov = PsKernelMath.ClampD(0.5 - d, 0.0, 1.0);
+                    pixels[idx] = PsKernelVectorFx.ShapeBlendOver(pixels[idx], lineCol, cov * mCov);
+                    continue;
+                }
+
+                double dist = 0.0;
+                if (shapeKind == 1) {
+                    double dx = pxf - (cx + 0.5);
+                    double dy = pyf - (cy + 0.5);
+                    if (Math.Abs(dx) < 1e-6 && Math.Abs(dy) < 1e-6) {
+                        dist = -minHalf;
+                    } else {
+                        double nx = dx / hw;
+                        double ny = dy / hh;
+                        double f = nx * nx + ny * ny - 1.0;
+                        double gx = 2.0 * dx / (hw * hw);
+                        double gy = 2.0 * dy / (hh * hh);
+                        double g = Math.Sqrt(gx * gx + gy * gy);
+                        dist = f / (g > 1e-6 ? g : 1e-6);
+                    }
+                } else {
+                    double dx = Math.Abs(pxf - (cx + 0.5)) - (hw - cr);
+                    double dy = Math.Abs(pyf - (cy + 0.5)) - (hh - cr);
+                    double ox = dx > 0.0 ? dx : 0.0;
+                    double oy = dy > 0.0 ? dy : 0.0;
+                    double inside = dx > dy ? dx : dy;
+                    if (inside > 0.0) { inside = 0.0; }
+                    dist = inside + Math.Sqrt(ox * ox + oy * oy) - cr;
+                }
+
+                int outPx = pixels[idx];
+                if (hasFill) {
+                    double fcov = PsKernelMath.ClampD(0.5 - dist, 0.0, 1.0);
+                    outPx = PsKernelVectorFx.ShapeBlendOver(outPx, fillArgb, fcov * mCov);
+                }
+                if (hasStroke) {
+                    double ds = Math.Abs(dist) - 0.5 * (double)sw;
+                    double scov = PsKernelMath.ClampD(0.5 - ds, 0.0, 1.0);
+                    outPx = PsKernelVectorFx.ShapeBlendOver(outPx, strokeArgb, scov * mCov);
+                }
+                pixels[idx] = outPx;
+            }
+        }
+    }
+
+    public static int PathRasterize(nint pixelsPtr, nint outMaskPtr, int w, int h,
+                                    nint axQ8Ptr, nint ayQ8Ptr, nint inxQ8Ptr, nint inyQ8Ptr,
+                                    nint outxQ8Ptr, nint outyQ8Ptr, int anchorCount,
+                                    int closed, int opMode, int colorArgb,
+                                    int strokeWidth, nint selMaskPtr) {
+        if (w <= 0 || h <= 0 || axQ8Ptr == 0 || ayQ8Ptr == 0 || anchorCount < 2) { return -1; }
+        if (opMode == 0 && outMaskPtr == 0) { return -1; }
+        if ((opMode == 1 || opMode == 2) && pixelsPtr == 0) { return -1; }
+
+        Span<int> axQ8 = new Span<int>(axQ8Ptr, anchorCount);
+        Span<int> ayQ8 = new Span<int>(ayQ8Ptr, anchorCount);
+        bool hasIn = inxQ8Ptr != 0 && inyQ8Ptr != 0;
+        bool hasOut = outxQ8Ptr != 0 && outyQ8Ptr != 0;
+        Span<int> inxQ8 = hasIn ? new Span<int>(inxQ8Ptr, anchorCount) : axQ8;
+        Span<int> inyQ8 = hasIn ? new Span<int>(inyQ8Ptr, anchorCount) : ayQ8;
+        Span<int> outxQ8 = hasOut ? new Span<int>(outxQ8Ptr, anchorCount) : axQ8;
+        Span<int> outyQ8 = hasOut ? new Span<int>(outyQ8Ptr, anchorCount) : ayQ8;
+
+        int segCount = closed != 0 ? anchorCount : (anchorCount - 1);
+        int subdiv = 24;
+        int maxPts = segCount * subdiv + 2;
+        double[] px = new double[maxPts];
+        double[] py = new double[maxPts];
+
+        int npts = 0;
+        px[0] = (double)axQ8[0] / 256.0;
+        py[0] = (double)ayQ8[0] / 256.0;
+        npts = 1;
+
+        for (int s = 0; s < segCount; s = s + 1) {
+            int i0 = s;
+            int i1 = (s + 1) % anchorCount;
+            double x0 = (double)axQ8[i0] / 256.0;
+            double y0 = (double)ayQ8[i0] / 256.0;
+            double x1 = hasOut ? ((double)outxQ8[i0] / 256.0) : x0;
+            double y1 = hasOut ? ((double)outyQ8[i0] / 256.0) : y0;
+            double x2 = hasIn ? ((double)inxQ8[i1] / 256.0) : ((double)axQ8[i1] / 256.0);
+            double y2 = hasIn ? ((double)inyQ8[i1] / 256.0) : ((double)ayQ8[i1] / 256.0);
+            double x3 = (double)axQ8[i1] / 256.0;
+            double y3 = (double)ayQ8[i1] / 256.0;
+
+            bool isLine = Math.Abs(x1 - x0) < 1e-4 && Math.Abs(y1 - y0) < 1e-4
+                       && Math.Abs(x2 - x3) < 1e-4 && Math.Abs(y2 - y3) < 1e-4;
+            int steps = isLine ? 1 : subdiv;
+            for (int k = 1; k <= steps; k = k + 1) {
+                double t = (double)k / (double)steps;
+                double u = 1.0 - t;
+                double b0 = u * u * u;
+                double b1 = 3.0 * u * u * t;
+                double b2 = 3.0 * u * t * t;
+                double b3 = t * t * t;
+                px[npts] = b0 * x0 + b1 * x1 + b2 * x2 + b3 * x3;
+                py[npts] = b0 * y0 + b1 * y1 + b2 * y2 + b3 * y3;
+                npts = npts + 1;
+            }
+        }
+
+        double minX = px[0]; double maxX = px[0]; double minY = py[0]; double maxY = py[0];
+        for (int i = 1; i < npts; i = i + 1) {
+            if (px[i] < minX) { minX = px[i]; }
+            if (px[i] > maxX) { maxX = px[i]; }
+            if (py[i] < minY) { minY = py[i]; }
+            if (py[i] > maxY) { maxY = py[i]; }
+        }
+
+        int sw = strokeWidth > 0 ? PsKernelMath.Clamp(strokeWidth, 1, 64) : 2;
+        int pad = opMode == 2 ? (sw / 2 + 3) : 2;
+        int bx0 = (int)Math.Floor(minX) - pad; if (bx0 < 0) { bx0 = 0; }
+        int by0 = (int)Math.Floor(minY) - pad; if (by0 < 0) { by0 = 0; }
+        int bx1 = (int)Math.Ceiling(maxX) + pad; if (bx1 >= w) { bx1 = w - 1; }
+        int by1 = (int)Math.Ceiling(maxY) + pad; if (by1 >= h) { by1 = h - 1; }
+
+        int total = w * h;
+        int resultCnt = 0;
+        if (opMode == 0) {
+            NativeMemory.Fill(outMaskPtr, 0, total);
+        }
+
+        bool hasMask = selMaskPtr != 0;
+        Span<byte> selMask = hasMask ? new Span<byte>(selMaskPtr, total) : new Span<byte>(axQ8Ptr, 0);
+
+        if (opMode == 2) {
+            Span<int> pixels = new Span<int>(pixelsPtr, total);
+            double halfW = 0.5 * (double)sw;
+            int numEdges = npts - 1;
+            for (int iy = by0; iy <= by1; iy = iy + 1) {
+                double cy = (double)iy + 0.5;
+                int row = iy * w;
+                for (int ix = bx0; ix <= bx1; ix = ix + 1) {
+                    int idx = row + ix;
+                    double mCov = 1.0;
+                    if (hasMask) {
+                        int mv = selMask[idx] & 255;
+                        if (mv == 0) { continue; }
+                        mCov = (double)mv / 255.0;
+                    }
+                    double cx = (double)ix + 0.5;
+                    double minD2 = 1e18;
+                    for (int e = 0; e < numEdges; e = e + 1) {
+                        double ex0 = px[e]; double ey0 = py[e];
+                        double vx = px[e + 1] - ex0; double vy = py[e + 1] - ey0;
+                        double len2 = vx * vx + vy * vy;
+                        double t = 0.0;
+                        if (len2 > 1e-8) {
+                            t = PsKernelMath.ClampD(((cx - ex0) * vx + (cy - ey0) * vy) / len2, 0.0, 1.0);
+                        }
+                        double dx = cx - (ex0 + t * vx);
+                        double dy = cy - (ey0 + t * vy);
+                        double d2 = dx * dx + dy * dy;
+                        if (d2 < minD2) { minD2 = d2; }
+                    }
+                    double d = Math.Sqrt(minD2) - halfW;
+                    double cov = 0.5 - d;
+                    if (cov <= 0.0) { continue; }
+                    if (cov > 1.0) { cov = 1.0; }
+                    pixels[idx] = PsKernelVectorFx.ShapeBlendOver(pixels[idx], colorArgb, cov * mCov);
+                    resultCnt = resultCnt + 1;
+                }
+            }
+            return resultCnt;
+        }
+
+        int polyN = closed != 0 ? (npts - 1) : npts;
+        if (polyN >= 3 && bx1 >= bx0 && by1 >= by0) {
+            int bw = bx1 - bx0 + 1;
+            int[] xnodes = new int[polyN + 2];
+            byte[] rowCov = new byte[bw];
+            Span<byte> outMask = opMode == 0 ? new Span<byte>(outMaskPtr, total) : new Span<byte>(axQ8Ptr, 0);
+            Span<int> pixels = opMode != 0 ? new Span<int>(pixelsPtr, total) : new Span<int>(axQ8Ptr, 0);
+
+            for (int iy = by0; iy <= by1; iy = iy + 1) {
+                for (int lx = 0; lx < bw; lx = lx + 1) { rowCov[lx] = (byte)0; }
+                for (int sy = 0; sy < 4; sy = sy + 1) {
+                    double scanY = (double)iy + ((double)sy + 0.5) * 0.25;
+                    int nn = 0;
+                    for (int i = 0; i < polyN; i = i + 1) {
+                        int j = (i + 1) % polyN;
+                        double ey0 = py[i]; double ey1 = py[j];
+                        if ((ey0 <= scanY && ey1 > scanY) || (ey1 <= scanY && ey0 > scanY)) {
+                            double xHit = px[i] + (scanY - ey0) / (ey1 - ey0) * (px[j] - px[i]);
+                            xnodes[nn] = (int)Math.Floor(xHit * 4.0 + 0.5);
+                            nn = nn + 1;
+                        }
+                    }
+                    for (int a = 1; a < nn; a = a + 1) {
+                        int key = xnodes[a];
+                        int b = a - 1;
+                        while (b >= 0 && xnodes[b] > key) {
+                            xnodes[b + 1] = xnodes[b];
+                            b = b - 1;
+                        }
+                        xnodes[b + 1] = key;
+                    }
+                    for (int k = 0; k + 1 < nn; k = k + 2) {
+                        int sx0 = xnodes[k];
+                        int sx1 = xnodes[k + 1];
+                        int minSx = bx0 * 4;
+                        int maxSx = (bx1 + 1) * 4;
+                        if (sx0 < minSx) { sx0 = minSx; }
+                        if (sx1 > maxSx) { sx1 = maxSx; }
+                        for (int sx = sx0; sx < sx1; sx = sx + 1) {
+                            int slot = (sx >> 2) - bx0;
+                            rowCov[slot] = (byte)((rowCov[slot] & 255) + 1);
+                        }
+                    }
+                }
+                int row = iy * w;
+                for (int lx = 0; lx < bw; lx = lx + 1) {
+                    int hits = rowCov[lx] & 255;
+                    if (hits == 0) { continue; }
+                    if (hits > 16) { hits = 16; }
+                    int idx = row + (bx0 + lx);
+                    if (opMode == 0) {
+                        outMask[idx] = (byte)((hits * 255 + 8) / 16);
+                        resultCnt = resultCnt + 1;
+                    } else {
+                        double mCov = 1.0;
+                        if (hasMask) {
+                            int mv = selMask[idx] & 255;
+                            if (mv == 0) { continue; }
+                            mCov = (double)mv / 255.0;
+                        }
+                        double cov = ((double)hits / 16.0) * mCov;
+                        pixels[idx] = PsKernelVectorFx.ShapeBlendOver(pixels[idx], colorArgb, cov);
+                        resultCnt = resultCnt + 1;
+                    }
+                }
+            }
+        }
+        return resultCnt;
+    }
+
+    private static void BoxBlurU8ZeroPad(byte[] data, byte[] tmp, int w, int h, int radius) {
+        int rad = PsKernelMath.Clamp(radius, 0, 48);
+        if (rad <= 0) { return; }
+        int win = rad * 2 + 1;
+        for (int pass = 0; pass < 3; pass = pass + 1) {
+            for (int y = 0; y < h; y = y + 1) {
+                int row = y * w;
+                int sum = 0;
+                for (int k = 0; k <= rad && k < w; k = k + 1) {
+                    sum = sum + (data[row + k] & 255);
+                }
+                for (int x = 0; x < w; x = x + 1) {
+                    tmp[row + x] = (byte)((sum + (win >> 1)) / win);
+                    int outX = x - rad;
+                    int inX = x + rad + 1;
+                    if (outX >= 0) { sum = sum - (data[row + outX] & 255); }
+                    if (inX < w) { sum = sum + (data[row + inX] & 255); }
+                }
+            }
+            for (int x = 0; x < w; x = x + 1) {
+                int sum = 0;
+                for (int k = 0; k <= rad && k < h; k = k + 1) {
+                    sum = sum + (tmp[k * w + x] & 255);
+                }
+                for (int y = 0; y < h; y = y + 1) {
+                    data[y * w + x] = (byte)((sum + (win >> 1)) / win);
+                    int outY = y - rad;
+                    int inY = y + rad + 1;
+                    if (outY >= 0) { sum = sum - (tmp[outY * w + x] & 255); }
+                    if (inY < h) { sum = sum + (tmp[inY * w + x] & 255); }
+                }
+            }
+        }
+    }
+
+    public static int RenderLayerFx(
+        nint layerArgbPtr, nint layerMaskPtr, int w, int h,
+        bool shadowEn, int shadowColor, int shadowOp255, int offX, int offY, int shadowBlur,
+        bool strokeEn, int strokeColor, int strokeSize, int strokeOp255,
+        nint outShadowPtr, nint outStrokePtr) {
+        if (layerArgbPtr == 0 || w <= 0 || h <= 0) { return -1; }
+        int n = w * h;
+        Span<int> layerArgb = new Span<int>(layerArgbPtr, n);
+        bool hasMask = layerMaskPtr != 0;
+        Span<byte> layerMask = hasMask ? new Span<byte>(layerMaskPtr, n) : new Span<byte>(layerArgbPtr, 0);
+
+        byte[] effA = new byte[n];
+        for (int i = 0; i < n; i = i + 1) {
+            int a = (layerArgb[i] >> 24) & 255;
+            if (hasMask) { a = PsKernelMath.Div255(a * (layerMask[i] & 255)); }
+            effA[i] = (byte)a;
+        }
+
+        if (shadowEn && outShadowPtr != 0) {
+            int op = PsKernelMath.Clamp255(shadowOp255);
+            int blurR = PsKernelMath.Clamp(shadowBlur, 0, 48);
+            int shRgb = shadowColor & 0x00FFFFFF;
+            byte[] shA = new byte[n];
+            byte[] tmp = new byte[n];
+            for (int y = 0; y < h; y = y + 1) {
+                int sy = y - offY;
+                if (sy < 0 || sy >= h) { continue; }
+                int drow = y * w;
+                int srow = sy * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    int sx = x - offX;
+                    if (sx >= 0 && sx < w) {
+                        shA[drow + x] = effA[srow + sx];
+                    }
+                }
+            }
+            if (blurR > 0) {
+                PsKernelVectorFx.BoxBlurU8ZeroPad(shA, tmp, w, h, blurR);
+            }
+            Span<int> outSh = new Span<int>(outShadowPtr, n);
+            for (int i = 0; i < n; i = i + 1) {
+                int a = PsKernelMath.Div255((shA[i] & 255) * op);
+                outSh[i] = a > 0 ? ((a << 24) | shRgb) : 0;
+            }
+        }
+
+        if (strokeEn && outStrokePtr != 0) {
+            int op = PsKernelMath.Clamp255(strokeOp255);
+            int sz = PsKernelMath.Clamp(strokeSize, 1, 24);
+            int limit = sz * 3;
+            int inf = 1000000;
+            int stRgb = strokeColor & 0x00FFFFFF;
+            int[] dist = new int[n];
+            for (int i = 0; i < n; i = i + 1) {
+                dist[i] = (effA[i] & 255) >= 128 ? 0 : inf;
+            }
+            for (int y = 0; y < h; y = y + 1) {
+                int row = y * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    int d = dist[row + x];
+                    if (d == 0) { continue; }
+                    if (x > 0) { int v = dist[row + x - 1] + 3; if (v < d) { d = v; } }
+                    if (y > 0) {
+                        int prow = (y - 1) * w;
+                        int v = dist[prow + x] + 3; if (v < d) { d = v; }
+                        if (x > 0) { int vd = dist[prow + x - 1] + 4; if (vd < d) { d = vd; } }
+                        if (x + 1 < w) { int vd = dist[prow + x + 1] + 4; if (vd < d) { d = vd; } }
+                    }
+                    dist[row + x] = d;
+                }
+            }
+            for (int y = h - 1; y >= 0; y = y - 1) {
+                int row = y * w;
+                for (int x = w - 1; x >= 0; x = x - 1) {
+                    int d = dist[row + x];
+                    if (d == 0) { continue; }
+                    if (x + 1 < w) { int v = dist[row + x + 1] + 3; if (v < d) { d = v; } }
+                    if (y + 1 < h) {
+                        int nrow = (y + 1) * w;
+                        int v = dist[nrow + x] + 3; if (v < d) { d = v; }
+                        if (x + 1 < w) { int vd = dist[nrow + x + 1] + 4; if (vd < d) { d = vd; } }
+                        if (x > 0) { int vd = dist[nrow + x - 1] + 4; if (vd < d) { d = vd; } }
+                    }
+                    dist[row + x] = d;
+                }
+            }
+            Span<int> outSt = new Span<int>(outStrokePtr, n);
+            for (int i = 0; i < n; i = i + 1) {
+                int d = dist[i];
+                int cov = 0;
+                if (d <= limit) { cov = 255; }
+                else if (d < limit + 3) { cov = (limit + 3 - d) * 255 / 3; }
+                if (cov > 0) {
+                    int outMask = 255 - (effA[i] & 255);
+                    int a = PsKernelMath.Div255(PsKernelMath.Div255(cov * outMask) * op);
+                    outSt[i] = a > 0 ? ((a << 24) | stRgb) : 0;
+                } else {
+                    outSt[i] = 0;
+                }
+            }
+        }
+        return 0;
+    }
+
+    public static int RenderLayerFxExtra(
+        nint layerArgbPtr, nint layerMaskPtr, int w, int h,
+        bool glowEn, int glowColor, int glowOp255, int glowRadius,
+        bool innerEn, int innerColor, int innerOp255, int innerOffX, int innerOffY, int innerBlur,
+        bool overlayEn, int overlayColor, int overlayOp255,
+        nint outGlowPtr, nint outInnerPtr) {
+        if (layerArgbPtr == 0 || w <= 0 || h <= 0) { return -1; }
+        int count = w * h;
+        Span<int> layerArgb = new Span<int>(layerArgbPtr, count);
+        bool hasMask = layerMaskPtr != 0;
+        Span<byte> layerMask = hasMask ? new Span<byte>(layerMaskPtr, count) : new Span<byte>(layerArgbPtr, 0);
+
+        byte[] alpha = new byte[count];
+        for (int i = 0; i < count; i = i + 1) {
+            int a = (layerArgb[i] >> 24) & 255;
+            if (hasMask) { a = PsKernelMath.Div255(a * (layerMask[i] & 255)); }
+            alpha[i] = (byte)a;
+        }
+
+        if (outGlowPtr != 0) {
+            NativeMemory.Fill(outGlowPtr, 0, count * 4);
+            int gop = PsKernelMath.Clamp255(glowOp255);
+            int grad = PsKernelMath.Clamp(glowRadius, 1, 48);
+            if (glowEn && gop > 0) {
+                nint gmaskPtr = NativeMemory.Alloc(count);
+                if (gmaskPtr == 0) { return -1; }
+                Span<byte> gmask = new Span<byte>(gmaskPtr, count);
+                for (int i = 0; i < count; i = i + 1) { gmask[i] = alpha[i]; }
+                PsKernelBlurFilter.FeatherMask(gmaskPtr, w, h, grad);
+                int grgb = glowColor & 0x00FFFFFF;
+                Span<int> outGlow = new Span<int>(outGlowPtr, count);
+                for (int i = 0; i < count; i = i + 1) {
+                    int gv = gmask[i] & 255;
+                    if (gv == 0) { continue; }
+                    int knockout = 255 - (alpha[i] & 255);
+                    if (knockout == 0) { continue; }
+                    int boosted = gv * 3 / 2;
+                    if (boosted > 255) { boosted = 255; }
+                    int ga = PsKernelMath.Div255(PsKernelMath.Div255(boosted * gop) * knockout);
+                    if (ga > 0) { outGlow[i] = (ga << 24) | grgb; }
+                }
+                NativeMemory.Free(gmaskPtr);
+            }
+        }
+
+        if (outInnerPtr != 0) {
+            NativeMemory.Fill(outInnerPtr, 0, count * 4);
+            Span<int> outInner = new Span<int>(outInnerPtr, count);
+            int ovOp = PsKernelMath.Clamp255(overlayOp255);
+            if (overlayEn && ovOp > 0) {
+                int ovRgb = overlayColor & 0x00FFFFFF;
+                for (int i = 0; i < count; i = i + 1) {
+                    int a = alpha[i] & 255;
+                    if (a == 0) { continue; }
+                    int oa = PsKernelMath.Div255(a * ovOp);
+                    if (oa > 0) { outInner[i] = (oa << 24) | ovRgb; }
+                }
+            }
+            int inOp = PsKernelMath.Clamp255(innerOp255);
+            int inBlur = PsKernelMath.Clamp(innerBlur, 0, 48);
+            if (innerEn && inOp > 0) {
+                nint invPtr = NativeMemory.Alloc(count);
+                if (invPtr == 0) { return -1; }
+                Span<byte> invM = new Span<byte>(invPtr, count);
+                for (int y = 0; y < h; y = y + 1) {
+                    int sy = y - innerOffY;
+                    int drow = y * w;
+                    for (int x = 0; x < w; x = x + 1) {
+                        int sx = x - innerOffX;
+                        int sa = (sx >= 0 && sx < w && sy >= 0 && sy < h) ? (alpha[sy * w + sx] & 255) : 0;
+                        invM[drow + x] = (byte)(255 - sa);
+                    }
+                }
+                if (inBlur > 0) {
+                    PsKernelBlurFilter.FeatherMask(invPtr, w, h, inBlur);
+                }
+                int inRgb = innerColor & 0x00FFFFFF;
+                for (int i = 0; i < count; i = i + 1) {
+                    int a = alpha[i] & 255;
+                    if (a == 0) { continue; }
+                    int sh = invM[i] & 255;
+                    if (sh == 0) { continue; }
+                    int ia = PsKernelMath.Div255(PsKernelMath.Div255(sh * a) * inOp);
+                    if (ia > 0) {
+                        int sPx = (ia << 24) | inRgb;
+                        outInner[i] = PsKernelBlend.CompositePixelStraight(outInner[i], sPx, 0, ia);
+                    }
+                }
+                NativeMemory.Free(invPtr);
+            }
+        }
+        return 0;
+    }
+
+    public static int RenderLayerFxV3(
+        nint layerArgbPtr, nint layerMaskPtr, int w, int h,
+        bool bevelEn, int bevelDepth, int bevelSize, int bevelAngleDeg,
+        int hiArgb, int hiOp255, int shArgb, int shOp255,
+        bool gradEn, int gradStartArgb, int gradEndArgb, int gradAngleDeg, int gradOp255,
+        nint outV3Ptr) {
+        if (layerArgbPtr == 0 || outV3Ptr == 0 || w <= 0 || h <= 0) { return -1; }
+        int count = w * h;
+        NativeMemory.Fill(outV3Ptr, 0, count * 4);
+        if (!bevelEn && !gradEn) { return 0; }
+
+        Span<int> layerArgb = new Span<int>(layerArgbPtr, count);
+        bool hasMask = layerMaskPtr != 0;
+        Span<byte> layerMask = hasMask ? new Span<byte>(layerMaskPtr, count) : new Span<byte>(layerArgbPtr, 0);
+        Span<int> outV3 = new Span<int>(outV3Ptr, count);
+
+        int bx0 = w; int by0 = h; int bx1 = -1; int by1 = -1;
+        byte[] effA = new byte[count];
+        for (int y = 0; y < h; y = y + 1) {
+            for (int x = 0; x < w; x = x + 1) {
+                int idx = y * w + x;
+                int a = (layerArgb[idx] >> 24) & 255;
+                if (hasMask) { a = PsKernelMath.Div255(a * (layerMask[idx] & 255)); }
+                effA[idx] = (byte)a;
+                if (a > 0) {
+                    if (x < bx0) { bx0 = x; }
+                    if (x > bx1) { bx1 = x; }
+                    if (y < by0) { by0 = y; }
+                    if (y > by1) { by1 = y; }
+                }
+            }
+        }
+        if (bx1 < bx0 || by1 < by0) { return 0; }
+
+        if (gradEn && gradOp255 > 0) {
+            int gop = PsKernelMath.Clamp255(gradOp255);
+            double rad = (double)gradAngleDeg * (3.14159265358979323846 / 180.0);
+            double dx = Math.Cos(rad);
+            double dy = -Math.Sin(rad);
+            double p0 = (double)bx0 * dx + (double)by0 * dy;
+            double p1 = (double)bx1 * dx + (double)by0 * dy;
+            double p2 = (double)bx0 * dx + (double)by1 * dy;
+            double p3 = (double)bx1 * dx + (double)by1 * dy;
+            double minP = p0; double maxP = p0;
+            if (p1 < minP) { minP = p1; } if (p1 > maxP) { maxP = p1; }
+            if (p2 < minP) { minP = p2; } if (p2 > maxP) { maxP = p2; }
+            if (p3 < minP) { minP = p3; } if (p3 > maxP) { maxP = p3; }
+            double span = maxP - minP;
+            if (span < 1e-4) { span = 1.0; }
+
+            double sr = (double)((gradStartArgb >> 16) & 255);
+            double sg = (double)((gradStartArgb >> 8) & 255);
+            double sb = (double)(gradStartArgb & 255);
+            double er = (double)((gradEndArgb >> 16) & 255);
+            double eg = (double)((gradEndArgb >> 8) & 255);
+            double eb = (double)(gradEndArgb & 255);
+
+            for (int y = by0; y <= by1; y = y + 1) {
+                for (int x = bx0; x <= bx1; x = x + 1) {
+                    int idx = y * w + x;
+                    int a = effA[idx] & 255;
+                    if (a == 0) { continue; }
+                    double t = PsKernelMath.ClampD(((double)x * dx + (double)y * dy - minP) / span, 0.0, 1.0);
+                    int rr = PsKernelMath.Clamp255((int)(sr + (er - sr) * t + 0.5));
+                    int gg = PsKernelMath.Clamp255((int)(sg + (eg - sg) * t + 0.5));
+                    int bb = PsKernelMath.Clamp255((int)(sb + (eb - sb) * t + 0.5));
+                    int oa = PsKernelMath.Div255(a * gop);
+                    outV3[idx] = (oa << 24) | (rr << 16) | (gg << 8) | bb;
+                }
+            }
+        }
+
+        if (bevelEn && (hiOp255 > 0 || shOp255 > 0)) {
+            int bsize = PsKernelMath.Clamp(bevelSize, 1, 24);
+            double depth = (double)PsKernelMath.Clamp(bevelDepth, 1, 100) / 18.0;
+            nint hbufPtr = NativeMemory.Alloc(count * 4);
+            if (hbufPtr != 0) {
+                Span<int> hbuf = new Span<int>(hbufPtr, count);
+                for (int i = 0; i < count; i = i + 1) {
+                    int v = effA[i] & 255;
+                    hbuf[i] = unchecked((int)0xFF000000) | (v << 16) | (v << 8) | v;
+                }
+                PsKernelBlurFilter.GaussianBlur(hbufPtr, hbufPtr, w, h, bsize);
+
+                double rad = (double)bevelAngleDeg * (3.14159265358979323846 / 180.0);
+                double lx = Math.Cos(rad) * 0.70710678;
+                double ly = -Math.Sin(rad) * 0.70710678;
+                double lz = 0.70710678;
+
+                int hr = (hiArgb >> 16) & 255; int hg = (hiArgb >> 8) & 255; int hb = hiArgb & 255;
+                int sr = (shArgb >> 16) & 255; int sg = (shArgb >> 8) & 255; int sb = shArgb & 255;
+                double hiStr = (double)PsKernelMath.Clamp255(hiOp255) / 255.0;
+                double shStr = (double)PsKernelMath.Clamp255(shOp255) / 255.0;
+
+                for (int y = by0; y <= by1; y = y + 1) {
+                    int ym = y > 0 ? y - 1 : 0;
+                    int yp = y + 1 < h ? y + 1 : h - 1;
+                    for (int x = bx0; x <= bx1; x = x + 1) {
+                        int idx = y * w + x;
+                        int a = effA[idx] & 255;
+                        if (a == 0) { continue; }
+                        int xm = x > 0 ? x - 1 : 0;
+                        int xp = x + 1 < w ? x + 1 : w - 1;
+
+                        double h00 = (double)((hbuf[ym * w + xm] >> 16) & 255) / 255.0;
+                        double h10 = (double)((hbuf[ym * w + x]  >> 16) & 255) / 255.0;
+                        double h20 = (double)((hbuf[ym * w + xp] >> 16) & 255) / 255.0;
+                        double h01 = (double)((hbuf[y  * w + xm] >> 16) & 255) / 255.0;
+                        double h21 = (double)((hbuf[y  * w + xp] >> 16) & 255) / 255.0;
+                        double h02 = (double)((hbuf[yp * w + xm] >> 16) & 255) / 255.0;
+                        double h12 = (double)((hbuf[yp * w + x]  >> 16) & 255) / 255.0;
+                        double h22 = (double)((hbuf[yp * w + xp] >> 16) & 255) / 255.0;
+
+                        double gx = (h20 + 2.0 * h21 + h22) - (h00 + 2.0 * h01 + h02);
+                        double gy = (h02 + 2.0 * h12 + h22) - (h00 + 2.0 * h10 + h20);
+                        double nx = -gx * depth;
+                        double ny = -gy * depth;
+                        double nz = 1.0;
+                        double invLen = 1.0 / Math.Sqrt(nx * nx + ny * ny + nz * nz);
+                        nx = nx * invLen; ny = ny * invLen; nz = nz * invLen;
+
+                        double delta = (nx * lx + ny * ly + nz * lz) - lz;
+                        int br = 0; int bg = 0; int bb = 0; int ba = 0;
+                        if (delta > 0.01 && hiStr > 0.0) {
+                            double wHi = PsKernelMath.ClampD(delta * 3.2, 0.0, 1.0) * hiStr;
+                            ba = PsKernelMath.Div255(a * PsKernelMath.Clamp255((int)(wHi * 255.0 + 0.5)));
+                            br = hr; bg = hg; bb = hb;
+                        } else if (delta < -0.01 && shStr > 0.0) {
+                            double wSh = PsKernelMath.ClampD((-delta) * 3.2, 0.0, 1.0) * shStr;
+                            ba = PsKernelMath.Div255(a * PsKernelMath.Clamp255((int)(wSh * 255.0 + 0.5)));
+                            br = sr; bg = sg; bb = sb;
+                        }
+                        if (ba > 0) {
+                            int cur = outV3[idx];
+                            int ca = (cur >> 24) & 255;
+                            if (ca == 0 || ba == 255) {
+                                outV3[idx] = (ba << 24) | (br << 16) | (bg << 8) | bb;
+                            } else {
+                                int invBa = 255 - ba;
+                                int caS = PsKernelMath.Div255(ca * invBa);
+                                int outA = ba + caS;
+                                int nr = (br * ba + ((cur >> 16) & 255) * caS + outA / 2) / outA;
+                                int ng = (bg * ba + ((cur >> 8) & 255) * caS + outA / 2) / outA;
+                                int nb = (bb * ba + (cur & 255) * caS + outA / 2) / outA;
+                                outV3[idx] = (outA << 24) | (PsKernelMath.Clamp255(nr) << 16) | (PsKernelMath.Clamp255(ng) << 8) | PsKernelMath.Clamp255(nb);
+                            }
+                        }
+                    }
+                }
+                NativeMemory.Free(hbufPtr);
+            }
+        }
+        return 0;
+    }
+}

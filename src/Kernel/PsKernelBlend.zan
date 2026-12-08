@@ -1,0 +1,447 @@
+using System;
+using System.Runtime.Intrinsics;
+
+namespace ZanPS.Engine;
+
+// 纯 Zan 27 种混合模式、Blend-If、调整图层混合与 AVX2 向量化合成算子。
+public class PsKernelBlend {
+    public static int BlendChannel(int dc, int sc, int mode) {
+        if (mode == 1) { return PsKernelMath.Div255(dc * sc); } // Multiply
+        if (mode == 2) { return 255 - PsKernelMath.Div255((255 - dc) * (255 - sc)); } // Screen
+        if (mode == 3) { // Overlay
+            if (dc < 128) { return PsKernelMath.Div255(2 * dc * sc); }
+            return 255 - PsKernelMath.Div255(2 * (255 - dc) * (255 - sc));
+        }
+        if (mode == 4) { // SoftLight (Pegtop)
+            int d2 = PsKernelMath.Div255(dc * dc);
+            int term1 = (255 - 2 * sc) * d2;
+            int term2 = 2 * sc * dc;
+            return PsKernelMath.Clamp255((term1 + term2 + 127) / 255);
+        }
+        if (mode == 5) { return dc < sc ? dc : sc; } // Darken
+        if (mode == 6) { return dc > sc ? dc : sc; } // Lighten
+        if (mode == 7) { // ColorDodge
+            if (dc == 0) { return 0; }
+            if (sc >= 255) { return 255; }
+            return PsKernelMath.Clamp255((dc * 255) / (255 - sc));
+        }
+        if (mode == 8) { // ColorBurn
+            if (dc >= 255) { return 255; }
+            if (sc == 0) { return 0; }
+            return PsKernelMath.Clamp255(255 - ((255 - dc) * 255) / sc);
+        }
+        if (mode == 9) { return dc >= sc ? (dc - sc) : (sc - dc); } // Difference
+        if (mode == 10) { return dc + sc - 2 * PsKernelMath.Div255(dc * sc); } // Exclusion
+        if (mode == 11) { return PsKernelMath.Clamp255(dc + sc - 255); } // LinearBurn
+        if (mode == 12) { return PsKernelMath.Clamp255(dc + sc); } // LinearDodge
+        if (mode == 13) { // HardLight
+            if (sc < 128) { return PsKernelMath.Div255(2 * dc * sc); }
+            return 255 - PsKernelMath.Div255(2 * (255 - dc) * (255 - sc));
+        }
+        if (mode == 14) { return dc > sc ? (dc - sc) : 0; } // Subtract
+        if (mode == 15) { // Divide
+            if (sc == 0) { return dc == 0 ? 0 : 255; }
+            return PsKernelMath.Clamp255((dc * 255 + (sc >> 1)) / sc);
+        }
+        if (mode == 20) { // VividLight
+            if (sc < 128) {
+                int s2 = sc * 2;
+                if (dc >= 255) { return 255; }
+                if (s2 == 0) { return 0; }
+                return PsKernelMath.Clamp255(255 - ((255 - dc) * 255) / s2);
+            }
+            int s2h = (sc - 128) * 2;
+            if (dc == 0) { return 0; }
+            if (s2h >= 255) { return 255; }
+            return PsKernelMath.Clamp255((dc * 255) / (255 - s2h));
+        }
+        if (mode == 21) { return PsKernelMath.Clamp255(dc + 2 * sc - 255); } // LinearLight
+        if (mode == 22) { // PinLight
+            if (sc < 128) {
+                int s2 = sc * 2;
+                return dc < s2 ? dc : s2;
+            }
+            int s2h = (sc - 128) * 2;
+            return dc > s2h ? dc : s2h;
+        }
+        if (mode == 23) { return (dc + sc >= 255) ? 255 : 0; } // HardMix
+        return sc;
+    }
+
+    private static double PdfLum(double r, double g, double b) {
+        return 0.30 * r + 0.59 * g + 0.11 * b;
+    }
+
+    private static double PdfSat(double r, double g, double b) {
+        double mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        double mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        return mx - mn;
+    }
+
+    private static void PdfClipColor(ref double r, ref double g, ref double b) {
+        double l = PsKernelBlend.PdfLum(r, g, b);
+        double n = r < g ? (r < b ? r : b) : (g < b ? g : b);
+        double x = r > g ? (r > b ? r : b) : (g > b ? g : b);
+        if (n < 0.0 && l > n + 1e-12) {
+            double inv = l / (l - n);
+            r = l + (r - l) * inv;
+            g = l + (g - l) * inv;
+            b = l + (b - l) * inv;
+        }
+        if (x > 1.0 && x > l + 1e-12) {
+            double inv = (1.0 - l) / (x - l);
+            r = l + (r - l) * inv;
+            g = l + (g - l) * inv;
+            b = l + (b - l) * inv;
+        }
+    }
+
+    private static void PdfSetLum(ref double r, ref double g, ref double b, double l) {
+        double d = l - PsKernelBlend.PdfLum(r, g, b);
+        r = r + d;
+        g = g + d;
+        b = b + d;
+        PsKernelBlend.PdfClipColor(ref r, ref g, ref b);
+    }
+
+    private static void PdfSetSat(ref double r, ref double g, ref double b, double s) {
+        double c0 = r; double c1 = g; double c2 = b;
+        int i0 = 0; int i1 = 1; int i2 = 2;
+        if (c0 > c1) { double t = c0; c0 = c1; c1 = t; int ti = i0; i0 = i1; i1 = ti; }
+        if (c1 > c2) { double t = c1; c1 = c2; c2 = t; int ti = i1; i1 = i2; i2 = ti; }
+        if (c0 > c1) { double t = c0; c0 = c1; c1 = t; int ti = i0; i0 = i1; i1 = ti; }
+        double span = c2 - c0;
+        double n1 = 0.0;
+        double n2 = 0.0;
+        if (span > 1e-12) {
+            n1 = ((c1 - c0) * s) / span;
+            n2 = s;
+        }
+        double n0 = 0.0;
+        if (i0 == 0) { r = n0; } else if (i0 == 1) { g = n0; } else { b = n0; }
+        if (i1 == 0) { r = n1; } else if (i1 == 1) { g = n1; } else { b = n1; }
+        if (i2 == 0) { r = n2; } else if (i2 == 1) { g = n2; } else { b = n2; }
+    }
+
+    public static void BlendRgb(int dr, int dg, int db, int sr, int sg, int sb, int mode,
+                                out int br, out int bg, out int bb) {
+        if (mode == 24 || mode == 25) { // DarkerColor / LighterColor
+            int dl = 77 * dr + 150 * dg + 29 * db;
+            int sl = 77 * sr + 150 * sg + 29 * sb;
+            bool takeSrc = mode == 24 ? (sl < dl) : (sl > dl);
+            if (takeSrc) {
+                br = sr; bg = sg; bb = sb;
+            } else {
+                br = dr; bg = dg; bb = db;
+            }
+            return;
+        }
+        if (mode >= 16 && mode <= 19) { // Hue / Saturation / Color / Luminosity
+            double drf = (double)dr / 255.0;
+            double dgf = (double)dg / 255.0;
+            double dbf = (double)db / 255.0;
+            double srf = (double)sr / 255.0;
+            double sgf = (double)sg / 255.0;
+            double sbf = (double)sb / 255.0;
+            double orf = srf; double ogf = sgf; double obf = sbf;
+            if (mode == 16) {
+                PsKernelBlend.PdfSetSat(ref orf, ref ogf, ref obf, PsKernelBlend.PdfSat(drf, dgf, dbf));
+                PsKernelBlend.PdfSetLum(ref orf, ref ogf, ref obf, PsKernelBlend.PdfLum(drf, dgf, dbf));
+            } else if (mode == 17) {
+                orf = drf; ogf = dgf; obf = dbf;
+                PsKernelBlend.PdfSetSat(ref orf, ref ogf, ref obf, PsKernelBlend.PdfSat(srf, sgf, sbf));
+                PsKernelBlend.PdfSetLum(ref orf, ref ogf, ref obf, PsKernelBlend.PdfLum(drf, dgf, dbf));
+            } else if (mode == 18) {
+                PsKernelBlend.PdfSetLum(ref orf, ref ogf, ref obf, PsKernelBlend.PdfLum(drf, dgf, dbf));
+            } else {
+                orf = drf; ogf = dgf; obf = dbf;
+                PsKernelBlend.PdfSetLum(ref orf, ref ogf, ref obf, PsKernelBlend.PdfLum(srf, sgf, sbf));
+            }
+            br = PsKernelMath.Clamp255((int)Math.Floor(orf * 255.0 + 0.5));
+            bg = PsKernelMath.Clamp255((int)Math.Floor(ogf * 255.0 + 0.5));
+            bb = PsKernelMath.Clamp255((int)Math.Floor(obf * 255.0 + 0.5));
+            return;
+        }
+        br = PsKernelBlend.BlendChannel(dr, sr, mode);
+        bg = PsKernelBlend.BlendChannel(dg, sg, mode);
+        bb = PsKernelBlend.BlendChannel(db, sb, mode);
+    }
+
+    public static int CompositePixelStraight(int d, int s, int mode, int effSa) {
+        if (effSa <= 0) { return d; }
+        int sr = (s >> 16) & 255;
+        int sg = (s >> 8) & 255;
+        int sb = s & 255;
+        int da = (d >> 24) & 255;
+        if (da == 0) {
+            return (effSa << 24) | (sr << 16) | (sg << 8) | sb;
+        }
+        int dr = (d >> 16) & 255;
+        int dg = (d >> 8) & 255;
+        int db = d & 255;
+        int br = 0; int bg = 0; int bb = 0;
+        PsKernelBlend.BlendRgb(dr, dg, db, sr, sg, sb, mode, out br, out bg, out bb);
+        if (effSa == 255 && da == 255) {
+            return unchecked((int)0xFF000000) | (br << 16) | (bg << 8) | bb;
+        }
+        int invSa = 255 - effSa;
+        int outA = effSa + da - PsKernelMath.Div255(effSa * da);
+        if (outA == 0) { return 0; }
+        if (da == 255) {
+            int orC = (effSa * br + invSa * dr + 127) / 255;
+            int ogC = (effSa * bg + invSa * dg + 127) / 255;
+            int obC = (effSa * bb + invSa * db + 127) / 255;
+            return unchecked((int)0xFF000000) | (orC << 16) | (ogC << 8) | obC;
+        }
+        int invDa = 255 - da;
+        int srcWR = PsKernelMath.Div255(da * br + invDa * sr);
+        int srcWG = PsKernelMath.Div255(da * bg + invDa * sg);
+        int srcWB = PsKernelMath.Div255(da * bb + invDa * sb);
+        int wDst = PsKernelMath.Div255(invSa * da);
+        int pR = effSa * srcWR + wDst * dr;
+        int pG = effSa * srcWG + wDst * dg;
+        int pB = effSa * srcWB + wDst * db;
+        int halfA = outA >> 1;
+        int rOut = PsKernelMath.Clamp255((pR + halfA) / outA);
+        int gOut = PsKernelMath.Clamp255((pG + halfA) / outA);
+        int bOut = PsKernelMath.Clamp255((pB + halfA) / outA);
+        return (outA << 24) | (rOut << 16) | (gOut << 8) | bOut;
+    }
+
+    private static void BlendNormalOpaqueFast(nint dstPtr, nint srcPtr, int start, int end) {
+        Span<int> dst = new Span<int>(dstPtr, end);
+        Span<int> src = new Span<int>(srcPtr, end);
+        int i = start;
+        if (Cpu.HasAvx2) {
+            Vector256 alphaMask = Vector256.Create(unchecked((int)0xFF000000));
+            Vector256 zeroVec = Vector256.Zero;
+            while (i + 8 <= end) {
+                nint off = (nint)i * 4;
+                Vector256 sv = Vector256.Load(srcPtr + off);
+                Vector256 av = Vector256.And(sv, alphaMask);
+                if (Vector256.ExtractMostSignificantBits(Vector256.Equals(av, zeroVec)) == -1) {
+                    i = i + 8;
+                    continue;
+                }
+                if (Vector256.ExtractMostSignificantBits(Vector256.Equals(av, alphaMask)) == -1) {
+                    Vector256.Store(dstPtr + off, sv);
+                    i = i + 8;
+                    continue;
+                }
+                for (int k = 0; k < 8; k = k + 1) {
+                    int s = src[i + k];
+                    int sa = (s >> 24) & 255;
+                    if (sa == 0) { continue; }
+                    if (sa == 255) { dst[i + k] = s; continue; }
+                    dst[i + k] = PsKernelBlend.CompositePixelStraight(dst[i + k], s, 0, sa);
+                }
+                i = i + 8;
+            }
+        }
+        while (i < end) {
+            int s = src[i];
+            int sa = (s >> 24) & 255;
+            if (sa == 255) {
+                dst[i] = s;
+            } else if (sa > 0) {
+                dst[i] = PsKernelBlend.CompositePixelStraight(dst[i], s, 0, sa);
+            }
+            i = i + 1;
+        }
+    }
+
+    private static void TileBlendRange(nint dstPtr, nint srcPtr, nint maskPtr, int mode, int op, int start, int end) {
+        if (mode == 0 && op == 255 && maskPtr == 0) {
+            PsKernelBlend.BlendNormalOpaqueFast(dstPtr, srcPtr, start, end);
+            return;
+        }
+        Span<int> dst = new Span<int>(dstPtr, end);
+        Span<int> src = new Span<int>(srcPtr, end);
+        bool hasMask = maskPtr != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(maskPtr, end) : new Span<byte>(dstPtr, 0);
+        for (int i = start; i < end; i = i + 1) {
+            int s = src[i];
+            int sa = (s >> 24) & 255;
+            if (sa == 0) { continue; }
+            int effSa = op == 255 ? sa : PsKernelMath.Div255(sa * op);
+            if (hasMask) {
+                int m = mask[i] & 255;
+                if (m == 0) { continue; }
+                if (m < 255) { effSa = PsKernelMath.Div255(effSa * m); }
+            }
+            if (effSa == 0) { continue; }
+            if (mode == 26 && effSa < 255) {
+                if (PsKernelMath.DissolveHashU8(i) >= effSa) { continue; }
+                effSa = 255;
+            }
+            dst[i] = PsKernelBlend.CompositePixelStraight(dst[i], s, mode, effSa);
+        }
+    }
+
+    public static void TileBlend(nint dst, nint src, int w, int h, int mode, int opacity, nint mask) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return; }
+        int op = PsKernelMath.Clamp255(opacity);
+        if (op == 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int total = (int)count64;
+        PsKernelMath.ParallelFor(total, 65536, (int s, int e) => {
+            PsKernelBlend.TileBlendRange(dst, src, mask, mode, op, s, e);
+        });
+    }
+
+    public static void TileBlendEx(nint dstPtr, nint srcPtr, int w, int h, int mode, int opacity,
+                                   nint maskPtr, int preserveDstAlpha) {
+        if (dstPtr == 0 || srcPtr == 0 || w <= 0 || h <= 0) { return; }
+        if (preserveDstAlpha == 0) {
+            PsKernelBlend.TileBlend(dstPtr, srcPtr, w, h, mode, opacity, maskPtr);
+            return;
+        }
+        int op = PsKernelMath.Clamp255(opacity);
+        if (op == 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+        Span<int> dst = new Span<int>(dstPtr, count);
+        Span<int> src = new Span<int>(srcPtr, count);
+        bool hasMask = maskPtr != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(maskPtr, count) : new Span<byte>(dstPtr, 0);
+        for (int i = 0; i < count; i = i + 1) {
+            int d = dst[i];
+            int da = (d >> 24) & 255;
+            if (da == 0) { continue; }
+            int s = src[i];
+            int sa = (s >> 24) & 255;
+            if (sa == 0) { continue; }
+            int effSa = op == 255 ? sa : PsKernelMath.Div255(sa * op);
+            if (hasMask) {
+                int m = mask[i] & 255;
+                if (m == 0) { continue; }
+                if (m < 255) { effSa = PsKernelMath.Div255(effSa * m); }
+            }
+            if (effSa == 0) { continue; }
+            if (mode == 26 && effSa < 255) {
+                if (PsKernelMath.DissolveHashU8(i) >= effSa) { continue; }
+                effSa = 255;
+            }
+            int dr = (d >> 16) & 255;
+            int dg = (d >> 8) & 255;
+            int db = d & 255;
+            int sr = (s >> 16) & 255;
+            int sg = (s >> 8) & 255;
+            int sb = s & 255;
+            int br = 0; int bg = 0; int bb = 0;
+            PsKernelBlend.BlendRgb(dr, dg, db, sr, sg, sb, mode, out br, out bg, out bb);
+            int invSa = 255 - effSa;
+            int orC = (effSa * br + invSa * dr + 127) / 255;
+            int ogC = (effSa * bg + invSa * dg + 127) / 255;
+            int obC = (effSa * bb + invSa * db + 127) / 255;
+            dst[i] = (da << 24) | (orC << 16) | (ogC << 8) | obC;
+        }
+    }
+
+    public static void BlendAdjustment(nint dstPtr, nint adjPtr, int w, int h, int mode, int opacity, nint maskPtr) {
+        if (dstPtr == 0 || adjPtr == 0 || w <= 0 || h <= 0) { return; }
+        int op = PsKernelMath.Clamp255(opacity);
+        if (op == 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+        Span<int> dst = new Span<int>(dstPtr, count);
+        Span<int> adj = new Span<int>(adjPtr, count);
+        bool hasMask = maskPtr != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(maskPtr, count) : new Span<byte>(dstPtr, 0);
+        for (int i = 0; i < count; i = i + 1) {
+            int d = dst[i];
+            int da = (d >> 24) & 255;
+            if (da == 0) { continue; }
+            int eff = op;
+            if (hasMask) {
+                int m = mask[i] & 255;
+                if (m == 0) { continue; }
+                if (m < 255) { eff = PsKernelMath.Div255(eff * m); }
+            }
+            if (eff == 0) { continue; }
+            int a = adj[i];
+            int dr = (d >> 16) & 255; int dg = (d >> 8) & 255; int db = d & 255;
+            int ar = (a >> 16) & 255; int ag = (a >> 8) & 255; int ab = a & 255;
+            int br = 0; int bg = 0; int bb = 0;
+            PsKernelBlend.BlendRgb(dr, dg, db, ar, ag, ab, mode, out br, out bg, out bb);
+            if (eff == 255) {
+                dst[i] = (da << 24) | (br << 16) | (bg << 8) | bb;
+            } else {
+                int inv = 255 - eff;
+                int rr = (br * eff + dr * inv + 127) / 255;
+                int gg = (bg * eff + dg * inv + 127) / 255;
+                int bb2 = (bb * eff + db * inv + 127) / 255;
+                dst[i] = (da << 24) | (rr << 16) | (gg << 8) | bb2;
+            }
+        }
+    }
+
+    private static int BlendIfFactor(int luma, int lo, int hi, int feather) {
+        if (luma < lo) {
+            if (feather <= 0) { return 0; }
+            int d = lo - luma;
+            if (d >= feather) { return 0; }
+            return ((feather - d) * 255) / feather;
+        }
+        if (luma > hi) {
+            if (feather <= 0) { return 0; }
+            int d = luma - hi;
+            if (d >= feather) { return 0; }
+            return ((feather - d) * 255) / feather;
+        }
+        return 255;
+    }
+
+    public static void TileBlendBlendIf(nint dstPtr, nint srcPtr, int w, int h, int mode, int opacity, nint maskPtr,
+                                        int srcLo, int srcHi, int dstLo, int dstHi, int feather) {
+        if (dstPtr == 0 || srcPtr == 0 || w <= 0 || h <= 0) { return; }
+        int op = PsKernelMath.Clamp255(opacity);
+        if (op == 0) { return; }
+        int sLo = PsKernelMath.Clamp255(srcLo);
+        int sHi = PsKernelMath.Clamp255(srcHi);
+        if (sHi < sLo) { sHi = sLo; }
+        int dLo = PsKernelMath.Clamp255(dstLo);
+        int dHi = PsKernelMath.Clamp255(dstHi);
+        if (dHi < dLo) { dHi = dLo; }
+        int fth = PsKernelMath.Clamp(feather, 0, 128);
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+        Span<int> dst = new Span<int>(dstPtr, count);
+        Span<int> src = new Span<int>(srcPtr, count);
+        bool hasMask = maskPtr != 0;
+        Span<byte> mask = hasMask ? new Span<byte>(maskPtr, count) : new Span<byte>(dstPtr, 0);
+        for (int i = 0; i < count; i = i + 1) {
+            int s = src[i];
+            int sa = (s >> 24) & 255;
+            if (sa == 0) { continue; }
+            int effSa = op == 255 ? sa : PsKernelMath.Div255(sa * op);
+            if (hasMask) {
+                int m = mask[i] & 255;
+                if (m == 0) { continue; }
+                if (m < 255) { effSa = PsKernelMath.Div255(effSa * m); }
+            }
+            if (effSa == 0) { continue; }
+            int sLuma = (77 * ((s >> 16) & 255) + 150 * ((s >> 8) & 255) + 29 * (s & 255)) >> 8;
+            int sf = PsKernelBlend.BlendIfFactor(sLuma, sLo, sHi, fth);
+            if (sf == 0) { continue; }
+            if (sf < 255) { effSa = PsKernelMath.Div255(effSa * sf); }
+            int d = dst[i];
+            if (((d >> 24) & 255) > 0) {
+                int dLuma = (77 * ((d >> 16) & 255) + 150 * ((d >> 8) & 255) + 29 * (d & 255)) >> 8;
+                int df = PsKernelBlend.BlendIfFactor(dLuma, dLo, dHi, fth);
+                if (df == 0) { continue; }
+                if (df < 255) { effSa = PsKernelMath.Div255(effSa * df); }
+            }
+            if (effSa == 0) { continue; }
+            if (mode == 26 && effSa < 255) {
+                if (PsKernelMath.DissolveHashU8(i) >= effSa) { continue; }
+                effSa = 255;
+            }
+            dst[i] = PsKernelBlend.CompositePixelStraight(d, s, mode, effSa);
+        }
+    }
+}

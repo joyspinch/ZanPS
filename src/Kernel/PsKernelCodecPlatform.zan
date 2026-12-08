@@ -1,0 +1,466 @@
+using System;
+using System.Drawing.Imaging;
+using System.IO.Compression;
+using System.Threading;
+
+namespace ZanPS.Engine;
+
+// 纯 Zan 编解码与平台剪贴板内核：
+// PackBits RLE、ARGB<->平面通道、RFC 1950 Zlib、PNG 编码、Windows CF_DIBV5/CF_DIB 剪贴板（带重试防抢占）。
+public class PsKernelCodecPlatform {
+    public static int PackBitsDecode(nint src, int srcLen, nint dst, int dstLen) {
+        if (src == 0 || dst == 0 || srcLen < 0 || dstLen < 0) { return -1; }
+        if (srcLen == 0 || dstLen == 0) { return 0; }
+        Span<byte> sp = new Span<byte>(src, srcLen);
+        int si = 0;
+        int di = 0;
+        while (si < srcLen && di < dstLen) {
+            int rawHdr = sp[si] & 255;
+            si = si + 1;
+            int hdr = rawHdr >= 128 ? (rawHdr - 256) : rawHdr;
+            if (hdr >= 0) {
+                int cnt = hdr + 1;
+                if (si + cnt > srcLen) { cnt = srcLen - si; }
+                if (di + cnt > dstLen) { cnt = dstLen - di; }
+                if (cnt > 0) {
+                    NativeMemory.Copy(dst + (nint)di, src + (nint)si, cnt);
+                    si = si + cnt;
+                    di = di + cnt;
+                }
+            } else if (hdr > -128) {
+                int cnt = 1 - hdr;
+                if (si >= srcLen) { break; }
+                int val = sp[si] & 255;
+                si = si + 1;
+                if (di + cnt > dstLen) { cnt = dstLen - di; }
+                if (cnt > 0) {
+                    NativeMemory.Fill(dst + (nint)di, val, cnt);
+                    di = di + cnt;
+                }
+            }
+        }
+        return di;
+    }
+
+    public static int PackBitsEncode(nint src, int srcLen, nint dst, int dstCap) {
+        if (src == 0 || dst == 0 || srcLen < 0 || dstCap < 0) { return -1; }
+        if (srcLen == 0) { return 0; }
+        Span<byte> sp = new Span<byte>(src, srcLen);
+        Span<byte> dp = new Span<byte>(dst, dstCap);
+        int si = 0;
+        int di = 0;
+        while (si < srcLen) {
+            int run = 1;
+            byte cur = sp[si];
+            while (si + run < srcLen && run < 128 && sp[si + run] == cur) {
+                run = run + 1;
+            }
+            if (run >= 3) {
+                if (di + 2 > dstCap) { return -1; }
+                dp[di] = (byte)(257 - run);
+                dp[di + 1] = cur;
+                di = di + 2;
+                si = si + run;
+            } else {
+                int litStart = si;
+                int lit = 0;
+                while (si < srcLen && lit < 128) {
+                    if (si + 2 < srcLen && sp[si] == sp[si + 1] && sp[si] == sp[si + 2]) {
+                        break;
+                    }
+                    si = si + 1;
+                    lit = lit + 1;
+                }
+                if (lit == 0) {
+                    if (si < srcLen) {
+                        si = si + 1;
+                        lit = 1;
+                    } else {
+                        break;
+                    }
+                }
+                if (di + 1 + lit > dstCap) { return -1; }
+                dp[di] = (byte)(lit - 1);
+                di = di + 1;
+                NativeMemory.Copy(dst + (nint)di, src + (nint)litStart, lit);
+                di = di + lit;
+            }
+        }
+        return di;
+    }
+
+    public static void ArgbToPlanes(nint argb, int count, nint planeR, nint planeG, nint planeB, nint planeA) {
+        if (argb == 0 || count <= 0) { return; }
+        Span<int> sp = new Span<int>(argb, count);
+        bool hasR = planeR != 0;
+        bool hasG = planeG != 0;
+        bool hasB = planeB != 0;
+        bool hasA = planeA != 0;
+        Span<byte> pR = hasR ? new Span<byte>(planeR, count) : new Span<byte>(argb, 0);
+        Span<byte> pG = hasG ? new Span<byte>(planeG, count) : new Span<byte>(argb, 0);
+        Span<byte> pB = hasB ? new Span<byte>(planeB, count) : new Span<byte>(argb, 0);
+        Span<byte> pA = hasA ? new Span<byte>(planeA, count) : new Span<byte>(argb, 0);
+        for (int i = 0; i < count; i = i + 1) {
+            int p = sp[i];
+            if (hasA) { pA[i] = (byte)((p >> 24) & 255); }
+            if (hasR) { pR[i] = (byte)((p >> 16) & 255); }
+            if (hasG) { pG[i] = (byte)((p >> 8) & 255); }
+            if (hasB) { pB[i] = (byte)(p & 255); }
+        }
+    }
+
+    public static void PlanesToArgb(nint planeR, nint planeG, nint planeB, nint planeA, int count, nint argb) {
+        if (argb == 0 || count <= 0) { return; }
+        Span<int> dp = new Span<int>(argb, count);
+        bool hasR = planeR != 0;
+        bool hasG = planeG != 0;
+        bool hasB = planeB != 0;
+        bool hasA = planeA != 0;
+        Span<byte> pR = hasR ? new Span<byte>(planeR, count) : new Span<byte>(argb, 0);
+        Span<byte> pG = hasG ? new Span<byte>(planeG, count) : new Span<byte>(argb, 0);
+        Span<byte> pB = hasB ? new Span<byte>(planeB, count) : new Span<byte>(argb, 0);
+        Span<byte> pA = hasA ? new Span<byte>(planeA, count) : new Span<byte>(argb, 0);
+        for (int i = 0; i < count; i = i + 1) {
+            int a = hasA ? (pA[i] & 255) : 255;
+            int r = hasR ? (pR[i] & 255) : 0;
+            int g = hasG ? (pG[i] & 255) : 0;
+            int b = hasB ? (pB[i] & 255) : 0;
+            dp[i] = (a << 24) | (r << 16) | (g << 8) | b;
+        }
+    }
+
+    private static uint ComputeAdler32(byte[] data, int len) {
+        long s1 = 1L;
+        long s2 = 0L;
+        int i = 0;
+        int rem = len;
+        while (rem > 0) {
+            int block = rem > 5552 ? 5552 : rem;
+            rem = rem - block;
+            while (block > 0) {
+                s1 = s1 + (long)(data[i] & 255);
+                s2 = s2 + s1;
+                i = i + 1;
+                block = block - 1;
+            }
+            s1 = s1 % 65521L;
+            s2 = s2 % 65521L;
+        }
+        return (uint)((s2 << 16) | s1);
+    }
+
+    public static int ZlibCompress(nint src, int srcLen, nint dst, int dstCap) {
+        if (dst == 0 || srcLen < 0 || dstCap < 11) { return -1; }
+        if (srcLen > 0 && src == 0) { return -1; }
+        byte[] srcBytes = new byte[srcLen];
+        if (srcLen > 0) {
+            NativeMemory.Copy((nint)srcBytes, src, srcLen);
+        }
+        byte[] deflated = Deflate.Deflate(srcBytes, 6);
+        if (deflated == null) { return -1; }
+        int total = 2 + deflated.Length + 4;
+        if (total > dstCap) {
+            deflated = Deflate.Deflate(srcBytes, 0);
+            if (deflated == null) { return -1; }
+            total = 2 + deflated.Length + 4;
+            if (total > dstCap) { return -1; }
+        }
+        Span<byte> dp = new Span<byte>(dst, total);
+        // RFC 1950 标准 2 字节头：CMF=0x78 (Deflate 32K), FLG=0x9C (FLEVEL=2, FDICT=0, 0x789C % 31 == 0)
+        dp[0] = (byte)0x78;
+        dp[1] = (byte)0x9C;
+        if (deflated.Length > 0) {
+            NativeMemory.Copy(dst + (nint)2, (nint)deflated, deflated.Length);
+        }
+        uint adler = PsKernelCodecPlatform.ComputeAdler32(srcBytes, srcLen);
+        int tail = 2 + deflated.Length;
+        dp[tail] = (byte)((adler >> 24) & 255U);
+        dp[tail + 1] = (byte)((adler >> 16) & 255U);
+        dp[tail + 2] = (byte)((adler >> 8) & 255U);
+        dp[tail + 3] = (byte)(adler & 255U);
+        return total;
+    }
+
+    public static int ZlibDecompress(nint src, int srcLen, nint dst, int dstLen) {
+        if (src == 0 || dst == 0 || srcLen < 6 || dstLen < 0) { return -1; }
+        byte[] srcBytes = new byte[srcLen];
+        NativeMemory.Copy((nint)srcBytes, src, srcLen);
+        int cmf = srcBytes[0] & 255;
+        int flg = srcBytes[1] & 255;
+        if ((cmf & 0x0F) != 8) { return -1; }
+        if (((cmf << 8) | flg) % 31 != 0) { return -1; }
+        if ((flg & 0x20) != 0) { return -1; }
+        int maxOut = dstLen > 0 ? dstLen : 1;
+        byte[] decoded = Deflate.Inflate(srcBytes, 2, srcLen - 6, maxOut);
+        if (decoded == null || decoded.Length > dstLen) { return -1; }
+        uint expected = ((uint)(srcBytes[srcLen - 4] & 255) << 24)
+                      | ((uint)(srcBytes[srcLen - 3] & 255) << 16)
+                      | ((uint)(srcBytes[srcLen - 2] & 255) << 8)
+                      | (uint)(srcBytes[srcLen - 1] & 255);
+        uint actual = PsKernelCodecPlatform.ComputeAdler32(decoded, decoded.Length);
+        if (actual != expected) { return -1; }
+        if (decoded.Length > 0) {
+            NativeMemory.Copy(dst, (nint)decoded, decoded.Length);
+        }
+        return decoded.Length;
+    }
+
+    public static byte[] EncodePngToBytes(nint pixels, int w, int h) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return null; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0L || count64 * 4L > 2147483591L) { return null; }
+        int count = (int)count64;
+        Span<int> sp = new Span<int>(pixels, count);
+        byte[] rgba = new byte[count * 4];
+        for (int i = 0; i < count; i = i + 1) {
+            int px = sp[i];
+            int o = i * 4;
+            rgba[o] = (byte)((px >> 16) & 255);
+            rgba[o + 1] = (byte)((px >> 8) & 255);
+            rgba[o + 2] = (byte)(px & 255);
+            rgba[o + 3] = (byte)((px >> 24) & 255);
+        }
+        try {
+            return Png.Encode(w, h, rgba);
+        } catch (ArgumentException) {
+            return null;
+        }
+    }
+
+#if WINDOWS
+    private const uint GmemMoveable = 0x0002U;
+    private const uint CfDib = 8U;
+    private const uint CfDibV5 = 17U;
+    private const int BitmapInfoHeaderSize = 40;
+    private const int BitmapV4HeaderSize = 108;
+    private const int BitmapV5HeaderSize = 124;
+    private const int BiBitfields = 3;
+    private const int LcsSrgb = 0x73524742;
+    private const int LcsGmImages = 4;
+    private const int ClipboardOpenRetries = 12;
+    private const int ClipboardOpenDelayMs = 8;
+
+    [DllImport("user32", EntryPoint = "OpenClipboard")]
+    private static extern int WinOpenClipboard(nint hwnd);
+
+    [DllImport("user32", EntryPoint = "CloseClipboard")]
+    private static extern int WinCloseClipboard();
+
+    [DllImport("user32", EntryPoint = "EmptyClipboard")]
+    private static extern int WinEmptyClipboard();
+
+    [DllImport("user32", EntryPoint = "SetClipboardData")]
+    private static extern nint WinSetClipboardData(uint format, nint hMem);
+
+    [DllImport("user32", EntryPoint = "GetClipboardData")]
+    private static extern nint WinGetClipboardData(uint format);
+
+    [DllImport("kernel32", EntryPoint = "GlobalAlloc")]
+    private static extern nint WinGlobalAlloc(uint flags, long bytes);
+
+    [DllImport("kernel32", EntryPoint = "GlobalLock")]
+    private static extern nint WinGlobalLock(nint hMem);
+
+    [DllImport("kernel32", EntryPoint = "GlobalUnlock")]
+    private static extern int WinGlobalUnlock(nint hMem);
+
+    [DllImport("kernel32", EntryPoint = "GlobalFree")]
+    private static extern nint WinGlobalFree(nint hMem);
+
+    [DllImport("kernel32", EntryPoint = "GlobalSize")]
+    private static extern long WinGlobalSize(nint hMem);
+
+    private static bool OpenClipboardWithRetry() {
+        for (int attempt = 0; attempt < PsKernelCodecPlatform.ClipboardOpenRetries; attempt = attempt + 1) {
+            if (PsKernelCodecPlatform.WinOpenClipboard(0) != 0) {
+                return true;
+            }
+            Thread.Sleep(PsKernelCodecPlatform.ClipboardOpenDelayMs);
+        }
+        return false;
+    }
+
+    private static void WriteLe16(Span<byte> buf, int off, int val) {
+        buf[off] = (byte)(val & 255);
+        buf[off + 1] = (byte)((val >> 8) & 255);
+    }
+
+    private static void WriteLe32(Span<byte> buf, int off, int val) {
+        buf[off] = (byte)(val & 255);
+        buf[off + 1] = (byte)((val >> 8) & 255);
+        buf[off + 2] = (byte)((val >> 16) & 255);
+        buf[off + 3] = (byte)((val >> 24) & 255);
+    }
+
+    private static int ReadLe16(Span<byte> buf, int off) {
+        return (buf[off] & 255) | ((buf[off + 1] & 255) << 8);
+    }
+
+    private static int ReadLe32(Span<byte> buf, int off) {
+        return (buf[off] & 255)
+             | ((buf[off + 1] & 255) << 8)
+             | ((buf[off + 2] & 255) << 16)
+             | ((buf[off + 3] & 255) << 24);
+    }
+#endif
+
+    public static int ClipboardWriteArgb(nint pixels, int w, int h) {
+        if (pixels == 0 || w <= 0 || h <= 0 || w > 16384 || h > 16384) { return -1; }
+#if WINDOWS
+        long pixelBytes = (long)w * (long)h * 4L;
+        long totalBytes = (long)PsKernelCodecPlatform.BitmapV5HeaderSize + pixelBytes;
+        nint hMem = PsKernelCodecPlatform.WinGlobalAlloc(PsKernelCodecPlatform.GmemMoveable, totalBytes);
+        if (hMem == 0) { return -1; }
+        nint mem = PsKernelCodecPlatform.WinGlobalLock(hMem);
+        if (mem == 0) {
+            PsKernelCodecPlatform.WinGlobalFree(hMem);
+            return -1;
+        }
+        NativeMemory.Fill(mem, 0, PsKernelCodecPlatform.BitmapV5HeaderSize);
+        Span<byte> hdr = new Span<byte>(mem, PsKernelCodecPlatform.BitmapV5HeaderSize);
+        PsKernelCodecPlatform.WriteLe32(hdr, 0, PsKernelCodecPlatform.BitmapV5HeaderSize); // bV5Size
+        PsKernelCodecPlatform.WriteLe32(hdr, 4, w);                                        // bV5Width
+        PsKernelCodecPlatform.WriteLe32(hdr, 8, h);                                        // bV5Height (bottom-up DIB)
+        PsKernelCodecPlatform.WriteLe16(hdr, 12, 1);                                       // bV5Planes
+        PsKernelCodecPlatform.WriteLe16(hdr, 14, 32);                                      // bV5BitCount
+        PsKernelCodecPlatform.WriteLe32(hdr, 16, PsKernelCodecPlatform.BiBitfields);       // bV5Compression
+        PsKernelCodecPlatform.WriteLe32(hdr, 20, (int)pixelBytes);                         // bV5SizeImage
+        PsKernelCodecPlatform.WriteLe32(hdr, 40, 0x00FF0000);                              // bV5RedMask
+        PsKernelCodecPlatform.WriteLe32(hdr, 44, 0x0000FF00);                              // bV5GreenMask
+        PsKernelCodecPlatform.WriteLe32(hdr, 48, 0x000000FF);                              // bV5BlueMask
+        PsKernelCodecPlatform.WriteLe32(hdr, 52, unchecked((int)0xFF000000));              // bV5AlphaMask
+        PsKernelCodecPlatform.WriteLe32(hdr, 56, PsKernelCodecPlatform.LcsSrgb);           // bV5CSType ('sRGB')
+        PsKernelCodecPlatform.WriteLe32(hdr, 108, PsKernelCodecPlatform.LcsGmImages);      // bV5Intent
+
+        nint dstBase = mem + (nint)PsKernelCodecPlatform.BitmapV5HeaderSize;
+        int rowBytes = w * 4;
+        for (int y = 0; y < h; y = y + 1) {
+            nint srcRow = pixels + (nint)((long)(h - 1 - y) * (long)rowBytes);
+            nint dstRow = dstBase + (nint)((long)y * (long)rowBytes);
+            NativeMemory.Copy(dstRow, srcRow, rowBytes);
+        }
+        PsKernelCodecPlatform.WinGlobalUnlock(hMem);
+
+        if (!PsKernelCodecPlatform.OpenClipboardWithRetry()) {
+            PsKernelCodecPlatform.WinGlobalFree(hMem);
+            return -1;
+        }
+        PsKernelCodecPlatform.WinEmptyClipboard();
+        nint setRes = PsKernelCodecPlatform.WinSetClipboardData(PsKernelCodecPlatform.CfDibV5, hMem);
+        PsKernelCodecPlatform.WinCloseClipboard();
+        if (setRes == 0) {
+            PsKernelCodecPlatform.WinGlobalFree(hMem);
+            return -1;
+        }
+        return 0;
+#else
+        return -1;
+#endif
+    }
+
+    public static int ClipboardReadArgb(nint outPixels, int maxPixels, nint outWPtr, nint outHPtr) {
+        if (outWPtr == 0 || outHPtr == 0) { return -1; }
+        Span<int> outW = new Span<int>(outWPtr, 1);
+        Span<int> outH = new Span<int>(outHPtr, 1);
+        outW[0] = 0;
+        outH[0] = 0;
+#if WINDOWS
+        if (!PsKernelCodecPlatform.OpenClipboardWithRetry()) { return -1; }
+        nint hData = PsKernelCodecPlatform.WinGetClipboardData(PsKernelCodecPlatform.CfDibV5);
+        if (hData == 0) {
+            hData = PsKernelCodecPlatform.WinGetClipboardData(PsKernelCodecPlatform.CfDib);
+        }
+        if (hData == 0) {
+            PsKernelCodecPlatform.WinCloseClipboard();
+            return -1;
+        }
+        nint mem = PsKernelCodecPlatform.WinGlobalLock(hData);
+        if (mem == 0) {
+            PsKernelCodecPlatform.WinCloseClipboard();
+            return -1;
+        }
+        long avail = PsKernelCodecPlatform.WinGlobalSize(hData);
+        if (avail < (long)PsKernelCodecPlatform.BitmapInfoHeaderSize) {
+            PsKernelCodecPlatform.WinGlobalUnlock(hData);
+            PsKernelCodecPlatform.WinCloseClipboard();
+            return -1;
+        }
+        int hdrProbeLen = avail >= (long)PsKernelCodecPlatform.BitmapV4HeaderSize
+            ? PsKernelCodecPlatform.BitmapV4HeaderSize
+            : PsKernelCodecPlatform.BitmapInfoHeaderSize;
+        Span<byte> bih = new Span<byte>(mem, hdrProbeLen);
+        int biSize = PsKernelCodecPlatform.ReadLe32(bih, 0);
+        int w = PsKernelCodecPlatform.ReadLe32(bih, 4);
+        int rawH = PsKernelCodecPlatform.ReadLe32(bih, 8);
+        bool topDown = rawH < 0;
+        int h = topDown ? -rawH : rawH;
+        int bpp = PsKernelCodecPlatform.ReadLe16(bih, 14);
+        int compression = PsKernelCodecPlatform.ReadLe32(bih, 16);
+        if (biSize < PsKernelCodecPlatform.BitmapInfoHeaderSize
+            || w <= 0 || h <= 0 || w > 16384 || h > 16384
+            || (bpp != 32 && bpp != 24)) {
+            PsKernelCodecPlatform.WinGlobalUnlock(hData);
+            PsKernelCodecPlatform.WinCloseClipboard();
+            return -1;
+        }
+        outW[0] = w;
+        outH[0] = h;
+        if (outPixels == 0) {
+            PsKernelCodecPlatform.WinGlobalUnlock(hData);
+            PsKernelCodecPlatform.WinCloseClipboard();
+            return 0;
+        }
+        if ((long)maxPixels < (long)w * (long)h) {
+            PsKernelCodecPlatform.WinGlobalUnlock(hData);
+            PsKernelCodecPlatform.WinCloseClipboard();
+            return -1;
+        }
+        long hdrSize = (long)biSize;
+        if (compression == PsKernelCodecPlatform.BiBitfields && hdrSize == (long)PsKernelCodecPlatform.BitmapInfoHeaderSize) {
+            hdrSize = hdrSize + 12L;
+        }
+        long stride = bpp == 32 ? ((long)w * 4L) : ((((long)w * 3L) + 3L) & ~3L);
+        if (hdrSize + stride * (long)h > avail) {
+            PsKernelCodecPlatform.WinGlobalUnlock(hData);
+            PsKernelCodecPlatform.WinCloseClipboard();
+            return -1;
+        }
+        bool hasAlphaMask = biSize >= PsKernelCodecPlatform.BitmapV4HeaderSize
+            && hdrProbeLen >= PsKernelCodecPlatform.BitmapV4HeaderSize
+            && PsKernelCodecPlatform.ReadLe32(bih, 52) != 0;
+
+        nint srcBits = mem + (nint)hdrSize;
+        int opaqueMask = unchecked((int)0xFF000000);
+        for (int y = 0; y < h; y = y + 1) {
+            int sy = topDown ? y : (h - 1 - y);
+            nint rowPtr = srcBits + (nint)((long)sy * stride);
+            nint dstPtr = outPixels + (nint)((long)y * (long)w * 4L);
+            if (bpp == 32) {
+                if (hasAlphaMask) {
+                    NativeMemory.Copy(dstPtr, rowPtr, w * 4);
+                } else {
+                    Span<int> s32 = new Span<int>(rowPtr, w);
+                    Span<int> d32 = new Span<int>(dstPtr, w);
+                    for (int x = 0; x < w; x = x + 1) {
+                        d32[x] = s32[x] | opaqueMask;
+                    }
+                }
+            } else {
+                Span<byte> rowB = new Span<byte>(rowPtr, w * 3);
+                Span<int> d32 = new Span<int>(dstPtr, w);
+                for (int x = 0; x < w; x = x + 1) {
+                    int b = rowB[x * 3] & 255;
+                    int g = rowB[x * 3 + 1] & 255;
+                    int r = rowB[x * 3 + 2] & 255;
+                    d32[x] = opaqueMask | (r << 16) | (g << 8) | b;
+                }
+            }
+        }
+        PsKernelCodecPlatform.WinGlobalUnlock(hData);
+        PsKernelCodecPlatform.WinCloseClipboard();
+        return 0;
+#else
+        return -1;
+#endif
+    }
+}

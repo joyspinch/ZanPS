@@ -1,0 +1,778 @@
+using System;
+
+namespace ZanPS.Engine;
+
+// 纯 Zan 笔刷与局部修饰内核（常规/橡皮擦笔触、污点修复、减淡/加深、模糊/锐化/涂抹、海绵、频率分离修复）。
+public class PsKernelBrush {
+    public static void StampBrush(nint dst, int w, int h, int cxQ8, int cyQ8, int radiusQ8,
+                                  int hardness, int argb, int flow, int isEraser, nint mask) {
+        if (dst == 0 || w <= 0 || h <= 0 || radiusQ8 <= 0) { return; }
+        int flowC = PsKernelMath.Clamp255(flow);
+        if (flowC == 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+
+        double cx = (double)cxQ8 / 256.0;
+        double cy = (double)cyQ8 / 256.0;
+        double r = (double)radiusQ8 / 256.0;
+        if (r < 0.5) { r = 0.5; }
+
+        double hard = (double)PsKernelMath.Clamp(hardness, 0, 1000) / 1000.0;
+        double innerR = r * hard;
+        double feather = r - innerR;
+
+        int x0 = PsKernelMath.Clamp((int)Math.Floor(cx - r - 1.0), 0, w - 1);
+        int y0 = PsKernelMath.Clamp((int)Math.Floor(cy - r - 1.0), 0, h - 1);
+        int x1 = PsKernelMath.Clamp((int)Math.Ceiling(cx + r + 1.0), 0, w - 1);
+        int y1 = PsKernelMath.Clamp((int)Math.Ceiling(cy + r + 1.0), 0, h - 1);
+
+        int baseA = isEraser != 0 ? 255 : ((argb >> 24) & 255);
+        int modA = PsKernelMath.Div255(baseA * flowC);
+        if (modA == 0) { return; }
+
+        Span<int> dstSpan = new Span<int>(dst, count);
+        bool hasMask = mask != 0;
+        Span<byte> maskSpan = hasMask ? new Span<byte>(mask, count) : new Span<byte>(dst, 0);
+
+        double r2 = r * r;
+        for (int py = y0; py <= y1; py = py + 1) {
+            double dy = (double)py - cy;
+            double dy2 = dy * dy;
+            int rowOff = py * w;
+            for (int px = x0; px <= x1; px = px + 1) {
+                double dx = (double)px - cx;
+                double d2 = dx * dx + dy2;
+                if (d2 >= r2) { continue; }
+
+                double cov = 1.0;
+                if (feather > 0.001) {
+                    double dist = Math.Sqrt(d2);
+                    if (dist > innerR) {
+                        double t = (dist - innerR) / feather;
+                        if (t >= 1.0) { continue; }
+                        // Smoothstep Hermite falloff
+                        cov = 1.0 - (t * t * (3.0 - 2.0 * t));
+                    }
+                } else {
+                    double dist = Math.Sqrt(d2);
+                    if (r - dist < 1.0) {
+                        // 1px anti-aliasing for hard brush edge
+                        cov = r - dist;
+                        if (cov < 0.0) { cov = 0.0; }
+                        if (cov > 1.0) { cov = 1.0; }
+                    }
+                }
+
+                int eff = PsKernelMath.Clamp255((int)(cov * (double)modA + 0.5));
+                int idx = rowOff + px;
+                if (hasMask) {
+                    int m = maskSpan[idx] & 255;
+                    if (m == 0) { continue; }
+                    if (m < 255) { eff = PsKernelMath.Div255(eff * m); }
+                }
+                if (eff == 0) { continue; }
+
+                if (isEraser != 0) {
+                    int d = dstSpan[idx];
+                    int da = (d >> 24) & 255;
+                    if (da == 0) { continue; }
+                    int na = PsKernelMath.Div255(da * (255 - eff));
+                    dstSpan[idx] = (na << 24) | (d & 0x00FFFFFF);
+                } else {
+                    dstSpan[idx] = PsKernelBlend.CompositePixelStraight(dstSpan[idx], argb, 0, eff);
+                }
+            }
+        }
+    }
+
+    public static void SpotHealDab(nint dst, nint srcRef, int w, int h, int cx, int cy,
+                                   int radius, int hardness, int flow, nint selMask, int preserveAlpha) {
+        if (dst == 0 || w <= 0 || h <= 0 || radius <= 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+
+        nint refPtr = srcRef != 0 ? srcRef : dst;
+        int r = PsKernelMath.Clamp(radius, 1, 256);
+        int rOut = r + (r >= 8 ? (r / 4) : 2);
+        double rOutD = (double)rOut;
+        double rOut2 = rOutD * rOutD;
+        double rD = (double)r;
+        double r2 = rD * rD;
+        double hard = (double)PsKernelMath.Clamp(hardness, 0, 1000) / 1000.0;
+        double innerR = rD * hard * 0.85;
+        double feather = rD - innerR;
+        double flowNorm = (double)PsKernelMath.Clamp(flow, 1, 255) / 255.0;
+
+        int x0 = cx - r; if (x0 < 0) { x0 = 0; }
+        int y0 = cy - r; if (y0 < 0) { y0 = 0; }
+        int x1 = cx + r; if (x1 >= w) { x1 = w - 1; }
+        int y1 = cy + r; if (y1 >= h) { y1 = h - 1; }
+        if (x1 < x0 || y1 < y0) { return; }
+
+        double[] ux = new double[16];
+        double[] uy = new double[16];
+        for (int k = 0; k < 16; k = k + 1) {
+            double ang = (double)k * (6.283185307179586 / 16.0);
+            ux[k] = Math.Cos(ang);
+            uy[k] = Math.Sin(ang);
+        }
+
+        Span<int> dstSpan = new Span<int>(dst, count);
+        Span<int> refSpan = new Span<int>(refPtr, count);
+        bool hasMask = selMask != 0;
+        Span<byte> maskSpan = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(dst, 0);
+
+        for (int py = y0; py <= y1; py = py + 1) {
+            double dy = (double)(py - cy);
+            double dy2 = dy * dy;
+            int row = py * w;
+            for (int px = x0; px <= x1; px = px + 1) {
+                double dx = (double)(px - cx);
+                double d2 = dx * dx + dy2;
+                if (d2 > r2) { continue; }
+
+                int idx = row + px;
+                int dp = dstSpan[idx];
+                int da = (dp >> 24) & 255;
+                if (preserveAlpha != 0 && da == 0) { continue; }
+
+                double cov = 1.0;
+                if (feather > 0.001) {
+                    double dist = Math.Sqrt(d2);
+                    if (dist > innerR) {
+                        double t = (dist - innerR) / feather;
+                        if (t >= 1.0) { continue; }
+                        cov = 1.0 - (t * t * (3.0 - 2.0 * t));
+                    }
+                }
+                cov = cov * flowNorm;
+                if (hasMask) {
+                    int sv = maskSpan[idx] & 255;
+                    if (sv == 0) { continue; }
+                    cov = cov * ((double)sv / 255.0);
+                }
+                if (cov <= 0.001) { continue; }
+
+                double c = d2 - rOut2;
+                double sumW = 0.0;
+                double sumR = 0.0;
+                double sumG = 0.0;
+                double sumB = 0.0;
+                double sumA = 0.0;
+                for (int k = 0; k < 16; k = k + 1) {
+                    double b = dx * ux[k] + dy * uy[k];
+                    double disc = b * b - c;
+                    if (disc <= 0.0) { continue; }
+                    double tRay = -b + Math.Sqrt(disc);
+                    int sx = (int)((double)px + tRay * ux[k] + 0.5);
+                    int sy = (int)((double)py + tRay * uy[k] + 0.5);
+                    if (sx < 0 || sx >= w || sy < 0 || sy >= h) { continue; }
+                    int sp = refSpan[sy * w + sx];
+                    int sa = (sp >> 24) & 255;
+                    double wRay = 1.0 / (tRay * tRay + 1.0);
+                    sumW = sumW + wRay;
+                    sumA = sumA + wRay * (double)sa;
+                    sumR = sumR + wRay * (double)((sp >> 16) & 255) * (double)sa / 255.0;
+                    sumG = sumG + wRay * (double)((sp >> 8) & 255) * (double)sa / 255.0;
+                    sumB = sumB + wRay * (double)(sp & 255) * (double)sa / 255.0;
+                }
+                if (sumW <= 1e-9) { continue; }
+
+                double healA = sumA / sumW;
+                int hr = 0;
+                int hg = 0;
+                int hb = 0;
+                if (healA > 0.5) {
+                    double invHa = 255.0 / healA;
+                    hr = PsKernelMath.Clamp255((int)((sumR / sumW) * invHa + 0.5));
+                    hg = PsKernelMath.Clamp255((int)((sumG / sumW) * invHa + 0.5));
+                    hb = PsKernelMath.Clamp255((int)((sumB / sumW) * invHa + 0.5));
+                }
+                int ha = preserveAlpha != 0 ? da : PsKernelMath.Clamp255((int)(healA + 0.5));
+                if (cov >= 0.999) {
+                    dstSpan[idx] = (ha << 24) | (hr << 16) | (hg << 8) | hb;
+                } else {
+                    int dr = (dp >> 16) & 255;
+                    int dg = (dp >> 8) & 255;
+                    int db = dp & 255;
+                    int outR = PsKernelMath.Clamp255((int)((double)dr + ((double)hr - (double)dr) * cov + 0.5));
+                    int outG = PsKernelMath.Clamp255((int)((double)dg + ((double)hg - (double)dg) * cov + 0.5));
+                    int outB = PsKernelMath.Clamp255((int)((double)db + ((double)hb - (double)db) * cov + 0.5));
+                    int outA = preserveAlpha != 0 ? da : PsKernelMath.Clamp255((int)((double)da + ((double)ha - (double)da) * cov + 0.5));
+                    dstSpan[idx] = (outA << 24) | (outR << 16) | (outG << 8) | outB;
+                }
+            }
+        }
+    }
+
+    public static void DodgeBurnDab(nint pixels, int w, int h, int cx, int cy, int radius,
+                                    int hardness, int exposure255, int mode, nint selMask, int preserveAlpha) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+
+        int r = PsKernelMath.Clamp(radius, 1, 256);
+        double rD = (double)r;
+        double r2 = rD * rD;
+        double hard = (double)PsKernelMath.Clamp(hardness, 0, 1000) / 1000.0;
+        double innerR = rD * hard * 0.85;
+        double feather = rD - innerR;
+        double expNorm = (double)PsKernelMath.Clamp(exposure255, 1, 255) / 255.0;
+
+        int x0 = cx - r; if (x0 < 0) { x0 = 0; }
+        int y0 = cy - r; if (y0 < 0) { y0 = 0; }
+        int x1 = cx + r; if (x1 >= w) { x1 = w - 1; }
+        int y1 = cy + r; if (y1 >= h) { y1 = h - 1; }
+        if (x1 < x0 || y1 < y0) { return; }
+
+        Span<int> pixSpan = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> maskSpan = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int py = y0; py <= y1; py = py + 1) {
+            double dy = (double)(py - cy);
+            double dy2 = dy * dy;
+            int row = py * w;
+            for (int px = x0; px <= x1; px = px + 1) {
+                double dx = (double)(px - cx);
+                double d2 = dx * dx + dy2;
+                if (d2 >= r2) { continue; }
+
+                int idx = row + px;
+                int p = pixSpan[idx];
+                int a = (p >> 24) & 255;
+                if (a == 0) { continue; }
+
+                double cov = 1.0;
+                if (feather > 0.001) {
+                    double dist = Math.Sqrt(d2);
+                    if (dist > innerR) {
+                        double t = (dist - innerR) / feather;
+                        if (t >= 1.0) { continue; }
+                        cov = 1.0 - (t * t * (3.0 - 2.0 * t));
+                    }
+                }
+                cov = cov * expNorm * 0.55;
+                if (hasMask) {
+                    int sv = maskSpan[idx] & 255;
+                    if (sv == 0) { continue; }
+                    cov = cov * ((double)sv / 255.0);
+                }
+                if (cov <= 0.001) { continue; }
+
+                double rf = (double)((p >> 16) & 255);
+                double gf = (double)((p >> 8) & 255);
+                double bf = (double)(p & 255);
+                if (mode == 0) {
+                    rf = rf + (255.0 - rf) * cov * (0.35 + 0.65 * (rf / 255.0));
+                    gf = gf + (255.0 - gf) * cov * (0.35 + 0.65 * (gf / 255.0));
+                    bf = bf + (255.0 - bf) * cov * (0.35 + 0.65 * (bf / 255.0));
+                } else {
+                    rf = rf - rf * cov * (0.35 + 0.65 * (1.0 - rf / 255.0));
+                    gf = gf - gf * cov * (0.35 + 0.65 * (1.0 - gf / 255.0));
+                    bf = bf - bf * cov * (0.35 + 0.65 * (1.0 - bf / 255.0));
+                }
+                int nr = PsKernelMath.Clamp255((int)(rf + 0.5));
+                int ng = PsKernelMath.Clamp255((int)(gf + 0.5));
+                int nb = PsKernelMath.Clamp255((int)(bf + 0.5));
+                pixSpan[idx] = (a << 24) | (nr << 16) | (ng << 8) | nb;
+            }
+        }
+    }
+
+    private static void SamplePatchBilinearPremul(int[] patch, int bx0, int by0, int bw, int bh,
+                                                  double sx, double sy,
+                                                  out double outPa, out double outPr, out double outPg, out double outPb) {
+        double lx = sx - (double)bx0;
+        double ly = sy - (double)by0;
+        if (lx < 0.0) { lx = 0.0; }
+        if (ly < 0.0) { ly = 0.0; }
+        if (lx > (double)(bw - 1)) { lx = (double)(bw - 1); }
+        if (ly > (double)(bh - 1)) { ly = (double)(bh - 1); }
+
+        int ix = (int)lx;
+        int iy = (int)ly;
+        int ix1 = ix + 1 < bw ? ix + 1 : ix;
+        int iy1 = iy + 1 < bh ? iy + 1 : iy;
+        double fx = lx - (double)ix;
+        double fy = ly - (double)iy;
+        double w00 = (1.0 - fx) * (1.0 - fy);
+        double w10 = fx * (1.0 - fy);
+        double w01 = (1.0 - fx) * fy;
+        double w11 = fx * fy;
+
+        int p00 = patch[iy * bw + ix];
+        int p10 = patch[iy * bw + ix1];
+        int p01 = patch[iy1 * bw + ix];
+        int p11 = patch[iy1 * bw + ix1];
+
+        double a00 = (double)((p00 >> 24) & 255);
+        double a10 = (double)((p10 >> 24) & 255);
+        double a01 = (double)((p01 >> 24) & 255);
+        double a11 = (double)((p11 >> 24) & 255);
+
+        outPa = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        outPr = ((double)((p00 >> 16) & 255) * a00) * w00
+              + ((double)((p10 >> 16) & 255) * a10) * w10
+              + ((double)((p01 >> 16) & 255) * a01) * w01
+              + ((double)((p11 >> 16) & 255) * a11) * w11;
+        outPg = ((double)((p00 >> 8) & 255) * a00) * w00
+              + ((double)((p10 >> 8) & 255) * a10) * w10
+              + ((double)((p01 >> 8) & 255) * a01) * w01
+              + ((double)((p11 >> 8) & 255) * a11) * w11;
+        outPb = ((double)(p00 & 255) * a00) * w00
+              + ((double)(p10 & 255) * a10) * w10
+              + ((double)(p01 & 255) * a01) * w01
+              + ((double)(p11 & 255) * a11) * w11;
+    }
+
+    private static double Kernel5x5Weight(int ky, int kx) {
+        int ay = ky < 0 ? -ky : ky;
+        int ax = kx < 0 ? -kx : kx;
+        if (ay == 0) {
+            if (ax == 0) { return 41.0; }
+            if (ax == 1) { return 26.0; }
+            return 7.0;
+        }
+        if (ay == 1) {
+            if (ax == 0) { return 26.0; }
+            if (ax == 1) { return 16.0; }
+            return 4.0;
+        }
+        if (ax == 0) { return 7.0; }
+        if (ax == 1) { return 4.0; }
+        return 1.0;
+    }
+
+    private static int RetouchSharpenPixel(int[] patch, int bx0, int by0, int bx1, int by1, int bw,
+                                           int px, int py, int cur, int ca, double cr, double cg, double cb, double cov) {
+        double sumA = 0.0;
+        double sumR = 0.0;
+        double sumG = 0.0;
+        double sumB = 0.0;
+        double wsum = 0.0;
+        for (int ky = -1; ky <= 1; ky = ky + 1) {
+            int sy = py + ky;
+            if (sy < by0) { sy = by0; }
+            if (sy > by1) { sy = by1; }
+            int sRow = (sy - by0) * bw;
+            for (int kx = -1; kx <= 1; kx = kx + 1) {
+                int sx = px + kx;
+                if (sx < bx0) { sx = bx0; }
+                if (sx > bx1) { sx = bx1; }
+                int sp = patch[sRow + (sx - bx0)];
+                double sa = (double)((sp >> 24) & 255);
+                double kw = (kx == 0 && ky == 0) ? 4.0 : ((kx == 0 || ky == 0) ? 2.0 : 1.0);
+                sumA = sumA + sa * kw;
+                sumR = sumR + (double)((sp >> 16) & 255) * sa * kw;
+                sumG = sumG + (double)((sp >> 8) & 255) * sa * kw;
+                sumB = sumB + (double)(sp & 255) * sa * kw;
+                wsum = wsum + kw;
+            }
+        }
+        double ba = sumA / wsum;
+        if (ba < 1.0) { return cur; }
+        double br = (sumR / wsum) / ba;
+        double bg = (sumG / wsum) / ba;
+        double bb = (sumB / wsum) / ba;
+        double gain = cov * 1.15;
+        double drS = (cr - br) * gain;
+        double dgS = (cg - bg) * gain;
+        double dbS = (cb - bb) * gain;
+        if (drS > 96.0) { drS = 96.0; } else if (drS < -96.0) { drS = -96.0; }
+        if (dgS > 96.0) { dgS = 96.0; } else if (dgS < -96.0) { dgS = -96.0; }
+        if (dbS > 96.0) { dbS = 96.0; } else if (dbS < -96.0) { dbS = -96.0; }
+        int nr = PsKernelMath.Clamp255((int)(cr + drS + 0.5));
+        int ng = PsKernelMath.Clamp255((int)(cg + dgS + 0.5));
+        int nb = PsKernelMath.Clamp255((int)(cb + dbS + 0.5));
+        return (ca << 24) | (nr << 16) | (ng << 8) | nb;
+    }
+
+    private static void SamplePatchBlur5x5Premul(int[] patch, int bx0, int by0, int bx1, int by1, int bw,
+                                                 int px, int py,
+                                                 out double tpa, out double tpr, out double tpg, out double tpb) {
+        double aSum = 0.0;
+        double rSum = 0.0;
+        double gSum = 0.0;
+        double bSum = 0.0;
+        double wsum = 0.0;
+        for (int ky = -2; ky <= 2; ky = ky + 1) {
+            int sy = py + ky;
+            if (sy < by0) { sy = by0; }
+            if (sy > by1) { sy = by1; }
+            int sRow = (sy - by0) * bw;
+            for (int kx = -2; kx <= 2; kx = kx + 1) {
+                int sx = px + kx;
+                if (sx < bx0) { sx = bx0; }
+                if (sx > bx1) { sx = bx1; }
+                int sp = patch[sRow + (sx - bx0)];
+                double sa = (double)((sp >> 24) & 255);
+                double kw = PsKernelBrush.Kernel5x5Weight(ky, kx);
+                aSum = aSum + sa * kw;
+                rSum = rSum + (double)((sp >> 16) & 255) * sa * kw;
+                gSum = gSum + (double)((sp >> 8) & 255) * sa * kw;
+                bSum = bSum + (double)(sp & 255) * sa * kw;
+                wsum = wsum + kw;
+            }
+        }
+        tpa = aSum / wsum;
+        tpr = rSum / wsum;
+        tpg = gSum / wsum;
+        tpb = bSum / wsum;
+    }
+
+    public static void RetouchDab(nint pixels, int w, int h, int cx, int cy, int radius,
+                                  int hardness, int strength255, int mode, int dirXQ8, int dirYQ8,
+                                  nint selMask, int preserveAlpha) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0 || strength255 <= 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+
+        int x0 = cx - radius - 1;
+        int y0 = cy - radius - 1;
+        int x1 = cx + radius + 1;
+        int y1 = cy + radius + 1;
+        if (x0 < 0) { x0 = 0; }
+        if (y0 < 0) { y0 = 0; }
+        if (x1 >= w) { x1 = w - 1; }
+        if (y1 >= h) { y1 = h - 1; }
+        if (x1 < x0 || y1 < y0) { return; }
+
+        double pushX = 0.0;
+        double pushY = 0.0;
+        int pad = 2;
+        if (mode == 2) {
+            pushX = (double)dirXQ8 / 256.0;
+            pushY = (double)dirYQ8 / 256.0;
+            double pLen = Math.Sqrt(pushX * pushX + pushY * pushY);
+            double maxPush = (double)radius * 0.55;
+            if (maxPush > 20.0) { maxPush = 20.0; }
+            if (maxPush < 2.0) { maxPush = 2.0; }
+            if (pLen > maxPush) {
+                double sc = maxPush / pLen;
+                pushX = pushX * sc;
+                pushY = pushY * sc;
+            }
+            if (pLen < 0.05) { return; }
+            pad = 22;
+        }
+
+        int bx0 = x0 - pad; if (bx0 < 0) { bx0 = 0; }
+        int by0 = y0 - pad; if (by0 < 0) { by0 = 0; }
+        int bx1 = x1 + pad; if (bx1 >= w) { bx1 = w - 1; }
+        int by1 = y1 + pad; if (by1 >= h) { by1 = h - 1; }
+        int bw = bx1 - bx0 + 1;
+        int bh = by1 - by0 + 1;
+        long patchCount64 = (long)bw * (long)bh;
+        if (patchCount64 <= 0 || patchCount64 > 2147483647L) { return; }
+
+        Span<int> pixSpan = new Span<int>(pixels, count);
+        int[] patch = new int[(int)patchCount64];
+        for (int py = 0; py < bh; py = py + 1) {
+            int dstRow = py * bw;
+            int srcRow = (by0 + py) * w + bx0;
+            for (int px = 0; px < bw; px = px + 1) {
+                patch[dstRow + px] = pixSpan[srcRow + px];
+            }
+        }
+
+        double r = (double)radius;
+        double r2 = r * r;
+        double hard = (double)PsKernelMath.Clamp(hardness, 0, 1000) / 1000.0;
+        double innerR = r * hard;
+        double feather = r - innerR;
+        double strNorm = (double)PsKernelMath.Clamp(strength255, 1, 255) / 255.0;
+
+        bool hasMask = selMask != 0;
+        Span<byte> maskSpan = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int py = y0; py <= y1; py = py + 1) {
+            double dy = (double)(py - cy);
+            double dy2 = dy * dy;
+            int row = py * w;
+            int patchRow = (py - by0) * bw;
+            for (int px = x0; px <= x1; px = px + 1) {
+                double dx = (double)(px - cx);
+                double d2 = dx * dx + dy2;
+                if (d2 >= r2) { continue; }
+
+                double cov = 1.0;
+                if (feather > 0.001) {
+                    double dist = Math.Sqrt(d2);
+                    if (dist > innerR) {
+                        double t = (dist - innerR) / feather;
+                        if (t >= 1.0) { continue; }
+                        cov = 1.0 - (t * t * (3.0 - 2.0 * t));
+                    }
+                }
+                cov = cov * strNorm;
+
+                int idx = row + px;
+                if (hasMask) {
+                    int sv = maskSpan[idx] & 255;
+                    if (sv == 0) { continue; }
+                    cov = cov * ((double)sv / 255.0);
+                }
+                if (cov <= 0.001) { continue; }
+
+                int cur = patch[patchRow + (px - bx0)];
+                int ca = (cur >> 24) & 255;
+                if (preserveAlpha != 0 && ca == 0) { continue; }
+
+                double cr = (double)((cur >> 16) & 255);
+                double cg = (double)((cur >> 8) & 255);
+                double cb = (double)(cur & 255);
+
+                if (mode == 1) {
+                    // Local Sharpen (premultiplied 3x3 unsharp boost, preserves alpha)
+                    if (ca == 0) { continue; }
+                    pixSpan[idx] = PsKernelBrush.RetouchSharpenPixel(
+                        patch, bx0, by0, bx1, by1, bw, px, py, cur, ca, cr, cg, cb, cov);
+                } else {
+                    double cpa = (double)ca;
+                    double cpr = cr * cpa;
+                    double cpg = cg * cpa;
+                    double cpb = cb * cpa;
+                    double tpa = 0.0;
+                    double tpr = 0.0;
+                    double tpg = 0.0;
+                    double tpb = 0.0;
+                    if (mode == 2) {
+                        // Smudge: sample upstream along -push
+                        PsKernelBrush.SamplePatchBilinearPremul(
+                            patch, bx0, by0, bw, bh,
+                            (double)px - pushX, (double)py - pushY,
+                            out tpa, out tpr, out tpg, out tpb);
+                    } else {
+                        // Blur: 5x5 premultiplied Gaussian
+                        PsKernelBrush.SamplePatchBlur5x5Premul(
+                            patch, bx0, by0, bx1, by1, bw, px, py,
+                            out tpa, out tpr, out tpg, out tpb);
+                    }
+
+                    double opa = cpa + (tpa - cpa) * cov;
+                    double opr = cpr + (tpr - cpr) * cov;
+                    double opg = cpg + (tpg - cpg) * cov;
+                    double opb = cpb + (tpb - cpb) * cov;
+                    int oa = preserveAlpha != 0 ? ca : PsKernelMath.Clamp255((int)(opa + 0.5));
+                    if (oa == 0) {
+                        pixSpan[idx] = 0;
+                    } else {
+                        double denom = preserveAlpha != 0 ? (opa > 0.5 ? opa : cpa) : opa;
+                        if (denom < 0.5) { denom = 1.0; }
+                        int nr = PsKernelMath.Clamp255((int)(opr / denom + 0.5));
+                        int ng = PsKernelMath.Clamp255((int)(opg / denom + 0.5));
+                        int nb = PsKernelMath.Clamp255((int)(opb / denom + 0.5));
+                        pixSpan[idx] = (oa << 24) | (nr << 16) | (ng << 8) | nb;
+                    }
+                }
+            }
+        }
+    }
+
+    public static void BrushSpongeDab(nint pixels, int w, int h, int cx, int cy, int radius,
+                                      int hardness, int flowPct, bool saturateMode, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0) { return; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+
+        double flow = (double)PsKernelMath.Clamp(flowPct, 1, 100) / 100.0;
+        double hard = (double)PsKernelMath.Clamp(hardness, 0, 100) / 100.0;
+        double radF = (double)radius;
+
+        int x0 = cx - radius; if (x0 < 0) { x0 = 0; }
+        int y0 = cy - radius; if (y0 < 0) { y0 = 0; }
+        int x1 = cx + radius; if (x1 >= w) { x1 = w - 1; }
+        int y1 = cy + radius; if (y1 >= h) { y1 = h - 1; }
+        if (x1 < x0 || y1 < y0) { return; }
+
+        Span<int> pixSpan = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> maskSpan = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int y = y0; y <= y1; y = y + 1) {
+            double dy = (double)(y - cy);
+            int row = y * w;
+            for (int x = x0; x <= x1; x = x + 1) {
+                double dx = (double)(x - cx);
+                double dist = Math.Sqrt(dx * dx + dy * dy);
+                if (dist > radF) { continue; }
+                double norm = dist / radF;
+                double falloff = 1.0;
+                if (norm > hard && hard < 0.999) {
+                    double u = (norm - hard) / (1.0 - hard);
+                    falloff = 1.0 - u * u * (3.0 - 2.0 * u);
+                }
+                int idx = row + x;
+                int px = pixSpan[idx];
+                int a = (px >> 24) & 255;
+                if (a == 0) { continue; }
+                double sm = 1.0;
+                if (hasMask) {
+                    int mv = maskSpan[idx] & 255;
+                    if (mv == 0) { continue; }
+                    sm = (double)mv / 255.0;
+                }
+                double wEff = falloff * flow * sm;
+                if (wEff <= 0.0) { continue; }
+
+                double r = (double)((px >> 16) & 255);
+                double g = (double)((px >> 8) & 255);
+                double b = (double)(px & 255);
+                double luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                double factor = saturateMode ? (1.0 + wEff * 1.25) : (1.0 - wEff);
+                int rr = PsKernelMath.Clamp255((int)(luma + (r - luma) * factor + 0.5));
+                int gg = PsKernelMath.Clamp255((int)(luma + (g - luma) * factor + 0.5));
+                int bb = PsKernelMath.Clamp255((int)(luma + (b - luma) * factor + 0.5));
+                pixSpan[idx] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+            }
+        }
+    }
+
+    private static void BuildBoxSat(Span<int> pixels, int w, int h, int bx0, int by0, int bw, int bh,
+                                    long[] satR, long[] satG, long[] satB) {
+        int sw = bw + 1;
+        for (int ly = 0; ly < bh; ly = ly + 1) {
+            int py = PsKernelMath.Clamp(by0 + ly, 0, h - 1);
+            int pixRow = py * w;
+            int curRow = (ly + 1) * sw;
+            int upRow = ly * sw;
+            long rowR = 0L;
+            long rowG = 0L;
+            long rowB = 0L;
+            for (int lx = 0; lx < bw; lx = lx + 1) {
+                int px = PsKernelMath.Clamp(bx0 + lx, 0, w - 1);
+                int c = pixels[pixRow + px];
+                rowR = rowR + (long)((c >> 16) & 255);
+                rowG = rowG + (long)((c >> 8) & 255);
+                rowB = rowB + (long)(c & 255);
+                int cur = curRow + (lx + 1);
+                int up = upRow + (lx + 1);
+                satR[cur] = satR[up] + rowR;
+                satG[cur] = satG[up] + rowG;
+                satB[cur] = satB[up] + rowB;
+            }
+        }
+    }
+
+    private static double QueryBoxSat(long[] sat, int sw, int x0, int y0, int x1, int y1) {
+        long s = sat[(y1 + 1) * sw + (x1 + 1)]
+               - sat[y0 * sw + (x1 + 1)]
+               - sat[(y1 + 1) * sw + x0]
+               + sat[y0 * sw + x0];
+        int cnt = (x1 - x0 + 1) * (y1 - y0 + 1);
+        return cnt > 0 ? ((double)s / (double)cnt) : 0.0;
+    }
+
+    public static int BrushHealFreqDab(nint pixels, int w, int h, int srcX, int srcY, int dstX, int dstY,
+                                       int radius, int hardness, int flowPct, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0) { return -1; }
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return -1; }
+        int count = (int)count64;
+
+        int rad = PsKernelMath.Clamp(radius, 1, 256);
+        int lfR = PsKernelMath.Clamp(rad / 2, 2, 16);
+        double flow = (double)PsKernelMath.Clamp(flowPct, 1, 100) / 100.0;
+        double hard = (double)PsKernelMath.Clamp(hardness, 0, 100) / 100.0;
+        double radF = (double)rad;
+
+        int bw = 2 * (rad + lfR) + 1;
+        int bh = bw;
+        int sw = bw + 1;
+        int satSz = sw * (bh + 1);
+        long[] sSatR = new long[satSz];
+        long[] sSatG = new long[satSz];
+        long[] sSatB = new long[satSz];
+        long[] dSatR = new long[satSz];
+        long[] dSatG = new long[satSz];
+        long[] dSatB = new long[satSz];
+        int pw = 2 * rad + 1;
+        int[] srcPatch = new int[pw * pw];
+
+        Span<int> pixSpan = new Span<int>(pixels, count);
+        int sbx0 = srcX - rad - lfR;
+        int sby0 = srcY - rad - lfR;
+        int dbx0 = dstX - rad - lfR;
+        int dby0 = dstY - rad - lfR;
+        PsKernelBrush.BuildBoxSat(pixSpan, w, h, sbx0, sby0, bw, bh, sSatR, sSatG, sSatB);
+        PsKernelBrush.BuildBoxSat(pixSpan, w, h, dbx0, dby0, bw, bh, dSatR, dSatG, dSatB);
+
+        for (int dy = -rad; dy <= rad; dy = dy + 1) {
+            int sy = PsKernelMath.Clamp(srcY + dy, 0, h - 1);
+            int pRow = (dy + rad) * pw;
+            int sRow = sy * w;
+            for (int dx = -rad; dx <= rad; dx = dx + 1) {
+                int sx = PsKernelMath.Clamp(srcX + dx, 0, w - 1);
+                srcPatch[pRow + (dx + rad)] = pixSpan[sRow + sx];
+            }
+        }
+
+        bool hasMask = selMask != 0;
+        Span<byte> maskSpan = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int dy = -rad; dy <= rad; dy = dy + 1) {
+            int py = dstY + dy;
+            if (py < 0 || py >= h) { continue; }
+            int ly = dy + rad + lfR;
+            int pRow = (dy + rad) * pw;
+            int dRow = py * w;
+            for (int dx = -rad; dx <= rad; dx = dx + 1) {
+                int px = dstX + dx;
+                if (px < 0 || px >= w) { continue; }
+                double dist = Math.Sqrt((double)(dx * dx + dy * dy));
+                if (dist > radF) { continue; }
+                double norm = dist / radF;
+                double falloff = 1.0;
+                if (norm > hard && hard < 0.999) {
+                    double u = (norm - hard) / (1.0 - hard);
+                    falloff = 1.0 - u * u * (3.0 - 2.0 * u);
+                }
+                int idx = dRow + px;
+                double sm = 1.0;
+                if (hasMask) {
+                    int mv = maskSpan[idx] & 255;
+                    if (mv == 0) { continue; }
+                    sm = (double)mv / 255.0;
+                }
+                double wEff = falloff * flow * sm;
+                if (wEff <= 0.0) { continue; }
+
+                int lx = dx + rad + lfR;
+                double slR = PsKernelBrush.QueryBoxSat(sSatR, sw, lx - lfR, ly - lfR, lx + lfR, ly + lfR);
+                double slG = PsKernelBrush.QueryBoxSat(sSatG, sw, lx - lfR, ly - lfR, lx + lfR, ly + lfR);
+                double slB = PsKernelBrush.QueryBoxSat(sSatB, sw, lx - lfR, ly - lfR, lx + lfR, ly + lfR);
+                double dlR = PsKernelBrush.QueryBoxSat(dSatR, sw, lx - lfR, ly - lfR, lx + lfR, ly + lfR);
+                double dlG = PsKernelBrush.QueryBoxSat(dSatG, sw, lx - lfR, ly - lfR, lx + lfR, ly + lfR);
+                double dlB = PsKernelBrush.QueryBoxSat(dSatB, sw, lx - lfR, ly - lfR, lx + lfR, ly + lfR);
+
+                int sc = srcPatch[pRow + (dx + rad)];
+                int dc = pixSpan[idx];
+                int da = (dc >> 24) & 255;
+                if (da == 0) { continue; }
+                double sr = (double)((sc >> 16) & 255);
+                double sg = (double)((sc >> 8) & 255);
+                double sb = (double)(sc & 255);
+                double dr = (double)((dc >> 16) & 255);
+                double dg = (double)((dc >> 8) & 255);
+                double db = (double)(dc & 255);
+
+                // Frequency separation: dst_low + (src - src_low)
+                double hr = dlR + (sr - slR);
+                double hg = dlG + (sg - slG);
+                double hb = dlB + (sb - slB);
+                int rr = PsKernelMath.Clamp255((int)(dr + (hr - dr) * wEff + 0.5));
+                int gg = PsKernelMath.Clamp255((int)(dg + (hg - dg) * wEff + 0.5));
+                int bb = PsKernelMath.Clamp255((int)(db + (hb - db) * wEff + 0.5));
+                pixSpan[idx] = (da << 24) | (rr << 16) | (gg << 8) | bb;
+            }
+        }
+
+        return 0;
+    }
+}

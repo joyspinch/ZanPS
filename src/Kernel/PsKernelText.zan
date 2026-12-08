@@ -1,0 +1,587 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Gui.Engine.Font;
+using Gui.Graphics.Font;
+
+namespace ZanPS.Engine;
+
+internal class PsPlacedGlyph {
+    public GlyphBitmap bmp;
+    public int gx;
+    public int gy;
+    public bool manualShear;
+
+    public PsPlacedGlyph(GlyphBitmap bmp, int gx, int gy, bool manualShear) {
+        this.bmp = bmp;
+        this.gx = gx;
+        this.gy = gy;
+        this.manualShear = manualShear;
+    }
+}
+
+// 纯 Zan 跨平台文字光栅内核：
+// 1. RenderTextBasic：确定性 5x7 矢量点阵 2x2 超采样回退渲染器（与原 C11 算法逐像素一致）
+// 2. RenderTextTrueType：基于 Zan.Gui 纯 Zan TrueType/OpenType 解析器、分析型抗锯齿光栅器与 CJK/Emoji 回退链
+public class PsKernelText {
+    private static void SetRows(int[] r, int r0, int r1, int r2, int r3, int r4, int r5, int r6) {
+        r[0] = r0; r[1] = r1; r[2] = r2; r[3] = r3; r[4] = r4; r[5] = r5; r[6] = r6;
+    }
+
+    private static void Glyph5x7(int cp, int[] rows) {
+        if (cp >= 97 && cp <= 122) { cp = cp - 32; } // 'a'..'z' -> 'A'..'Z'
+        if (cp == 32) { PsKernelText.SetRows(rows, 0, 0, 0, 0, 0, 0, 0); return; }        // ' '
+        if (cp == 33) { PsKernelText.SetRows(rows, 4, 4, 4, 4, 4, 0, 4); return; }        // '!'
+        if (cp == 34) { PsKernelText.SetRows(rows, 10, 10, 10, 0, 0, 0, 0); return; }     // '"'
+        if (cp == 35) { PsKernelText.SetRows(rows, 10, 31, 10, 10, 31, 10, 0); return; }  // '#'
+        if (cp == 36) { PsKernelText.SetRows(rows, 4, 15, 20, 14, 5, 30, 4); return; }    // '$'
+        if (cp == 37) { PsKernelText.SetRows(rows, 25, 25, 2, 4, 8, 19, 19); return; }    // '%'
+        if (cp == 38) { PsKernelText.SetRows(rows, 12, 18, 20, 8, 21, 18, 13); return; }  // '&'
+        if (cp == 39) { PsKernelText.SetRows(rows, 4, 4, 8, 0, 0, 0, 0); return; }        // '\''
+        if (cp == 40) { PsKernelText.SetRows(rows, 2, 4, 8, 8, 8, 4, 2); return; }        // '('
+        if (cp == 41) { PsKernelText.SetRows(rows, 8, 4, 2, 2, 2, 4, 8); return; }        // ')'
+        if (cp == 42) { PsKernelText.SetRows(rows, 0, 4, 21, 14, 21, 4, 0); return; }     // '*'
+        if (cp == 43) { PsKernelText.SetRows(rows, 0, 4, 4, 31, 4, 4, 0); return; }       // '+'
+        if (cp == 44) { PsKernelText.SetRows(rows, 0, 0, 0, 0, 4, 4, 8); return; }        // ','
+        if (cp == 45) { PsKernelText.SetRows(rows, 0, 0, 0, 31, 0, 0, 0); return; }       // '-'
+        if (cp == 46) { PsKernelText.SetRows(rows, 0, 0, 0, 0, 0, 6, 6); return; }        // '.'
+        if (cp == 47) { PsKernelText.SetRows(rows, 1, 2, 2, 4, 8, 8, 16); return; }       // '/'
+        if (cp == 48) { PsKernelText.SetRows(rows, 14, 17, 19, 21, 25, 17, 14); return; } // '0'
+        if (cp == 49) { PsKernelText.SetRows(rows, 4, 12, 4, 4, 4, 4, 14); return; }      // '1'
+        if (cp == 50) { PsKernelText.SetRows(rows, 14, 17, 1, 2, 4, 8, 31); return; }     // '2'
+        if (cp == 51) { PsKernelText.SetRows(rows, 31, 2, 4, 2, 1, 17, 14); return; }     // '3'
+        if (cp == 52) { PsKernelText.SetRows(rows, 2, 6, 10, 18, 31, 2, 2); return; }     // '4'
+        if (cp == 53) { PsKernelText.SetRows(rows, 31, 16, 30, 1, 1, 17, 14); return; }   // '5'
+        if (cp == 54) { PsKernelText.SetRows(rows, 6, 8, 16, 30, 17, 17, 14); return; }   // '6'
+        if (cp == 55) { PsKernelText.SetRows(rows, 31, 1, 2, 4, 8, 8, 8); return; }       // '7'
+        if (cp == 56) { PsKernelText.SetRows(rows, 14, 17, 17, 14, 17, 17, 14); return; } // '8'
+        if (cp == 57) { PsKernelText.SetRows(rows, 14, 17, 17, 15, 1, 2, 12); return; }   // '9'
+        if (cp == 58) { PsKernelText.SetRows(rows, 0, 6, 6, 0, 6, 6, 0); return; }        // ':'
+        if (cp == 59) { PsKernelText.SetRows(rows, 0, 6, 6, 0, 6, 4, 8); return; }        // ';'
+        if (cp == 60) { PsKernelText.SetRows(rows, 0, 2, 4, 8, 4, 2, 0); return; }        // '<'
+        if (cp == 61) { PsKernelText.SetRows(rows, 0, 0, 31, 0, 31, 0, 0); return; }      // '='
+        if (cp == 62) { PsKernelText.SetRows(rows, 0, 8, 4, 2, 4, 8, 0); return; }        // '>'
+        if (cp == 63) { PsKernelText.SetRows(rows, 14, 17, 1, 2, 4, 0, 4); return; }      // '?'
+        if (cp == 64) { PsKernelText.SetRows(rows, 14, 17, 23, 21, 23, 16, 14); return; } // '@'
+        if (cp == 65) { PsKernelText.SetRows(rows, 14, 17, 17, 31, 17, 17, 17); return; } // 'A'
+        if (cp == 66) { PsKernelText.SetRows(rows, 30, 17, 17, 30, 17, 17, 30); return; } // 'B'
+        if (cp == 67) { PsKernelText.SetRows(rows, 14, 17, 16, 16, 16, 17, 14); return; } // 'C'
+        if (cp == 68) { PsKernelText.SetRows(rows, 28, 18, 17, 17, 17, 18, 28); return; } // 'D'
+        if (cp == 69) { PsKernelText.SetRows(rows, 31, 16, 16, 30, 16, 16, 31); return; } // 'E'
+        if (cp == 70) { PsKernelText.SetRows(rows, 31, 16, 16, 30, 16, 16, 16); return; } // 'F'
+        if (cp == 71) { PsKernelText.SetRows(rows, 14, 17, 16, 23, 17, 17, 15); return; } // 'G'
+        if (cp == 72) { PsKernelText.SetRows(rows, 17, 17, 17, 31, 17, 17, 17); return; } // 'H'
+        if (cp == 73) { PsKernelText.SetRows(rows, 14, 4, 4, 4, 4, 4, 14); return; }      // 'I'
+        if (cp == 74) { PsKernelText.SetRows(rows, 7, 2, 2, 2, 2, 18, 12); return; }      // 'J'
+        if (cp == 75) { PsKernelText.SetRows(rows, 17, 18, 20, 24, 20, 18, 17); return; } // 'K'
+        if (cp == 76) { PsKernelText.SetRows(rows, 16, 16, 16, 16, 16, 16, 31); return; } // 'L'
+        if (cp == 77) { PsKernelText.SetRows(rows, 17, 27, 21, 21, 17, 17, 17); return; } // 'M'
+        if (cp == 78) { PsKernelText.SetRows(rows, 17, 25, 21, 19, 17, 17, 17); return; } // 'N'
+        if (cp == 79) { PsKernelText.SetRows(rows, 14, 17, 17, 17, 17, 17, 14); return; } // 'O'
+        if (cp == 80) { PsKernelText.SetRows(rows, 30, 17, 17, 30, 16, 16, 16); return; } // 'P'
+        if (cp == 81) { PsKernelText.SetRows(rows, 14, 17, 17, 17, 21, 18, 13); return; } // 'Q'
+        if (cp == 82) { PsKernelText.SetRows(rows, 30, 17, 17, 30, 20, 18, 17); return; } // 'R'
+        if (cp == 83) { PsKernelText.SetRows(rows, 15, 16, 16, 14, 1, 1, 30); return; }   // 'S'
+        if (cp == 84) { PsKernelText.SetRows(rows, 31, 4, 4, 4, 4, 4, 4); return; }       // 'T'
+        if (cp == 85) { PsKernelText.SetRows(rows, 17, 17, 17, 17, 17, 17, 14); return; } // 'U'
+        if (cp == 86) { PsKernelText.SetRows(rows, 17, 17, 17, 17, 17, 10, 4); return; }  // 'V'
+        if (cp == 87) { PsKernelText.SetRows(rows, 17, 17, 17, 21, 21, 27, 17); return; } // 'W'
+        if (cp == 88) { PsKernelText.SetRows(rows, 17, 17, 10, 4, 10, 17, 17); return; }  // 'X'
+        if (cp == 89) { PsKernelText.SetRows(rows, 17, 17, 10, 4, 4, 4, 4); return; }     // 'Y'
+        if (cp == 90) { PsKernelText.SetRows(rows, 31, 1, 2, 4, 8, 16, 31); return; }     // 'Z'
+        if (cp == 91) { PsKernelText.SetRows(rows, 14, 8, 8, 8, 8, 8, 14); return; }      // '['
+        if (cp == 93) { PsKernelText.SetRows(rows, 14, 2, 2, 2, 2, 2, 14); return; }      // ']'
+        if (cp == 95) { PsKernelText.SetRows(rows, 0, 0, 0, 0, 0, 0, 31); return; }       // '_'
+        PsKernelText.SetRows(rows, 31, 17, 21, 21, 17, 17, 31);
+    }
+
+    private static int GlyphSampleBit(int[] rows, int gx, int gy, bool bold) {
+        if (gy < 0 || gy >= 7 || gx < 0 || gx >= 5) { return 0; }
+        int v = (rows[gy] >> (4 - gx)) & 1;
+        if (v == 0 && bold && gx > 0) {
+            v = (rows[gy] >> (4 - (gx - 1))) & 1;
+        }
+        return v;
+    }
+
+    public static int RenderTextBasic(
+        nint dst, int w, int h, string text,
+        int x, int y, int fontSize, int argb,
+        bool bold, int align, int letterSpacing, int lineHeightPct) {
+        if (dst == 0 || w <= 0 || h <= 0 || text == null || text.Length == 0) { return -1; }
+        long totalPixels64 = (long)w * (long)h;
+        if (totalPixels64 <= 0L || totalPixels64 > 2147483647L) { return -1; }
+        Span<int> dstSpan = new Span<int>(dst, (int)totalPixels64);
+
+        int fs = PsKernelMath.Clamp(fontSize, 8, 240);
+        int lhPct = PsKernelMath.Clamp(lineHeightPct, 80, 250);
+        int sp = PsKernelMath.Clamp(letterSpacing, -4, 32);
+        double glyphH = (double)fs;
+        double glyphW = glyphH * (5.0 / 7.0);
+        double advX = glyphW * 1.2 + (double)sp;
+        if (advX < 2.0) { advX = 2.0; }
+        double lineStep = glyphH * ((double)lhPct / 100.0);
+
+        int baseA = (argb >> 24) & 255;
+        if (baseA == 0) { baseA = 255; }
+        int rgb = argb & 0x00FFFFFF;
+
+        int textLen = text.Length;
+        int covered = 0;
+        int lineStart = 0;
+        int lineIdx = 0;
+        int[] rows = new int[7];
+
+        while (lineStart <= textLen) {
+            int lineEnd = lineStart;
+            while (lineEnd < textLen && (text[lineEnd] & 255) != 10) {
+                lineEnd = lineEnd + 1;
+            }
+            int charCount = 0;
+            int scan = lineStart;
+            while (scan < lineEnd) {
+                int nextIdx = scan + 1;
+                int cp = TextLayouter.DecodeNextUtf8(text, scan, out nextIdx);
+                scan = nextIdx > scan ? nextIdx : (scan + 1);
+                if (cp != 13) { charCount = charCount + 1; }
+            }
+            double lineW = charCount > 0 ? ((double)(charCount - 1) * advX + glyphW) : 0.0;
+            double startX = (double)x;
+            if (align == 1) { startX = (double)x - lineW * 0.5; }
+            else if (align == 2) { startX = (double)x - lineW; }
+            double startY = (double)y + (double)lineIdx * lineStep;
+
+            scan = lineStart;
+            int ci = 0;
+            while (scan < lineEnd) {
+                int nextIdx = scan + 1;
+                int cp = TextLayouter.DecodeNextUtf8(text, scan, out nextIdx);
+                scan = nextIdx > scan ? nextIdx : (scan + 1);
+                if (cp == 13) { continue; }
+
+                PsKernelText.Glyph5x7(cp, rows);
+                double gx0 = startX + (double)ci * advX;
+                double gy0 = startY;
+                int px0 = (int)Math.Floor(gx0);
+                int py0 = (int)Math.Floor(gy0);
+                int px1 = (int)Math.Ceiling(gx0 + glyphW);
+                int py1 = (int)Math.Ceiling(gy0 + glyphH);
+                if (px0 < 0) { px0 = 0; }
+                if (py0 < 0) { py0 = 0; }
+                if (px1 > w) { px1 = w; }
+                if (py1 > h) { py1 = h; }
+
+                for (int py = py0; py < py1; py = py + 1) {
+                    for (int px = px0; px < px1; px = px + 1) {
+                        int hits = 0;
+                        for (int sy = 0; sy < 2; sy = sy + 1) {
+                            double fy = (((double)py + 0.25 + 0.5 * (double)sy) - gy0) / glyphH * 7.0;
+                            int gyi = (int)Math.Floor(fy);
+                            for (int sx = 0; sx < 2; sx = sx + 1) {
+                                double fx = (((double)px + 0.25 + 0.5 * (double)sx) - gx0) / glyphW * 5.0;
+                                int gxi = (int)Math.Floor(fx);
+                                hits = hits + PsKernelText.GlyphSampleBit(rows, gxi, gyi, bold);
+                            }
+                        }
+                        if (hits > 0) {
+                            int covA = (baseA * hits + 2) / 4;
+                            if (covA > 0) {
+                                int sPx = (covA << 24) | rgb;
+                                int idx = py * w + px;
+                                dstSpan[idx] = PsKernelBlend.CompositePixelStraight(dstSpan[idx], sPx, 0, covA);
+                                covered = covered + 1;
+                            }
+                        }
+                    }
+                }
+                ci = ci + 1;
+            }
+
+            if (lineEnd >= textLen) { break; }
+            lineStart = lineEnd + 1;
+            lineIdx = lineIdx + 1;
+        }
+        return covered;
+    }
+
+    private static TrueTypeFont TryLoadFace(string path, int faceIndex) {
+        if (path == null || path.Length == 0 || !File.Exists(path)) { return null; }
+        TrueTypeFont f = TrueTypeFont.LoadFromFile(path, faceIndex);
+        if (f != null && f.HasOutlines) { return f; }
+        return null;
+    }
+
+    private static TrueTypeFont TryLoadTtcFamily(string path, string family, int weight, bool italic, int defaultIndex) {
+        if (path == null || path.Length == 0 || !File.Exists(path)) { return null; }
+        int idx = SystemFontCatalog.FaceIndexForFamily(path, family, weight, italic);
+        if (idx < 0) { idx = defaultIndex; }
+        TrueTypeFont f = PsKernelText.TryLoadFace(path, idx);
+        if (f != null) { return f; }
+        if (idx != 0) { return PsKernelText.TryLoadFace(path, 0); }
+        return null;
+    }
+
+    private static TrueTypeFont TryLoadStyledQuad(string dir, string reg, string bd, string it, string bi, bool bold, bool italic) {
+        if (bold && italic && bi.Length > 0) {
+            TrueTypeFont f = PsKernelText.TryLoadFace(dir + bi, 0);
+            if (f != null) { return f; }
+        }
+        if (bold && bd.Length > 0) {
+            TrueTypeFont f = PsKernelText.TryLoadFace(dir + bd, 0);
+            if (f != null) { return f; }
+        }
+        if (italic && it.Length > 0) {
+            TrueTypeFont f = PsKernelText.TryLoadFace(dir + it, 0);
+            if (f != null) { return f; }
+        }
+        return PsKernelText.TryLoadFace(dir + reg, 0);
+    }
+
+    private static TrueTypeFont TryLoadPlatformFastPath(string fontFamily, bool bold, bool italic) {
+        if (fontFamily == null || fontFamily.Length == 0) { return null; }
+#if WINDOWS
+        string win = Environment.GetEnvironmentVariable("WINDIR");
+        if (win == null || win.Length == 0) { win = "C:\\Windows"; }
+        string dir = win + "\\Fonts\\";
+        string fam = fontFamily.Trim().ToLower();
+        int weight = bold ? 700 : 400;
+
+        if (fam == "microsoft yahei ui" || fam == "microsoft yahei" || fam == "微软雅黑") {
+            int defIdx = fam.Contains("ui") ? 1 : 0;
+            if (bold) {
+                TrueTypeFont fb = PsKernelText.TryLoadTtcFamily(dir + "msyhbd.ttc", fontFamily, weight, italic, defIdx);
+                if (fb != null) { return fb; }
+            }
+            return PsKernelText.TryLoadTtcFamily(dir + "msyh.ttc", fontFamily, weight, italic, defIdx);
+        }
+        if (fam == "segoe ui") {
+            return PsKernelText.TryLoadStyledQuad(dir, "segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf", bold, italic);
+        }
+        if (fam == "arial") {
+            return PsKernelText.TryLoadStyledQuad(dir, "arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf", bold, italic);
+        }
+        if (fam == "times new roman") {
+            return PsKernelText.TryLoadStyledQuad(dir, "times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf", bold, italic);
+        }
+        if (fam == "consolas") {
+            return PsKernelText.TryLoadStyledQuad(dir, "consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf", bold, italic);
+        }
+        if (fam == "tahoma") {
+            return PsKernelText.TryLoadStyledQuad(dir, "tahoma.ttf", "tahomabd.ttf", "", "", bold, italic);
+        }
+        if (fam == "calibri") {
+            return PsKernelText.TryLoadStyledQuad(dir, "calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf", bold, italic);
+        }
+        if (fam == "georgia") {
+            return PsKernelText.TryLoadStyledQuad(dir, "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", bold, italic);
+        }
+        if (fam == "verdana") {
+            return PsKernelText.TryLoadStyledQuad(dir, "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", bold, italic);
+        }
+        if (fam == "courier new") {
+            return PsKernelText.TryLoadStyledQuad(dir, "cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf", bold, italic);
+        }
+        if (fam == "simsun" || fam == "宋体") {
+            return PsKernelText.TryLoadTtcFamily(dir + "simsun.ttc", fontFamily, weight, italic, 0);
+        }
+        if (fam == "simhei" || fam == "黑体") {
+            return PsKernelText.TryLoadFace(dir + "simhei.ttf", 0);
+        }
+        if (fam == "kaiti" || fam == "楷体") {
+            return PsKernelText.TryLoadFace(dir + "simkai.ttf", 0);
+        }
+        if (fam == "fangsong" || fam == "仿宋") {
+            return PsKernelText.TryLoadFace(dir + "simfang.ttf", 0);
+        }
+        if (fam == "dengxian" || fam == "等线") {
+            return PsKernelText.TryLoadStyledQuad(dir, "Deng.ttf", "Dengb.ttf", "", "", bold, italic);
+        }
+#endif
+        return null;
+    }
+
+    private static TrueTypeFont ResolveFont(string fontFamily, bool bold, bool italic) {
+        if (FontFallbackChain.CandidateCount == 0) {
+            SystemFontCatalog.InstallDefaultFallbacks();
+        }
+        string fam = (fontFamily != null && fontFamily.Length > 0) ? fontFamily : "Microsoft YaHei UI";
+        TrueTypeFont fast = PsKernelText.TryLoadPlatformFastPath(fam, bold, italic);
+        if (fast != null) { return fast; }
+
+        int weight = bold ? 700 : 400;
+        string path = "";
+        int faceIndex = -1;
+        if (SystemFontCatalog.FindFace(fam, weight, italic, out path, out faceIndex)) {
+            TrueTypeFont matched = PsKernelText.TryLoadFace(path, faceIndex);
+            if (matched != null) { return matched; }
+        }
+
+        string[] primary = SystemFontCatalog.PrimaryCandidates();
+        if (primary != null) {
+            for (int i = 0; i < primary.Length; i = i + 1) {
+                TrueTypeFont fallbackPrimary = PsKernelText.TryLoadFace(primary[i], 0);
+                if (fallbackPrimary != null) { return fallbackPrimary; }
+            }
+        }
+        return null;
+    }
+
+    private static GlyphBitmap RasterizeGlyphForStyle(
+        TrueTypeFont font, int glyphId, int codepoint, float sizePx,
+        bool bold, bool italic, out bool needManualShear) {
+        TrueTypeFont owner = font;
+        if (glyphId >= TrueTypeFont.FallbackGlyphBase) {
+            TrueTypeFont fb = FontFallbackChain.FontForGlyph(glyphId);
+            if (fb != null) { owner = fb; }
+        }
+        bool synBold = bold && owner.Weight < 600;
+        bool synItalic = italic && !owner.IsItalic;
+        needManualShear = false;
+        if (synBold && synItalic) {
+            needManualShear = true;
+            return GlyphRasterizer.RasterizeGlyph(font, glyphId, codepoint, sizePx, true);
+        }
+        if (synBold) {
+            return GlyphRasterizer.RasterizeGlyph(font, glyphId, codepoint, sizePx, true);
+        }
+        if (synItalic) {
+            return GlyphRasterizer.RasterizeGlyphStyled(font, glyphId, codepoint, sizePx, true);
+        }
+        return GlyphRasterizer.RasterizeGlyph(font, glyphId, codepoint, sizePx, false);
+    }
+
+    private static void AccumulateMonoGlyph(
+        PsPlacedGlyph item, byte[] covBuf, int minX, int minY, int boxW, int boxH) {
+        GlyphBitmap bmp = item.bmp;
+        int bw = bmp.Width;
+        int bh = bmp.Height;
+        byte[] src = bmp.Coverage;
+        if (!item.manualShear) {
+            for (int r = 0; r < bh; r = r + 1) {
+                int dy = item.gy + r - minY;
+                if (dy < 0 || dy >= boxH) { continue; }
+                int dstRow = dy * boxW;
+                int srcRow = r * bw;
+                for (int c = 0; c < bw; c = c + 1) {
+                    int dx = item.gx + c - minX;
+                    if (dx < 0 || dx >= boxW) { continue; }
+                    int v = src[srcRow + c] & 255;
+                    if (v > (covBuf[dstRow + dx] & 255)) {
+                        covBuf[dstRow + dx] = (byte)v;
+                    }
+                }
+            }
+            return;
+        }
+        // 同时需要合成粗体 + 合成斜体时：对轮廓加粗位图做亚像素水平切变（tan 12° ≈ 0.2125）。
+        for (int r = 0; r < bh; r = r + 1) {
+            int dy = item.gy + r - minY;
+            if (dy < 0 || dy >= boxH) { continue; }
+            double shift = (double)(bmp.Top - r) * 0.2125;
+            int outC0 = (int)Math.Floor(shift);
+            int outC1 = (int)Math.Ceiling((double)bw + shift);
+            int dstRow = dy * boxW;
+            int srcRow = r * bw;
+            for (int oc = outC0; oc < outC1; oc = oc + 1) {
+                int dx = item.gx + oc - minX;
+                if (dx < 0 || dx >= boxW) { continue; }
+                double sx = (double)oc - shift;
+                int sx0 = (int)Math.Floor(sx);
+                double frac = sx - (double)sx0;
+                int v0 = (sx0 >= 0 && sx0 < bw) ? (src[srcRow + sx0] & 255) : 0;
+                int v1 = (sx0 + 1 >= 0 && sx0 + 1 < bw) ? (src[srcRow + sx0 + 1] & 255) : 0;
+                int v = (int)Math.Floor((double)v0 * (1.0 - frac) + (double)v1 * frac + 0.5);
+                if (v > 255) { v = 255; }
+                if (v > (covBuf[dstRow + dx] & 255)) {
+                    covBuf[dstRow + dx] = (byte)v;
+                }
+            }
+        }
+    }
+
+    private static int BlitColorGlyph(
+        PsPlacedGlyph item, Span<int> dstSpan, int w, int h, int sa) {
+        GlyphBitmap bmp = item.bmp;
+        int bw = bmp.Width;
+        int bh = bmp.Height;
+        byte[] src = bmp.Coverage;
+        int drawn = 0;
+        for (int r = 0; r < bh; r = r + 1) {
+            int py = item.gy + r;
+            if (py < 0 || py >= h) { continue; }
+            int dstRow = py * w;
+            int srcRow = r * bw * 4;
+            for (int c = 0; c < bw; c = c + 1) {
+                int px = item.gx + c;
+                if (px < 0 || px >= w) { continue; }
+                int so = srcRow + c * 4;
+                int ca = src[so + 3] & 255;
+                if (ca == 0) { continue; }
+                int ea = sa == 255 ? ca : PsKernelMath.Div255(sa * ca);
+                if (ea == 0) { continue; }
+                int cb = src[so] & 255;
+                int cg = src[so + 1] & 255;
+                int cr = src[so + 2] & 255;
+                int sPx = (ea << 24) | (cr << 16) | (cg << 8) | cb;
+                dstSpan[dstRow + px] = PsKernelBlend.CompositePixelStraight(dstSpan[dstRow + px], sPx, 0, ea);
+                drawn = drawn + 1;
+            }
+        }
+        return drawn;
+    }
+
+    public static int RenderTextTrueType(
+        nint dst, int w, int h, string text, string fontFamily,
+        int x, int y, int fontSize, int argb,
+        bool bold, bool italic, int align, int lineHeightPct, int letterSpacing) {
+        if (dst == 0 || w <= 0 || h <= 0 || text == null || text.Length == 0) { return -1; }
+        long totalPixels64 = (long)w * (long)h;
+        if (totalPixels64 <= 0L || totalPixels64 > 2147483647L) { return -1; }
+
+        int fsize = PsKernelMath.Clamp(fontSize, 6, 512);
+        int lhPct = PsKernelMath.Clamp(lineHeightPct <= 0 ? 125 : lineHeightPct, 80, 300);
+        int tracking = PsKernelMath.Clamp(letterSpacing, -32, 128);
+
+        TrueTypeFont font = PsKernelText.ResolveFont(fontFamily, bold, italic);
+        if (font == null) {
+            return PsKernelText.RenderTextBasic(
+                dst, w, h, text, x, y, fsize, argb, bold, align, tracking, lhPct);
+        }
+
+        int sa = (argb >> 24) & 255;
+        if (sa == 0) { return 0; }
+        int rgb = argb & 0x00FFFFFF;
+
+        float sizeF = (float)fsize;
+        FontMetrics metrics = font.GetMetrics(sizeF);
+        if (!metrics.IsValid) {
+            return PsKernelText.RenderTextBasic(
+                dst, w, h, text, x, y, fsize, argb, bold, align, tracking, lhPct);
+        }
+        double lineStep = (double)fsize * ((double)lhPct / 100.0);
+        if (lineStep < 1.0) { lineStep = 1.0; }
+
+        List<PsPlacedGlyph> monoGlyphs = new List<PsPlacedGlyph>();
+        List<PsPlacedGlyph> colorGlyphs = new List<PsPlacedGlyph>();
+        List<PositionedGlyph> lineLayout = new List<PositionedGlyph>();
+
+        int minX = w;
+        int minY = h;
+        int maxX = 0;
+        int maxY = 0;
+
+        int textLen = text.Length;
+        int lineStart = 0;
+        int lineIdx = 0;
+        while (lineStart <= textLen) {
+            int lineEnd = lineStart;
+            while (lineEnd < textLen && (text[lineEnd] & 255) != 10) {
+                lineEnd = lineEnd + 1;
+            }
+            int cleanEnd = lineEnd;
+            if (cleanEnd > lineStart && (text[cleanEnd - 1] & 255) == 13) {
+                cleanEnd = cleanEnd - 1;
+            }
+            if (cleanEnd > lineStart) {
+                string lineStr = text.Substring(lineStart, cleanEnd - lineStart);
+                float lw = 0.0f;
+                float lh = 0.0f;
+                TextLayouter.LayoutTextInto(font, lineStr, sizeF, lineLayout, out lw, out lh);
+                int glyphCount = lineLayout.Count;
+                double totalLineW = (double)lw;
+                if (tracking != 0 && glyphCount > 1) {
+                    totalLineW = totalLineW + (double)(glyphCount - 1) * (double)tracking;
+                }
+                double startX = (double)x;
+                if (align == 1) { startX = (double)x - totalLineW * 0.5; }
+                else if (align == 2) { startX = (double)x - totalLineW; }
+                double baselineY = (double)y + (double)metrics.Ascent + (double)lineIdx * lineStep;
+                int baseYi = (int)Math.Floor(baselineY + 0.5);
+
+                for (int gi = 0; gi < glyphCount; gi = gi + 1) {
+                    PositionedGlyph pg = lineLayout[gi];
+                    if (pg.GlyphId < 0) { continue; }
+                    bool manualShear = false;
+                    GlyphBitmap bmp = PsKernelText.RasterizeGlyphForStyle(
+                        font, pg.GlyphId, pg.Codepoint, sizeF, bold, italic, out manualShear);
+                    if (bmp == null || !bmp.IsValid()) { continue; }
+
+                    double penX = startX + (double)pg.X + (double)gi * (double)tracking;
+                    int gx = (int)Math.Floor(penX + 0.5) + bmp.Left;
+                    int gy = baseYi - bmp.Top;
+                    PsPlacedGlyph placed = new PsPlacedGlyph(bmp, gx, gy, manualShear);
+                    if (bmp.IsColor) {
+                        colorGlyphs.Add(placed);
+                    } else {
+                        monoGlyphs.Add(placed);
+                        int bx0 = gx;
+                        int bx1 = gx + bmp.Width;
+                        if (manualShear) {
+                            double shTop = (double)bmp.Top * 0.2125;
+                            double shBot = (double)(bmp.Top - (bmp.Height - 1)) * 0.2125;
+                            int sMin = (int)Math.Floor(shTop < shBot ? shTop : shBot) - 1;
+                            int sMax = (int)Math.Ceiling(shTop > shBot ? shTop : shBot) + 1;
+                            bx0 = gx + sMin;
+                            bx1 = gx + bmp.Width + sMax;
+                        }
+                        int by0 = gy;
+                        int by1 = gy + bmp.Height;
+                        if (bx0 < minX) { minX = bx0; }
+                        if (by0 < minY) { minY = by0; }
+                        if (bx1 > maxX) { maxX = bx1; }
+                        if (by1 > maxY) { maxY = by1; }
+                    }
+                }
+            }
+            if (lineEnd >= textLen) { break; }
+            lineStart = lineEnd + 1;
+            lineIdx = lineIdx + 1;
+        }
+
+        Span<int> dstSpan = new Span<int>(dst, (int)totalPixels64);
+        int drawn = 0;
+
+        if (monoGlyphs.Count > 0) {
+            if (minX < 0) { minX = 0; }
+            if (minY < 0) { minY = 0; }
+            if (maxX > w) { maxX = w; }
+            if (maxY > h) { maxY = h; }
+            if (maxX > minX && maxY > minY) {
+                int boxW = maxX - minX;
+                int boxH = maxY - minY;
+                byte[] covBuf = new byte[boxW * boxH];
+                for (int i = 0; i < monoGlyphs.Count; i = i + 1) {
+                    PsKernelText.AccumulateMonoGlyph(monoGlyphs[i], covBuf, minX, minY, boxW, boxH);
+                }
+                for (int r = 0; r < boxH; r = r + 1) {
+                    int py = minY + r;
+                    int dstRow = py * w;
+                    int covRow = r * boxW;
+                    for (int c = 0; c < boxW; c = c + 1) {
+                        int cov = covBuf[covRow + c] & 255;
+                        if (cov == 0) { continue; }
+                        int ea = sa == 255 ? cov : PsKernelMath.Div255(sa * cov);
+                        if (ea == 0) { continue; }
+                        int px = minX + c;
+                        int sPx = (ea << 24) | rgb;
+                        dstSpan[dstRow + px] = PsKernelBlend.CompositePixelStraight(dstSpan[dstRow + px], sPx, 0, ea);
+                        drawn = drawn + 1;
+                    }
+                }
+            }
+        }
+
+        for (int i = 0; i < colorGlyphs.Count; i = i + 1) {
+            drawn = drawn + PsKernelText.BlitColorGlyph(colorGlyphs[i], dstSpan, w, h, sa);
+        }
+        return drawn;
+    }
+
+    public static int RenderTextTrueType(
+        nint dst, int w, int h, string text, string fontFamily,
+        int x, int y, int fontSize, int argb,
+        bool bold, bool italic, int align, int lineHeightPct) {
+        return PsKernelText.RenderTextTrueType(
+            dst, w, h, text, fontFamily, x, y, fontSize, argb, bold, italic, align, lineHeightPct, 0);
+    }
+}

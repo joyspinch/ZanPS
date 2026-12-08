@@ -1,0 +1,728 @@
+using System;
+
+namespace ZanPS.Engine;
+
+// 纯 Zan 专业色彩分级与 HDR 色调映射算子（3D LUT 四面体插值、可选颜色、8 频段 HSL、
+// 色彩空间转换、CMYK 软打样与色域警告、HDR 色调映射、线性光抖动影调调整）。
+public class PsKernelColorPro {
+    public static int ApplyLut3d(
+        nint pixels,
+        int count,
+        nint lutRgbFloat,
+        int lutSize,
+        int intensityPct,
+        nint selMask)
+    {
+        if (pixels == 0 || lutRgbFloat == 0 || count <= 0 || lutSize < 2 || lutSize > 65) {
+            return -1;
+        }
+
+        int inten = PsKernelMath.Clamp(intensityPct, 0, 100);
+        if (inten == 0) { return 0; }
+
+        double mixF = (double)inten / 100.0;
+        int n = lutSize;
+        int n1 = n - 1;
+        double scale = (double)n1 / 255.0;
+        int lutLen = n * n * n * 3;
+
+        Span<int> px = new Span<int>(pixels, count);
+        Span<float> lut = new Span<float>(lutRgbFloat, lutLen);
+        bool hasMask = selMask != 0;
+        Span<byte> ms = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+
+            double mw = mixF;
+            if (hasMask) {
+                int m = ms[i] & 255;
+                if (m == 0) { continue; }
+                mw = mw * ((double)m / 255.0);
+            }
+
+            int r8 = (p >> 16) & 255;
+            int g8 = (p >> 8) & 255;
+            int b8 = p & 255;
+
+            double rx = (double)r8 * scale;
+            double gx = (double)g8 * scale;
+            double bx = (double)b8 * scale;
+
+            int r0 = (int)rx;
+            if (r0 > n1) { r0 = n1; }
+            int g0 = (int)gx;
+            if (g0 > n1) { g0 = n1; }
+            int b0 = (int)bx;
+            if (b0 > n1) { b0 = n1; }
+
+            int r1 = r0 < n1 ? (r0 + 1) : n1;
+            int g1 = g0 < n1 ? (g0 + 1) : n1;
+            int b1 = b0 < n1 ? (b0 + 1) : n1;
+
+            double dr = rx - (double)r0;
+            double dg = gx - (double)g0;
+            double db = bx - (double)b0;
+
+            int i000 = ((b0 * n + g0) * n + r0) * 3;
+            int i100 = ((b0 * n + g0) * n + r1) * 3;
+            int i010 = ((b0 * n + g1) * n + r0) * 3;
+            int i110 = ((b0 * n + g1) * n + r1) * 3;
+            int i001 = ((b1 * n + g0) * n + r0) * 3;
+            int i101 = ((b1 * n + g0) * n + r1) * 3;
+            int i011 = ((b1 * n + g1) * n + r0) * 3;
+            int i111 = ((b1 * n + g1) * n + r1) * 3;
+
+            double outR = 0.0;
+            double outG = 0.0;
+            double outB = 0.0;
+
+            for (int c = 0; c < 3; c = c + 1) {
+                double c000 = (double)lut[i000 + c];
+                double c100 = (double)lut[i100 + c];
+                double c010 = (double)lut[i010 + c];
+                double c110 = (double)lut[i110 + c];
+                double c001 = (double)lut[i001 + c];
+                double c101 = (double)lut[i101 + c];
+                double c011 = (double)lut[i011 + c];
+                double c111 = (double)lut[i111 + c];
+
+                double v = 0.0;
+                if (dr >= dg) {
+                    if (dg >= db) {
+                        v = (1.0 - dr) * c000 + (dr - dg) * c100 + (dg - db) * c110 + db * c111;
+                    } else if (dr >= db) {
+                        v = (1.0 - dr) * c000 + (dr - db) * c100 + (db - dg) * c101 + dg * c111;
+                    } else {
+                        v = (1.0 - db) * c000 + (db - dr) * c001 + (dr - dg) * c101 + dg * c111;
+                    }
+                } else {
+                    if (db >= dg) {
+                        v = (1.0 - db) * c000 + (db - dg) * c001 + (dg - dr) * c011 + dr * c111;
+                    } else if (db >= dr) {
+                        v = (1.0 - dg) * c000 + (dg - db) * c010 + (db - dr) * c011 + dr * c111;
+                    } else {
+                        v = (1.0 - dg) * c000 + (dg - dr) * c010 + (dr - db) * c110 + db * c111;
+                    }
+                }
+                double scaled = PsKernelMath.ClampD(v, 0.0, 1.0) * 255.0;
+                if (c == 0) {
+                    outR = scaled;
+                } else if (c == 1) {
+                    outG = scaled;
+                } else {
+                    outB = scaled;
+                }
+            }
+
+            double nr = (double)r8 + (outR - (double)r8) * mw;
+            double ng = (double)g8 + (outG - (double)g8) * mw;
+            double nb = (double)b8 + (outB - (double)b8) * mw;
+            int rr = PsKernelMath.Clamp255((int)Math.Floor(nr + 0.5));
+            int gg = PsKernelMath.Clamp255((int)Math.Floor(ng + 0.5));
+            int bb = PsKernelMath.Clamp255((int)Math.Floor(nb + 0.5));
+            px[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+        return 0;
+    }
+
+    private static double SelColorDelta(double compVal, double cmyAdj, double kAdj, bool absMode) {
+        double inv = 1.0 - compVal;
+        double dInk = 0.0;
+        if (!absMode) {
+            double cD = cmyAdj >= 0.0 ? (cmyAdj * (1.0 - inv)) : (cmyAdj * inv);
+            double kD = kAdj >= 0.0 ? (kAdj * (1.0 - inv)) : (kAdj * inv);
+            dInk = cD + kD;
+        } else {
+            dInk = cmyAdj + kAdj;
+        }
+        return -dInk;
+    }
+
+    public static void SelectiveColor(
+        nint pixels,
+        int count,
+        int rangeIdx,
+        int cyan,
+        int magenta,
+        int yellow,
+        int black,
+        bool absoluteMode,
+        nint selMask)
+    {
+        if (pixels == 0 || count <= 0 || rangeIdx < 0 || rangeIdx > 8) { return; }
+
+        double fc = (double)PsKernelMath.Clamp(cyan, -100, 100) / 100.0;
+        double fm = (double)PsKernelMath.Clamp(magenta, -100, 100) / 100.0;
+        double fy = (double)PsKernelMath.Clamp(yellow, -100, 100) / 100.0;
+        double fk = (double)PsKernelMath.Clamp(black, -100, 100) / 100.0;
+        if (fc == 0.0 && fm == 0.0 && fy == 0.0 && fk == 0.0) { return; }
+
+        Span<int> px = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> ms = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+
+            double mw = 1.0;
+            if (hasMask) {
+                int m = ms[i] & 255;
+                if (m == 0) { continue; }
+                mw = (double)m / 255.0;
+            }
+
+            double r = (double)((p >> 16) & 255) / 255.0;
+            double g = (double)((p >> 8) & 255) / 255.0;
+            double b = (double)(p & 255) / 255.0;
+
+            double mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            double mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            double md = r + g + b - mx - mn;
+
+            double w = 0.0;
+            if (rangeIdx == 0) {
+                if (r == mx) { w = mx - md; }
+            } else if (rangeIdx == 1) {
+                if (b == mn) { w = md - mn; }
+            } else if (rangeIdx == 2) {
+                if (g == mx) { w = mx - md; }
+            } else if (rangeIdx == 3) {
+                if (r == mn) { w = md - mn; }
+            } else if (rangeIdx == 4) {
+                if (b == mx) { w = mx - md; }
+            } else if (rangeIdx == 5) {
+                if (g == mn) { w = md - mn; }
+            } else if (rangeIdx == 6) {
+                if (mn > 0.5) { w = (mn - 0.5) * 2.0; }
+            } else if (rangeIdx == 7) {
+                w = 1.0 - Math.Abs(mx - 0.5) - Math.Abs(mn - 0.5);
+            } else if (rangeIdx == 8) {
+                if (mx < 0.5) { w = (0.5 - mx) * 2.0; }
+            }
+
+            if (w <= 0.0) { continue; }
+            w = PsKernelMath.ClampD(w, 0.0, 1.0) * mw;
+
+            double nr = PsKernelMath.ClampD(r + PsKernelColorPro.SelColorDelta(r, fc, fk, absoluteMode) * w, 0.0, 1.0);
+            double ng = PsKernelMath.ClampD(g + PsKernelColorPro.SelColorDelta(g, fm, fk, absoluteMode) * w, 0.0, 1.0);
+            double nb = PsKernelMath.ClampD(b + PsKernelColorPro.SelColorDelta(b, fy, fk, absoluteMode) * w, 0.0, 1.0);
+            int rr = PsKernelMath.Clamp255((int)Math.Floor(nr * 255.0 + 0.5));
+            int gg = PsKernelMath.Clamp255((int)Math.Floor(ng * 255.0 + 0.5));
+            int bb = PsKernelMath.Clamp255((int)Math.Floor(nb * 255.0 + 0.5));
+            px[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+    }
+
+    public static void Hsl8Band(
+        nint pixels,
+        int count,
+        nint hue8,
+        nint sat8,
+        nint lum8,
+        nint selMask)
+    {
+        if (pixels == 0 || count <= 0 || hue8 == 0 || sat8 == 0 || lum8 == 0) { return; }
+
+        double[] centers = new double[] { 0.0, 30.0, 60.0, 120.0, 180.0, 240.0, 275.0, 315.0 };
+        Span<int> h8 = new Span<int>(hue8, 8);
+        Span<int> s8 = new Span<int>(sat8, 8);
+        Span<int> l8 = new Span<int>(lum8, 8);
+
+        double[] dh = new double[8];
+        double[] ds = new double[8];
+        double[] dl = new double[8];
+        bool any = false;
+        for (int k = 0; k < 8; k = k + 1) {
+            dh[k] = (double)PsKernelMath.Clamp(h8[k], -100, 100) * 0.6;
+            ds[k] = (double)PsKernelMath.Clamp(s8[k], -100, 100) / 100.0;
+            dl[k] = (double)PsKernelMath.Clamp(l8[k], -100, 100) / 200.0;
+            if (dh[k] != 0.0 || ds[k] != 0.0 || dl[k] != 0.0) { any = true; }
+        }
+        if (!any) { return; }
+
+        Span<int> px = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> ms = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+
+            double mw = 1.0;
+            if (hasMask) {
+                int m = ms[i] & 255;
+                if (m == 0) { continue; }
+                mw = (double)m / 255.0;
+            }
+
+            double r = (double)((p >> 16) & 255) / 255.0;
+            double g = (double)((p >> 8) & 255) / 255.0;
+            double b = (double)(p & 255) / 255.0;
+
+            double mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            double mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            double d = mx - mn;
+            if (d < 1e-4) { continue; }
+
+            double hDeg = 0.0;
+            double s = 0.0;
+            double l = 0.0;
+            PsKernelMath.RgbToHsl(r, g, b, out hDeg, out s, out l);
+            if (hDeg < 0.0) { hDeg = hDeg + 360.0; }
+            if (hDeg >= 360.0) { hDeg = hDeg - 360.0; }
+
+            int b0 = 7;
+            int b1 = 0;
+            double t = 0.0;
+            for (int k = 0; k < 8; k = k + 1) {
+                int kn = (k + 1) & 7;
+                double c0 = centers[k];
+                double c1 = kn == 0 ? 360.0 : centers[kn];
+                if (hDeg >= c0 && hDeg < c1) {
+                    b0 = k;
+                    b1 = kn;
+                    t = (hDeg - c0) / (c1 - c0);
+                    break;
+                }
+            }
+
+            double w0 = 1.0 - t;
+            double w1 = t;
+            double chromaGate = PsKernelMath.ClampD(s * 4.0, 0.0, 1.0) * mw;
+
+            double hShift = (dh[b0] * w0 + dh[b1] * w1) * chromaGate;
+            double sShift = (ds[b0] * w0 + ds[b1] * w1) * chromaGate;
+            double lShift = (dl[b0] * w0 + dl[b1] * w1) * chromaGate;
+
+            double nhDeg = hDeg + hShift;
+            double ns = sShift >= 0.0 ? (s + (1.0 - s) * sShift) : (s * (1.0 + sShift));
+            ns = PsKernelMath.ClampD(ns, 0.0, 1.0);
+            double nl = PsKernelMath.ClampD(l + lShift, 0.0, 1.0);
+
+            double nr = 0.0;
+            double ng = 0.0;
+            double nb = 0.0;
+            PsKernelMath.HslToRgb(nhDeg, ns, nl, out nr, out ng, out nb);
+
+            int rr = PsKernelMath.Clamp255((int)Math.Floor(nr * 255.0 + 0.5));
+            int gg = PsKernelMath.Clamp255((int)Math.Floor(ng * 255.0 + 0.5));
+            int bb = PsKernelMath.Clamp255((int)Math.Floor(nb * 255.0 + 0.5));
+            px[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+    }
+
+    private static double AdobeRgbToLinear(double v) {
+        if (v <= 0.0) { return 0.0; }
+        return Math.Pow(v, 563.0 / 256.0);
+    }
+
+    private static double LinearToAdobeRgb(double v) {
+        if (v <= 0.0) { return 0.0; }
+        if (v >= 1.0) { return 1.0; }
+        return Math.Pow(v, 256.0 / 563.0);
+    }
+
+    public static void ConvertColorspace(
+        nint pixels,
+        int count,
+        int srcSpace,
+        int dstSpace,
+        nint selMask)
+    {
+        if (pixels == 0 || count <= 0 || srcSpace == dstSpace) { return; }
+
+        int ss = PsKernelMath.Clamp(srcSpace, 0, 2);
+        int ds = PsKernelMath.Clamp(dstSpace, 0, 2);
+        if (ss == ds) { return; }
+
+        double[] toXyz = new double[] {
+            // 0: sRGB -> XYZ (D65)
+            0.4124564, 0.3575761, 0.1804375,
+            0.2126729, 0.7151522, 0.0721750,
+            0.0193339, 0.1191920, 0.9503041,
+            // 1: Display-P3 -> XYZ (D65)
+            0.4865709, 0.2656677, 0.1982173,
+            0.2289746, 0.6917385, 0.0792869,
+            0.0000000, 0.0451134, 1.0439444,
+            // 2: AdobeRGB(1998) -> XYZ (D65)
+            0.5767309, 0.1855540, 0.1881852,
+            0.2973769, 0.6273491, 0.0752741,
+            0.0270343, 0.0706872, 0.9911085
+        };
+
+        double[] fromXyz = new double[] {
+            // 0: XYZ -> sRGB
+             3.2404542, -1.5371385, -0.4985314,
+            -0.9692660,  1.8760108,  0.0415560,
+             0.0556434, -0.2040259,  1.0572252,
+            // 1: XYZ -> Display-P3
+             2.4934969, -0.9313836, -0.4027108,
+            -0.8294890,  1.7626641,  0.0236247,
+             0.0358458, -0.0761724,  0.9568845,
+            // 2: XYZ -> AdobeRGB(1998)
+             2.0413690, -0.5649464, -0.3446944,
+            -0.9692660,  1.8760108,  0.0415560,
+             0.0134474, -0.1183897,  1.0154096
+        };
+
+        double[] m = new double[9];
+        int srcOff = ss * 9;
+        int dstOff = ds * 9;
+        for (int r = 0; r < 3; r = r + 1) {
+            for (int c = 0; c < 3; c = c + 1) {
+                m[r * 3 + c] = fromXyz[dstOff + r * 3 + 0] * toXyz[srcOff + 0 * 3 + c]
+                             + fromXyz[dstOff + r * 3 + 1] * toXyz[srcOff + 1 * 3 + c]
+                             + fromXyz[dstOff + r * 3 + 2] * toXyz[srcOff + 2 * 3 + c];
+            }
+        }
+
+        double m0 = m[0]; double m1 = m[1]; double m2 = m[2];
+        double m3 = m[3]; double m4 = m[4]; double m5 = m[5];
+        double m6 = m[6]; double m7 = m[7]; double m8 = m[8];
+
+        Span<int> px = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> ms = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+
+            double sm = 1.0;
+            if (hasMask) {
+                int mv = ms[i] & 255;
+                if (mv == 0) { continue; }
+                sm = (double)mv / 255.0;
+            }
+
+            double r0 = (double)((p >> 16) & 255) / 255.0;
+            double g0 = (double)((p >> 8) & 255) / 255.0;
+            double b0 = (double)(p & 255) / 255.0;
+
+            double lr = ss == 2 ? PsKernelColorPro.AdobeRgbToLinear(r0) : PsKernelMath.SrgbToLinear(r0);
+            double lg = ss == 2 ? PsKernelColorPro.AdobeRgbToLinear(g0) : PsKernelMath.SrgbToLinear(g0);
+            double lb = ss == 2 ? PsKernelColorPro.AdobeRgbToLinear(b0) : PsKernelMath.SrgbToLinear(b0);
+
+            double dr = PsKernelMath.ClampD(m0 * lr + m1 * lg + m2 * lb, 0.0, 1.0);
+            double dg = PsKernelMath.ClampD(m3 * lr + m4 * lg + m5 * lb, 0.0, 1.0);
+            double db = PsKernelMath.ClampD(m6 * lr + m7 * lg + m8 * lb, 0.0, 1.0);
+
+            double er = ds == 2 ? PsKernelColorPro.LinearToAdobeRgb(dr) : PsKernelMath.LinearToSrgb(dr);
+            double eg = ds == 2 ? PsKernelColorPro.LinearToAdobeRgb(dg) : PsKernelMath.LinearToSrgb(dg);
+            double eb = ds == 2 ? PsKernelColorPro.LinearToAdobeRgb(db) : PsKernelMath.LinearToSrgb(db);
+
+            if (sm < 1.0) {
+                er = r0 + (er - r0) * sm;
+                eg = g0 + (eg - g0) * sm;
+                eb = b0 + (eb - b0) * sm;
+            }
+
+            int rr = PsKernelMath.Clamp255((int)Math.Floor(er * 255.0 + 0.5));
+            int gg = PsKernelMath.Clamp255((int)Math.Floor(eg * 255.0 + 0.5));
+            int bb = PsKernelMath.Clamp255((int)Math.Floor(eb * 255.0 + 0.5));
+            px[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+    }
+
+    public static int CmykSoftProof(
+        nint pixels,
+        int count,
+        int inkLimitPct,
+        bool showGamutWarning,
+        int warningArgb,
+        nint selMask)
+    {
+        if (pixels == 0 || count <= 0) { return 0; }
+
+        double inkLimit = (double)PsKernelMath.Clamp(inkLimitPct, 200, 400) / 100.0;
+        double wr = (double)((warningArgb >> 16) & 255) / 255.0;
+        double wg = (double)((warningArgb >> 8) & 255) / 255.0;
+        double wb = (double)(warningArgb & 255) / 255.0;
+        int oogCount = 0;
+
+        Span<int> px = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> ms = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+
+            double sm = 1.0;
+            if (hasMask) {
+                int mv = ms[i] & 255;
+                if (mv == 0) { continue; }
+                sm = (double)mv / 255.0;
+            }
+
+            double r = (double)((p >> 16) & 255) / 255.0;
+            double g = (double)((p >> 8) & 255) / 255.0;
+            double b = (double)(p & 255) / 255.0;
+
+            double c0 = 1.0 - r;
+            double m0 = 1.0 - g;
+            double y0 = 1.0 - b;
+            double kRaw = c0 < m0 ? (c0 < y0 ? c0 : y0) : (m0 < y0 ? m0 : y0);
+            double k = Math.Pow(kRaw, 1.35) * 0.90;
+            double invK = k < 0.999 ? (1.0 / (1.0 - k)) : 1.0;
+            double c = PsKernelMath.ClampD((c0 - k) * invK, 0.0, 1.0);
+            double m = PsKernelMath.ClampD((m0 - k) * invK, 0.0, 1.0);
+            double y = PsKernelMath.ClampD((y0 - k) * invK, 0.0, 1.0);
+            double tot = c + m + y + k;
+            if (tot > inkLimit) {
+                double sc = inkLimit / tot;
+                c = c * sc;
+                m = m * sc;
+                y = y * sc;
+                k = k * sc;
+            }
+
+            double pr = 0.970 * (1.0 - 0.84 * c) * (1.0 - 0.14 * m) * (1.0 - 0.04 * y) * (1.0 - 0.86 * k) + 0.055;
+            double pg = 0.965 * (1.0 - 0.24 * c) * (1.0 - 0.80 * m) * (1.0 - 0.10 * y) * (1.0 - 0.86 * k) + 0.055;
+            double pb = 0.950 * (1.0 - 0.08 * c) * (1.0 - 0.30 * m) * (1.0 - 0.82 * y) * (1.0 - 0.85 * k) + 0.060;
+            pr = PsKernelMath.ClampD(pr, 0.0, 1.0);
+            pg = PsKernelMath.ClampD(pg, 0.0, 1.0);
+            pb = PsKernelMath.ClampD(pb, 0.0, 1.0);
+
+            double mxC = r > g ? (r > b ? r : b) : (g > b ? g : b);
+            double mnC = r < g ? (r < b ? r : b) : (g < b ? g : b);
+            double sat = mxC - mnC;
+            double dr = r - pr;
+            double dg = g - pg;
+            double db = b - pb;
+            double dist = Math.Sqrt(dr * dr + dg * dg + db * db);
+            bool isOog = sat > 0.55 && dist > 0.22;
+
+            if (isOog) {
+                oogCount = oogCount + 1;
+                if (showGamutWarning) {
+                    double tr = r + (wr - r) * sm;
+                    double tg = g + (wg - g) * sm;
+                    double tb = b + (wb - b) * sm;
+                    int wrI = PsKernelMath.Clamp255((int)Math.Floor(tr * 255.0 + 0.5));
+                    int wgI = PsKernelMath.Clamp255((int)Math.Floor(tg * 255.0 + 0.5));
+                    int wbI = PsKernelMath.Clamp255((int)Math.Floor(tb * 255.0 + 0.5));
+                    px[i] = (a << 24) | (wrI << 16) | (wgI << 8) | wbI;
+                    continue;
+                }
+            }
+
+            if (sm < 1.0) {
+                pr = r + (pr - r) * sm;
+                pg = g + (pg - g) * sm;
+                pb = b + (pb - b) * sm;
+            }
+
+            int rr = PsKernelMath.Clamp255((int)Math.Floor(pr * 255.0 + 0.5));
+            int gg = PsKernelMath.Clamp255((int)Math.Floor(pg * 255.0 + 0.5));
+            int bb = PsKernelMath.Clamp255((int)Math.Floor(pb * 255.0 + 0.5));
+            px[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+        return oogCount;
+    }
+
+    private static double AcesFilmic(double x) {
+        double num = x * (2.51 * x + 0.03);
+        double den = x * (2.43 * x + 0.59) + 0.14;
+        return PsKernelMath.ClampD(num / den, 0.0, 1.0);
+    }
+
+    public static void HdrTonemap(
+        nint pixels,
+        int count,
+        int operatorMode,
+        int exposureEvX100,
+        int highlightRolloffPct,
+        int shadowLiftPct,
+        bool ditherOn,
+        nint selMask)
+    {
+        if (pixels == 0 || count <= 0) { return; }
+
+        int mode = PsKernelMath.Clamp(operatorMode, 0, 2);
+        double ev = (double)PsKernelMath.Clamp(exposureEvX100, -400, 400) / 100.0;
+        double gain = Math.Pow(2.0, ev);
+        double roll = (double)PsKernelMath.Clamp(highlightRolloffPct, 0, 100) / 100.0;
+        double lift = (double)PsKernelMath.Clamp(shadowLiftPct, -50, 50) / 100.0;
+        double whitePt = 4.0 - 2.5 * roll;
+        double invW2 = 1.0 / (whitePt * whitePt);
+        double acesScale = 0.85 + 0.50 * roll;
+        double agxLumScale = 0.9 + 0.35 * roll;
+        double agxDesatSlope = 0.45 + 0.55 * roll;
+
+        Span<int> px = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> ms = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int i = 0; i < count; i = i + 1) {
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+
+            double sm = 1.0;
+            if (hasMask) {
+                int mv = ms[i] & 255;
+                if (mv == 0) { continue; }
+                sm = (double)mv / 255.0;
+            }
+
+            double r0 = (double)((p >> 16) & 255) / 255.0;
+            double g0 = (double)((p >> 8) & 255) / 255.0;
+            double b0 = (double)(p & 255) / 255.0;
+
+            double lr = PsKernelMath.SrgbToLinear(r0) * gain;
+            double lg = PsKernelMath.SrgbToLinear(g0) * gain;
+            double lb = PsKernelMath.SrgbToLinear(b0) * gain;
+
+            if (lift != 0.0) {
+                double lLum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+                double shW = 1.0 / (1.0 + lLum * 6.0);
+                double add = lift * 0.18 * shW;
+                lr = lr + add;
+                lg = lg + add;
+                lb = lb + add;
+                if (lr < 0.0) { lr = 0.0; }
+                if (lg < 0.0) { lg = 0.0; }
+                if (lb < 0.0) { lb = 0.0; }
+            }
+
+            double tr = 0.0;
+            double tg = 0.0;
+            double tb = 0.0;
+            if (mode == 0) {
+                tr = PsKernelColorPro.AcesFilmic(lr * acesScale);
+                tg = PsKernelColorPro.AcesFilmic(lg * acesScale);
+                tb = PsKernelColorPro.AcesFilmic(lb * acesScale);
+            } else if (mode == 1) {
+                tr = PsKernelMath.ClampD(lr * (1.0 + lr * invW2) / (1.0 + lr), 0.0, 1.0);
+                tg = PsKernelMath.ClampD(lg * (1.0 + lg * invW2) / (1.0 + lg), 0.0, 1.0);
+                tb = PsKernelMath.ClampD(lb * (1.0 + lb * invW2) / (1.0 + lb), 0.0, 1.0);
+            } else {
+                double lum = 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+                double tlum = PsKernelColorPro.AcesFilmic(lum * agxLumScale);
+                double desat = PsKernelMath.ClampD((lum - 0.5) * agxDesatSlope, 0.0, 1.0);
+                double scale = lum > 1e-5 ? (tlum / lum) : 1.0;
+                double keep = 1.0 - desat;
+                tr = PsKernelMath.ClampD(lr * scale * keep + tlum * desat, 0.0, 1.0);
+                tg = PsKernelMath.ClampD(lg * scale * keep + tlum * desat, 0.0, 1.0);
+                tb = PsKernelMath.ClampD(lb * scale * keep + tlum * desat, 0.0, 1.0);
+            }
+
+            double er = PsKernelMath.LinearToSrgb(tr);
+            double eg = PsKernelMath.LinearToSrgb(tg);
+            double eb = PsKernelMath.LinearToSrgb(tb);
+            if (sm < 1.0) {
+                er = r0 + (er - r0) * sm;
+                eg = g0 + (eg - g0) * sm;
+                eb = b0 + (eb - b0) * sm;
+            }
+
+            double dither = 0.0;
+            if (ditherOn) {
+                uint h1 = (uint)i * 747796405u + 2891336453u;
+                int shift = (int)((h1 >> 28) + 4u);
+                h1 = ((h1 >> shift) ^ h1) * 277803737u;
+                uint h2 = h1 * 1664525u + 1013904223u;
+                double u1 = (double)(h1 & 0xFFFFu) / 65535.0;
+                double u2 = (double)(h2 & 0xFFFFu) / 65535.0;
+                dither = (u1 - u2) * 0.5;
+            }
+
+            int rr = PsKernelMath.Clamp255((int)Math.Floor(er * 255.0 + 0.5 + dither));
+            int gg = PsKernelMath.Clamp255((int)Math.Floor(eg * 255.0 + 0.5 + dither));
+            int bb = PsKernelMath.Clamp255((int)Math.Floor(eb * 255.0 + 0.5 + dither));
+            px[i] = (a << 24) | (rr << 16) | (gg << 8) | bb;
+        }
+    }
+
+    private static double TpdfNoiseXy(uint x, uint y, uint ch) {
+        uint h1 = (x * 73856093u) ^ (y * 19349663u) ^ (ch * 83492791u);
+        h1 = h1 ^ (h1 >> 16);
+        h1 = h1 * 0x7FEB352Du;
+        h1 = h1 ^ (h1 >> 15);
+        uint h2 = h1 * 0x846CA68Bu;
+        h2 = h2 ^ (h2 >> 16);
+        double u1 = (double)(h1 & 0xFFFFu) / 65536.0;
+        double u2 = (double)(h2 & 0xFFFFu) / 65536.0;
+        return u1 + u2 - 1.0;
+    }
+
+    public static void TonalAdjustDithered(
+        nint pixels,
+        int w,
+        int h,
+        int exposureX100,
+        int gammaX100,
+        int liftX100,
+        int gainX100,
+        nint selMask)
+    {
+        if (pixels == 0 || w <= 0 || h <= 0) { return; }
+
+        long count64 = (long)w * (long)h;
+        if (count64 <= 0 || count64 > 2147483647L) { return; }
+        int count = (int)count64;
+
+        double ev = (double)PsKernelMath.Clamp(exposureX100, -400, 400) / 100.0;
+        int gamIn = gammaX100 > 0 ? gammaX100 : 100;
+        double gamma = (double)PsKernelMath.Clamp(gamIn, 20, 400) / 100.0;
+        double lift = (double)PsKernelMath.Clamp(liftX100, -50, 50) / 100.0;
+        int gainIn = gainX100 > 0 ? gainX100 : 100;
+        double gain = (double)PsKernelMath.Clamp(gainIn, 10, 300) / 100.0;
+        double expMul = Math.Pow(2.0, ev) * gain;
+        double invGamma = 1.0 / gamma;
+
+        Span<int> px = new Span<int>(pixels, count);
+        bool hasMask = selMask != 0;
+        Span<byte> ms = hasMask ? new Span<byte>(selMask, count) : new Span<byte>(pixels, 0);
+
+        for (int y = 0; y < h; y = y + 1) {
+            int row = y * w;
+            uint uy = (uint)y;
+            for (int x = 0; x < w; x = x + 1) {
+                int idx = row + x;
+                int mv = hasMask ? (ms[idx] & 255) : 255;
+                if (mv == 0) { continue; }
+
+                int p = px[idx];
+                int a = (p >> 24) & 255;
+                if (a == 0) { continue; }
+
+                int r8 = (p >> 16) & 255;
+                int g8 = (p >> 8) & 255;
+                int b8 = p & 255;
+
+                double lr = PsKernelMath.Srgb8ToLinear(r8) * expMul + lift;
+                double lg = PsKernelMath.Srgb8ToLinear(g8) * expMul + lift;
+                double lb = PsKernelMath.Srgb8ToLinear(b8) * expMul + lift;
+                if (lr < 0.0) { lr = 0.0; }
+                if (lg < 0.0) { lg = 0.0; }
+                if (lb < 0.0) { lb = 0.0; }
+
+                double sr = PsKernelMath.LinearToSrgb(Math.Pow(lr, invGamma)) * 255.0;
+                double sg = PsKernelMath.LinearToSrgb(Math.Pow(lg, invGamma)) * 255.0;
+                double sb = PsKernelMath.LinearToSrgb(Math.Pow(lb, invGamma)) * 255.0;
+
+                uint ux = (uint)x;
+                int nr = PsKernelMath.Clamp255((int)Math.Floor(sr + 0.5 + 0.5 * PsKernelColorPro.TpdfNoiseXy(ux, uy, 0u)));
+                int ng = PsKernelMath.Clamp255((int)Math.Floor(sg + 0.5 + 0.5 * PsKernelColorPro.TpdfNoiseXy(ux, uy, 1u)));
+                int nb = PsKernelMath.Clamp255((int)Math.Floor(sb + 0.5 + 0.5 * PsKernelColorPro.TpdfNoiseXy(ux, uy, 2u)));
+
+                if (mv < 255) {
+                    nr = r8 + ((nr - r8) * mv) / 255;
+                    ng = g8 + ((ng - g8) * mv) / 255;
+                    nb = b8 + ((nb - b8) * mv) / 255;
+                }
+                px[idx] = (a << 24) | (nr << 16) | (ng << 8) | nb;
+            }
+        }
+    }
+}
