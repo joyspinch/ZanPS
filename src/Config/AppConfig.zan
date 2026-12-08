@@ -78,6 +78,36 @@ public class PsAppConfig {
         this.workspace = new PsWorkspaceConfig();
     }
 
+    // 返回只读深拷贝快照，防止后台异步 AI 请求读取配置期间与设置弹窗修改产生数据竞争。
+    public PsAppConfig Clone() {
+        PsAppConfig cp = new PsAppConfig();
+        cp.aiMode = this.aiMode != null ? this.aiMode : "custom";
+        if (this.official != null) {
+            cp.official.authEndpoint = this.official.authEndpoint;
+            cp.official.accountEmail = this.official.accountEmail;
+            cp.official.displayName = this.official.displayName;
+            cp.official.plan = this.official.plan;
+            cp.official.accessToken = this.official.accessToken;
+            cp.official.chatModel = this.official.chatModel;
+            cp.official.imageModel = this.official.imageModel;
+        }
+        if (this.custom != null) {
+            cp.custom.chatEndpoint = this.custom.chatEndpoint;
+            cp.custom.chatApiKey = this.custom.chatApiKey;
+            cp.custom.chatModel = this.custom.chatModel;
+            cp.custom.imageEndpoint = this.custom.imageEndpoint;
+            cp.custom.imageApiKey = this.custom.imageApiKey;
+            cp.custom.imageModel = this.custom.imageModel;
+        }
+        if (this.workspace != null) {
+            cp.workspace.defaultWidth = this.workspace.defaultWidth;
+            cp.workspace.defaultHeight = this.workspace.defaultHeight;
+            cp.workspace.tileSize = this.workspace.tileSize;
+            cp.workspace.maxHistorySteps = this.workspace.maxHistorySteps;
+        }
+        return cp;
+    }
+
     public string ActiveStatusLabel() {
         if (this.aiMode == "official") {
             if (this.official.IsLoggedIn()) {

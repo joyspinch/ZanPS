@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 
 namespace ZanPS.Engine;
 
@@ -12,6 +13,26 @@ public class PsBlendMode {
     public static int SoftLight() { return 4; }
     public static int Darken() { return 5; }
     public static int Lighten() { return 6; }
+    public static int ColorDodge() { return 7; }
+    public static int ColorBurn() { return 8; }
+    public static int Difference() { return 9; }
+    public static int Exclusion() { return 10; }
+    public static int LinearBurn() { return 11; }
+    public static int LinearDodge() { return 12; }
+    public static int HardLight() { return 13; }
+    public static int Subtract() { return 14; }
+    public static int Divide() { return 15; }
+    public static int Hue() { return 16; }
+    public static int Saturation() { return 17; }
+    public static int Color() { return 18; }
+    public static int Luminosity() { return 19; }
+    public static int VividLight() { return 20; }
+    public static int LinearLight() { return 21; }
+    public static int PinLight() { return 22; }
+    public static int HardMix() { return 23; }
+    public static int DarkerColor() { return 24; }
+    public static int LighterColor() { return 25; }
+    public static int Dissolve() { return 26; }
 
     public static int FromLabel(string label) {
         if (label == null) { return 0; }
@@ -19,8 +40,28 @@ public class PsBlendMode {
         if (label.Contains("Screen") || label.Contains("滤色")) { return 2; }
         if (label.Contains("Overlay") || label.Contains("叠加")) { return 3; }
         if (label.Contains("Soft Light") || label.Contains("柔光")) { return 4; }
+        if (label.Contains("Hard Light") || label.Contains("强光")) { return 13; }
+        if (label.Contains("Vivid Light") || label.Contains("亮光")) { return 20; }
+        if (label.Contains("Linear Light") || label.Contains("线性光")) { return 21; }
+        if (label.Contains("Pin Light") || label.Contains("点光")) { return 22; }
+        if (label.Contains("Hard Mix") || label.Contains("实色混合")) { return 23; }
+        if (label.Contains("Darker Color") || label.Contains("深色")) { return 24; }
+        if (label.Contains("Lighter Color") || label.Contains("浅色")) { return 25; }
+        if (label.Contains("Dissolve") || label.Contains("溶解")) { return 26; }
         if (label.Contains("Darken") || label.Contains("变暗")) { return 5; }
         if (label.Contains("Lighten") || label.Contains("变亮")) { return 6; }
+        if (label.Contains("Linear Dodge") || label.Contains("线性减淡")) { return 12; }
+        if (label.Contains("Linear Burn") || label.Contains("线性加深")) { return 11; }
+        if (label.Contains("Color Dodge") || label.Contains("颜色减淡")) { return 7; }
+        if (label.Contains("Color Burn") || label.Contains("颜色加深")) { return 8; }
+        if (label.Contains("Difference") || label.Contains("差值")) { return 9; }
+        if (label.Contains("Exclusion") || label.Contains("排除")) { return 10; }
+        if (label.Contains("Subtract") || label.Contains("减去")) { return 14; }
+        if (label.Contains("Divide") || label.Contains("划分")) { return 15; }
+        if (label.Contains("Hue") || label.Contains("色相")) { return 16; }
+        if (label.Contains("Saturation") || label.Contains("饱和度")) { return 17; }
+        if (label.Contains("Luminosity") || label.Contains("明度")) { return 19; }
+        if (label.Contains("Color") || label.Contains("颜色")) { return 18; }
         return 0;
     }
 
@@ -31,6 +72,26 @@ public class PsBlendMode {
         if (mode == 4) { return "柔光 (Soft Light)"; }
         if (mode == 5) { return "变暗 (Darken)"; }
         if (mode == 6) { return "变亮 (Lighten)"; }
+        if (mode == 7) { return "颜色减淡 (Color Dodge)"; }
+        if (mode == 8) { return "颜色加深 (Color Burn)"; }
+        if (mode == 9) { return "差值 (Difference)"; }
+        if (mode == 10) { return "排除 (Exclusion)"; }
+        if (mode == 11) { return "线性加深 (Linear Burn)"; }
+        if (mode == 12) { return "线性减淡 (Linear Dodge)"; }
+        if (mode == 13) { return "强光 (Hard Light)"; }
+        if (mode == 14) { return "减去 (Subtract)"; }
+        if (mode == 15) { return "划分 (Divide)"; }
+        if (mode == 16) { return "色相 (Hue)"; }
+        if (mode == 17) { return "饱和度 (Saturation)"; }
+        if (mode == 18) { return "颜色 (Color)"; }
+        if (mode == 19) { return "明度 (Luminosity)"; }
+        if (mode == 20) { return "亮光 (Vivid Light)"; }
+        if (mode == 21) { return "线性光 (Linear Light)"; }
+        if (mode == 22) { return "点光 (Pin Light)"; }
+        if (mode == 23) { return "实色混合 (Hard Mix)"; }
+        if (mode == 24) { return "深色 (Darker Color)"; }
+        if (mode == 25) { return "浅色 (Lighter Color)"; }
+        if (mode == 26) { return "溶解 (Dissolve)"; }
         return "正常 (Normal)";
     }
 }
@@ -39,6 +100,11 @@ public class PsNativeKernel {
     public static void TileBlend(nint dst, nint src, int w, int h, int mode, int opacity, nint mask) {
         if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return; }
         PsNativeKernel.zanps_tile_blend(dst, src, w, h, mode, opacity, mask);
+    }
+
+    public static void BlendAdjustment(nint dst, nint adj, int w, int h, int mode, int opacity, nint mask) {
+        if (dst == 0 || adj == 0 || w <= 0 || h <= 0) { return; }
+        PsNativeKernel.zanps_blend_adjustment(dst, adj, w, h, mode, opacity, mask);
     }
 
     public static void StampBrush(nint dst, int w, int h, int cxQ8, int cyQ8, int radiusQ8,
@@ -80,6 +146,477 @@ public class PsNativeKernel {
         PsNativeKernel.zanps_resize_bilinear(dst, dstW, dstH, src, srcW, srcH);
     }
 
+    public static int ResizeLanczos3(nint dst, int dstW, int dstH, nint src, int srcW, int srcH) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return -1; }
+        return PsNativeKernel.zanps_resize_lanczos3(dst, dstW, dstH, src, srcW, srcH);
+    }
+
+    public static int UnsharpMask(nint dst, nint src, int w, int h, int radius, int amountPct, int threshold) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_unsharp_mask(dst, src, w, h, radius, amountPct, threshold);
+    }
+
+    public static void AdjustHsl(nint pixels, int count, int hueDeg, int satPct, int lightPct, nint mask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_adjust_hsl(pixels, count, hueDeg, satPct, lightPct, mask);
+    }
+
+    public static void ApplyLutRgb(nint pixels, int count, nint lutR, nint lutG, nint lutB, nint mask) {
+        if (pixels == 0 || count <= 0 || lutR == 0 || lutG == 0 || lutB == 0) { return; }
+        PsNativeKernel.zanps_apply_lut_rgb(pixels, count, lutR, lutG, lutB, mask);
+    }
+
+    public static void TransformAffine(nint dst, int dstW, int dstH, nint src, int srcW, int srcH,
+                                       int cxQ8, int cyQ8, int scaleXQ8, int scaleYQ8,
+                                       int angleMdeg, int txQ8, int tyQ8) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return; }
+        PsNativeKernel.zanps_transform_affine(
+            dst, dstW, dstH, src, srcW, srcH, cxQ8, cyQ8, scaleXQ8, scaleYQ8, angleMdeg, txQ8, tyQ8);
+    }
+
+    public static void TileBlendEx(nint dst, nint src, int w, int h, int mode, int opacity, nint mask, int preserveDstAlpha) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return; }
+        PsNativeKernel.zanps_tile_blend_ex(dst, src, w, h, mode, opacity, mask, preserveDstAlpha);
+    }
+
+    public static int PackBitsDecode(nint src, int srcLen, nint dst, int dstLen) {
+        if (src == 0 || dst == 0 || srcLen < 0 || dstLen < 0) { return -1; }
+        return PsNativeKernel.zanps_packbits_decode(src, srcLen, dst, dstLen);
+    }
+
+    public static int PackBitsEncode(nint src, int srcLen, nint dst, int dstCap) {
+        if (src == 0 || dst == 0 || srcLen < 0 || dstCap < 0) { return -1; }
+        return PsNativeKernel.zanps_packbits_encode(src, srcLen, dst, dstCap);
+    }
+
+    public static void ArgbToPlanes(nint argb, int count, nint planeR, nint planeG, nint planeB, nint planeA) {
+        if (argb == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_argb_to_planes(argb, count, planeR, planeG, planeB, planeA);
+    }
+
+    public static void PlanesToArgb(nint planeR, nint planeG, nint planeB, nint planeA, int count, nint argb) {
+        if (argb == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_planes_to_argb(planeR, planeG, planeB, planeA, count, argb);
+    }
+
+    public static void Vignette(nint pixels, int w, int h, int strengthPct, int midpointPct) {
+        if (pixels == 0 || w <= 0 || h <= 0 || strengthPct <= 0) { return; }
+        PsNativeKernel.zanps_vignette(pixels, w, h, strengthPct, midpointPct);
+    }
+
+    public static void Mosaic(nint pixels, int w, int h, int blockSize, nint mask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return; }
+        PsNativeKernel.zanps_mosaic(pixels, w, h, blockSize, mask);
+    }
+
+    public static void AddNoise(nint pixels, int count, int amountPct, bool monochrome, int seed, nint mask) {
+        if (pixels == 0 || count <= 0 || amountPct <= 0) { return; }
+        PsNativeKernel.zanps_add_noise(pixels, count, amountPct, monochrome ? 1 : 0, (uint)seed, mask);
+    }
+
+    public static void ColorBalance(nint pixels, int count, int cyanRed, int magentaGreen, int yellowBlue, bool preserveLuma, nint mask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_color_balance(pixels, count, cyanRed, magentaGreen, yellowBlue, preserveLuma ? 1 : 0, mask);
+    }
+
+    public static void Threshold(nint pixels, int count, int level, nint mask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_threshold(pixels, count, level, mask);
+    }
+
+    public static int StrokeMask(nint pixels, int w, int h, nint mask, int argb, int widthPx) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_stroke_mask(pixels, w, h, mask, argb, widthPx);
+    }
+
+    public static int ModifyMask(nint mask, int w, int h, int deltaPx) {
+        if (mask == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_modify_mask(mask, w, h, deltaPx);
+    }
+
+    public static void SpotHealDab(nint dst, nint srcRef, int w, int h, int cx, int cy,
+                                   int radius, int hardness, int flow, nint selMask, int preserveAlpha) {
+        if (dst == 0 || w <= 0 || h <= 0 || radius <= 0) { return; }
+        PsNativeKernel.zanps_spot_heal_dab(dst, srcRef, w, h, cx, cy, radius, hardness, flow, selMask, preserveAlpha);
+    }
+
+    public static int RenderLayerFx(
+        nint layerArgb, nint layerMask, int w, int h,
+        bool shadowEn, int shadowColor, int shadowOp255, int offX, int offY, int shadowBlur,
+        bool strokeEn, int strokeColor, int strokeSize, int strokeOp255,
+        nint outShadowArgb, nint outStrokeArgb) {
+        if (layerArgb == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_render_layer_fx(
+            layerArgb, layerMask, w, h,
+            shadowEn ? 1 : 0, shadowColor, shadowOp255, offX, offY, shadowBlur,
+            strokeEn ? 1 : 0, strokeColor, strokeSize, strokeOp255,
+            outShadowArgb, outStrokeArgb);
+    }
+
+    public static void DodgeBurnDab(nint pixels, int w, int h, int cx, int cy,
+                                    int radius, int hardness, int exposure255, int mode, nint selMask, int preserveAlpha) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0) { return; }
+        PsNativeKernel.zanps_dodge_burn_dab(pixels, w, h, cx, cy, radius, hardness, exposure255, mode, selMask, preserveAlpha);
+    }
+
+    public static void RetouchDab(nint pixels, int w, int h, int cx, int cy,
+                                  int radius, int hardness, int strength255, int mode,
+                                  int dirXQ8, int dirYQ8, nint selMask, int preserveAlpha) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0 || strength255 <= 0) { return; }
+        PsNativeKernel.zanps_retouch_dab(pixels, w, h, cx, cy, radius, hardness, strength255, mode,
+                                         dirXQ8, dirYQ8, selMask, preserveAlpha);
+    }
+
+    public static int ColorRangeMask(nint pixels, int w, int h, int targetArgb, int fuzziness, nint outMask) {
+        if (pixels == 0 || outMask == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_color_range_mask(pixels, w, h, targetArgb, fuzziness, outMask);
+    }
+
+    public static void DrawShape(nint pixels, int w, int h, int x0, int y0, int x1, int y1,
+                                 int shapeKind, int cornerRadius, int fillArgb, int strokeArgb,
+                                 int strokeWidth, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return; }
+        PsNativeKernel.zanps_draw_shape(pixels, w, h, x0, y0, x1, y1, shapeKind, cornerRadius,
+                                        fillArgb, strokeArgb, strokeWidth, selMask);
+    }
+
+    public static void LiquifyDab(nint pixels, int w, int h, int cx, int cy,
+                                  int radius, int strength255, int mode,
+                                  int dirXQ8, int dirYQ8, nint selMask, int preserveAlpha) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0 || strength255 <= 0) { return; }
+        PsNativeKernel.zanps_liquify_dab(pixels, w, h, cx, cy, radius, strength255, mode,
+                                         dirXQ8, dirYQ8, selMask, preserveAlpha);
+    }
+
+    public static int ContentAwareFill(nint pixels, int w, int h, nint selMask, int preserveAlpha) {
+        if (pixels == 0 || selMask == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_content_aware_fill(pixels, w, h, selMask, preserveAlpha);
+    }
+
+    public static int MotionBlur(nint pixels, int w, int h, int angleDeg, int distancePx, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_motion_blur(pixels, w, h, angleDeg, distancePx, selMask);
+    }
+
+    public static int HighPass(nint pixels, int w, int h, int radius, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_high_pass(pixels, w, h, radius, selMask);
+    }
+
+    public static int PathRasterize(nint pixels, nint outMask, int w, int h,
+                                    nint axQ8, nint ayQ8, nint inxQ8, nint inyQ8,
+                                    nint outxQ8, nint outyQ8, int anchorCount,
+                                    int closed, int opMode, int colorArgb,
+                                    int strokeWidth, nint selMask) {
+        if (w <= 0 || h <= 0 || axQ8 == 0 || ayQ8 == 0 || inxQ8 == 0 || inyQ8 == 0 || outxQ8 == 0 || outyQ8 == 0) {
+            return -1;
+        }
+        if (opMode == 0 && outMask == 0) { return -1; }
+        if (opMode != 0 && pixels == 0) { return -1; }
+        return PsNativeKernel.zanps_path_rasterize(
+            pixels, outMask, w, h, axQ8, ayQ8, inxQ8, inyQ8, outxQ8, outyQ8,
+            anchorCount, closed, opMode, colorArgb, strokeWidth, selMask);
+    }
+
+    public static int ShadowsHighlights(nint pixels, int w, int h, int shadowsPct, int highlightsPct, int radius, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_shadows_highlights(pixels, w, h, shadowsPct, highlightsPct, radius, selMask);
+    }
+
+    public static void Vibrance(nint pixels, int count, int vibrance, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_vibrance(pixels, count, vibrance, selMask);
+    }
+
+    public static void Posterize(nint pixels, int count, int levels, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_posterize(pixels, count, levels, selMask);
+    }
+
+    public static int RadialBlur(nint pixels, int w, int h, int mode, int amount, int cxPct, int cyPct, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_radial_blur(pixels, w, h, mode, amount, cxPct, cyPct, selMask);
+    }
+
+    public static int Emboss(nint pixels, int w, int h, int angleDeg, int heightPx, int amountPct, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_emboss(pixels, w, h, angleDeg, heightPx, amountPct, selMask);
+    }
+
+    public static int FindEdges(nint pixels, int w, int h, int strength, int invert, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_find_edges(pixels, w, h, strength, invert, selMask);
+    }
+
+    public static int SurfaceBlur(nint pixels, int w, int h, int radius, int threshold, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_surface_blur(pixels, w, h, radius, threshold, selMask);
+    }
+
+    public static int Dehaze(nint pixels, int w, int h, int amount, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_dehaze(pixels, w, h, amount, selMask);
+    }
+
+    public static void SplitToning(nint pixels, int count, int hiHue, int hiSat, int shHue, int shSat, int balance, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_split_toning(pixels, count, hiHue, hiSat, shHue, shSat, balance, selMask);
+    }
+
+    public static int RefineMask(nint mask, int w, int h, int smoothPx, int featherPx, int contrastPct, int shiftPx) {
+        if (mask == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_refine_mask(mask, w, h, smoothPx, featherPx, contrastPct, shiftPx);
+    }
+
+    public static void BlackWhiteMix(nint pixels, int count, int reds, int yellows, int greens, int cyans, int blues, int magentas, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_black_white_mix(pixels, count, reds, yellows, greens, cyans, blues, magentas, selMask);
+    }
+
+    public static void PhotoFilter(nint pixels, int count, int tintArgb, int densityPct, bool preserveLuma, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_photo_filter(pixels, count, tintArgb, densityPct, preserveLuma ? 1 : 0, selMask);
+    }
+
+    public static void ChannelMixer(nint pixels, int count, int rr, int rg, int rb,
+                                    int gr, int gg, int gb, int br, int bg, int bb,
+                                    bool monochrome, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_channel_mixer(pixels, count, rr, rg, rb, gr, gg, gb, br, bg, bb, monochrome ? 1 : 0, selMask);
+    }
+
+    public static void Equalize(nint pixels, int count, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_equalize(pixels, count, selMask);
+    }
+
+    public static int MedianFilter(nint pixels, int w, int h, int radius, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_median_filter(pixels, w, h, radius, selMask);
+    }
+
+    public static int TransformPerspective(nint dst, int dstW, int dstH, nint src, int srcW, int srcH,
+                                           int x0Q8, int y0Q8, int x1Q8, int y1Q8,
+                                           int x2Q8, int y2Q8, int x3Q8, int y3Q8) {
+        if (dst == 0 || src == 0 || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) { return -1; }
+        return PsNativeKernel.zanps_transform_perspective(dst, dstW, dstH, src, srcW, srcH,
+            x0Q8, y0Q8, x1Q8, y1Q8, x2Q8, y2Q8, x3Q8, y3Q8);
+    }
+
+    public static void GradientMap(nint pixels, int count, int shadowArgb, int midArgb, int highlightArgb,
+                                   int midpointPct, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_gradient_map(pixels, count, shadowArgb, midArgb, highlightArgb, midpointPct, selMask);
+    }
+
+    public static void Exposure(nint pixels, int count, int exposureX100, int offsetX100, int gammaX100, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_exposure(pixels, count, exposureX100, offsetX100, gammaX100, selMask);
+    }
+
+    public static void TileBlendBlendIf(nint dst, nint src, int w, int h, int mode, int opacity, nint mask,
+                                        int srcLo, int srcHi, int dstLo, int dstHi, int feather) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return; }
+        PsNativeKernel.zanps_tile_blend_blendif(dst, src, w, h, mode, opacity, mask, srcLo, srcHi, dstLo, dstHi, feather);
+    }
+
+    public static int RenderLayerFxExtra(
+        nint layerArgb, nint layerMask, int w, int h,
+        bool glowEn, int glowColor, int glowOp255, int glowRadius,
+        bool innerEn, int innerColor, int innerOp255, int innerOffX, int innerOffY, int innerBlur,
+        bool overlayEn, int overlayColor, int overlayOp255,
+        nint outGlowArgb, nint outInnerArgb) {
+        if (layerArgb == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_render_layer_fx_extra(
+            layerArgb, layerMask, w, h,
+            glowEn ? 1 : 0, glowColor, glowOp255, glowRadius,
+            innerEn ? 1 : 0, innerColor, innerOp255, innerOffX, innerOffY, innerBlur,
+            overlayEn ? 1 : 0, overlayColor, overlayOp255,
+            outGlowArgb, outInnerArgb);
+    }
+
+    public static int RenderTextBasic(
+        nint dst, int w, int h, string text,
+        int x, int y, int fontSize, int argb,
+        bool bold, int align, int letterSpacing, int lineHeightPct) {
+        if (dst == 0 || w <= 0 || h <= 0 || text == null || text == "") { return -1; }
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        if (utf8 == null || utf8.Length == 0) { return -1; }
+        return PsNativeKernel.zanps_render_text_basic(
+            dst, w, h, (nint)utf8, utf8.Length,
+            x, y, fontSize, argb, bold ? 1 : 0, align, letterSpacing, lineHeightPct);
+    }
+
+    public static int ApplyLut3d(nint pixels, int count, nint lutRgbFloat, int lutSize, int intensityPct, nint selMask) {
+        if (pixels == 0 || lutRgbFloat == 0 || count <= 0 || lutSize < 2) { return -1; }
+        return PsNativeKernel.zanps_apply_lut3d(pixels, count, lutRgbFloat, lutSize, intensityPct, selMask);
+    }
+
+    public static void SelectiveColor(nint pixels, int count, int rangeIdx,
+                                      int cyan, int magenta, int yellow, int black,
+                                      bool absoluteMode, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_selective_color(pixels, count, rangeIdx, cyan, magenta, yellow, black, absoluteMode ? 1 : 0, selMask);
+    }
+
+    public static int ClarityTexture(nint pixels, int w, int h, int clarity, int texture, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_clarity_texture(pixels, w, h, clarity, texture, selMask);
+    }
+
+    public static void Hsl8Band(nint pixels, int count, nint hue8, nint sat8, nint lum8, nint selMask) {
+        if (pixels == 0 || count <= 0 || hue8 == 0 || sat8 == 0 || lum8 == 0) { return; }
+        PsNativeKernel.zanps_hsl_8band(pixels, count, hue8, sat8, lum8, selMask);
+    }
+
+    public static int DecontaminateColors(nint pixels, int w, int h, int amountPct, int radius, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_decontaminate_colors(pixels, w, h, amountPct, radius, selMask);
+    }
+
+    public static void BrushSpongeDab(nint pixels, int w, int h, int cx, int cy, int radius, int hardness, int flowPct, bool saturateMode, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0) { return; }
+        PsNativeKernel.zanps_brush_sponge_dab(pixels, w, h, cx, cy, radius, hardness, flowPct, saturateMode ? 1 : 0, selMask);
+    }
+
+    public static int BrushHealFreqDab(nint pixels, int w, int h, int srcX, int srcY, int dstX, int dstY, int radius, int hardness, int flowPct, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0 || radius <= 0) { return -1; }
+        return PsNativeKernel.zanps_brush_heal_freq_dab(pixels, w, h, srcX, srcY, dstX, dstY, radius, hardness, flowPct, selMask);
+    }
+
+    public static int ClipboardWriteArgb(nint pixels, int w, int h) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_clipboard_write_argb(pixels, w, h);
+    }
+
+    public static int ClipboardReadArgb(nint outPixels, int maxPixels, nint outWPtr, nint outHPtr) {
+        if (outWPtr == 0 || outHPtr == 0) { return -1; }
+        return PsNativeKernel.zanps_clipboard_read_argb(outPixels, maxPixels, outWPtr, outHPtr);
+    }
+
+    public static void ConvertColorspace(nint pixels, int count, int srcSpace, int dstSpace, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_convert_colorspace(pixels, count, srcSpace, dstSpace, selMask);
+    }
+
+    public static int CmykSoftProof(nint pixels, int count, int inkLimitPct, bool showGamutWarning, int warningArgb, nint selMask) {
+        if (pixels == 0 || count <= 0) { return 0; }
+        return PsNativeKernel.zanps_cmyk_soft_proof(pixels, count, inkLimitPct, showGamutWarning ? 1 : 0, warningArgb, selMask);
+    }
+
+    public static void HdrTonemap(nint pixels, int count, int operatorMode, int exposureEvX100, int highlightRolloffPct, int shadowLiftPct, bool ditherOn, nint selMask) {
+        if (pixels == 0 || count <= 0) { return; }
+        PsNativeKernel.zanps_hdr_tonemap(pixels, count, operatorMode, exposureEvX100, highlightRolloffPct, shadowLiftPct, ditherOn ? 1 : 0, selMask);
+    }
+
+    public static int RenderTextTrueType(
+        nint dst, int w, int h, string text, string fontFamily,
+        int x, int y, int fontSize, int argb,
+        bool bold, bool italic, int align, int lineHeightPct) {
+        if (dst == 0 || w <= 0 || h <= 0 || text == null || text == "") { return -1; }
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        if (utf8 == null || utf8.Length == 0) { return -1; }
+        string fn = (fontFamily != null && fontFamily != "") ? fontFamily : "Microsoft YaHei UI";
+        byte[] fontUtf8 = Encoding.UTF8.GetBytes(fn);
+        nint fontPtr = (fontUtf8 != null && fontUtf8.Length > 0) ? (nint)fontUtf8 : 0;
+        int fontLen = (fontUtf8 != null) ? fontUtf8.Length : 0;
+        return PsNativeKernel.zanps_render_text_truetype(
+            dst, w, h, (nint)utf8, utf8.Length, fontPtr, fontLen,
+            x, y, fontSize, argb, bold ? 1 : 0, italic ? 1 : 0, align, lineHeightPct);
+    }
+
+    public static int LensCorrection(
+        nint pixels, int w, int h, int distortion, int caRed, int caBlue, int vignetteFix, bool autoScale, nint selMask) {
+        if (pixels == 0 || w <= 1 || h <= 1) { return -1; }
+        return PsNativeKernel.zanps_lens_correction(pixels, w, h, distortion, caRed, caBlue, vignetteFix, autoScale ? 1 : 0, selMask);
+    }
+
+    public static int DenoiseChromaLuma(
+        nint pixels, int w, int h, int lumaStrength, int chromaStrength, int detailPreserve, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_denoise_chroma_luma(pixels, w, h, lumaStrength, chromaStrength, detailPreserve, selMask);
+    }
+
+    public static int WarpBuffer(nint pixels, int w, int h, int warpStyle, int bendPct) {
+        if (pixels == 0 || w <= 1 || h <= 1) { return -1; }
+        return PsNativeKernel.zanps_warp_buffer(pixels, w, h, warpStyle, bendPct);
+    }
+
+    public static int RenderLayerFxV3(
+        nint layerArgb, nint layerMask, int w, int h,
+        bool bevelEn, int bevelDepth, int bevelSize, int bevelAngleDeg,
+        int hiArgb, int hiOp255, int shArgb, int shOp255,
+        bool gradEn, int gradStartArgb, int gradEndArgb, int gradAngleDeg, int gradOp255,
+        nint outV3Argb) {
+        if (layerArgb == 0 || outV3Argb == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_render_layer_fx_v3(
+            layerArgb, layerMask, w, h,
+            bevelEn ? 1 : 0, bevelDepth, bevelSize, bevelAngleDeg,
+            hiArgb, hiOp255, shArgb, shOp255,
+            gradEn ? 1 : 0, gradStartArgb, gradEndArgb, gradAngleDeg, gradOp255,
+            outV3Argb);
+    }
+
+    public static int MeshWarp(nint pixels, int w, int h, int gridCols, int gridRows, nint dxQ8, nint dyQ8) {
+        if (pixels == 0 || dxQ8 == 0 || dyQ8 == 0 || w <= 1 || h <= 1) { return -1; }
+        return PsNativeKernel.zanps_mesh_warp(pixels, w, h, gridCols, gridRows, dxQ8, dyQ8);
+    }
+
+    public static int ExposureFusion2(nint imgA, nint imgB, nint outDst, int w, int h, int contrastW, int satW, int exposedW) {
+        if (imgA == 0 || imgB == 0 || outDst == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_exposure_fusion_2(imgA, imgB, outDst, w, h, contrastW, satW, exposedW);
+    }
+
+    public static int FocusStack2(nint imgA, nint imgB, nint outDst, int w, int h, int smoothRadius) {
+        if (imgA == 0 || imgB == 0 || outDst == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_focus_stack_2(imgA, imgB, outDst, w, h, smoothRadius);
+    }
+
+    public static int GetWorkerCount() {
+        return PsNativeKernel.zanps_get_worker_count();
+    }
+
+    public static void SetWorkerCount(int workerCount) {
+        PsNativeKernel.zanps_set_worker_count(workerCount);
+    }
+
+    public static int ZlibCompress(nint src, int srcLen, nint dst, int dstCap) {
+        if (dst == 0 || srcLen < 0 || dstCap < 11) { return -1; }
+        return PsNativeKernel.zanps_zlib_compress(src, srcLen, dst, dstCap);
+    }
+
+    public static int ZlibDecompress(nint src, int srcLen, nint dst, int dstLen) {
+        if (src == 0 || dst == 0 || srcLen < 6 || dstLen < 0) { return -1; }
+        return PsNativeKernel.zanps_zlib_decompress(src, srcLen, dst, dstLen);
+    }
+
+    public static byte[] EncodePngToBytes(nint pixels, int w, int h) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return null; }
+        int cap = PsNativeKernel.zanps_encode_png_argb(0, w, h, 0, 0);
+        if (cap <= 0) { return null; }
+        nint raw = NativeMemory.Alloc(cap);
+        if (raw == 0) { return null; }
+        int len = PsNativeKernel.zanps_encode_png_argb(pixels, w, h, raw, cap);
+        if (len <= 0 || len > cap) {
+            NativeMemory.Free(raw);
+            return null;
+        }
+        byte[] outBytes = new byte[len];
+        NativeMemory.Copy((nint)outBytes, raw, len);
+        NativeMemory.Free(raw);
+        return outBytes;
+    }
+
+    public static int SeamlessBlend(nint dst, nint src, int w, int h, nint selMask, int featherPx, int colorMatchPct) {
+        if (dst == 0 || src == 0 || w <= 0 || h <= 0) { return -1; }
+        return PsNativeKernel.zanps_seamless_blend(dst, src, w, h, selMask, featherPx, colorMatchPct);
+    }
+
+    public static void TonalAdjustDithered(nint pixels, int w, int h, int exposureX100, int gammaX100, int liftX100, int gainX100, nint selMask) {
+        if (pixels == 0 || w <= 0 || h <= 0) { return; }
+        PsNativeKernel.zanps_tonal_adjust_dithered(pixels, w, h, exposureX100, gammaX100, liftX100, gainX100, selMask);
+    }
+
     [DllImport("zanps_core")]
     private static extern void zanps_tile_blend(nint dst, nint src, int w, int h, int mode, int opacity, nint mask);
 
@@ -107,4 +644,310 @@ public class PsNativeKernel {
 
     [DllImport("zanps_core")]
     private static extern void zanps_resize_bilinear(nint dst, int dstW, int dstH, nint src, int srcW, int srcH);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_resize_lanczos3(nint dst, int dstW, int dstH, nint src, int srcW, int srcH);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_unsharp_mask(nint dst, nint src, int w, int h, int radius, int amountPct, int threshold);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_adjust_hsl(nint pixels, int count, int hueDeg, int satPct, int lightPct, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_apply_lut_rgb(nint pixels, int count, nint lutR, nint lutG, nint lutB, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_transform_affine(nint dst, int dstW, int dstH, nint src, int srcW, int srcH,
+                                                      int cxQ8, int cyQ8, int scaleXQ8, int scaleYQ8,
+                                                      int angleMdeg, int txQ8, int tyQ8);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_tile_blend_ex(nint dst, nint src, int w, int h, int mode, int opacity,
+                                                   nint mask, int preserveDstAlpha);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_packbits_decode(nint src, int srcLen, nint dst, int dstLen);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_packbits_encode(nint src, int srcLen, nint dst, int dstCap);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_argb_to_planes(nint argb, int count, nint planeR, nint planeG, nint planeB, nint planeA);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_planes_to_argb(nint planeR, nint planeG, nint planeB, nint planeA, int count, nint argb);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_vignette(nint pixels, int w, int h, int strengthPct, int midpointPct);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_mosaic(nint pixels, int w, int h, int blockSize, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_add_noise(nint pixels, int count, int amountPct, int monochrome, uint seed, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_color_balance(nint pixels, int count, int cyanRed, int magentaGreen, int yellowBlue, int preserveLuma, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_threshold(nint pixels, int count, int level, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_stroke_mask(nint pixels, int w, int h, nint mask, int argb, int widthPx);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_modify_mask(nint mask, int w, int h, int deltaPx);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_spot_heal_dab(nint dst, nint srcRef, int w, int h, int cx, int cy,
+                                                   int radius, int hardness, int flow, nint selMask, int preserveAlpha);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_render_layer_fx(
+        nint layerArgb, nint layerMask, int w, int h,
+        int shadowEn, int shadowColor, int shadowOp255, int offX, int offY, int shadowBlur,
+        int strokeEn, int strokeColor, int strokeSize, int strokeOp255,
+        nint outShadowArgb, nint outStrokeArgb);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_dodge_burn_dab(nint pixels, int w, int h, int cx, int cy,
+                                                    int radius, int hardness, int exposure255, int mode, nint selMask, int preserveAlpha);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_blend_adjustment(nint dst, nint adj, int w, int h, int mode, int opacity, nint mask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_retouch_dab(nint pixels, int w, int h, int cx, int cy,
+                                                 int radius, int hardness, int strength255, int mode,
+                                                 int dirXQ8, int dirYQ8, nint selMask, int preserveAlpha);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_color_range_mask(nint pixels, int w, int h, int targetArgb, int fuzziness, nint outMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_draw_shape(nint pixels, int w, int h, int x0, int y0, int x1, int y1,
+                                                int shapeKind, int cornerRadius, int fillArgb, int strokeArgb,
+                                                int strokeWidth, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_liquify_dab(nint pixels, int w, int h, int cx, int cy,
+                                                 int radius, int strength255, int mode,
+                                                 int dirXQ8, int dirYQ8, nint selMask, int preserveAlpha);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_content_aware_fill(nint pixels, int w, int h, nint selMask, int preserveAlpha);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_motion_blur(nint pixels, int w, int h, int angleDeg, int distancePx, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_high_pass(nint pixels, int w, int h, int radius, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_path_rasterize(
+        nint pixels, nint outMask, int w, int h,
+        nint axQ8, nint ayQ8, nint inxQ8, nint inyQ8, nint outxQ8, nint outyQ8,
+        int anchorCount, int closed, int opMode, int colorArgb, int strokeWidth, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_shadows_highlights(
+        nint pixels, int w, int h, int shadowsPct, int highlightsPct, int radius, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_vibrance(nint pixels, int count, int vibrance, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_posterize(nint pixels, int count, int levels, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_radial_blur(
+        nint pixels, int w, int h, int mode, int amount, int cxPct, int cyPct, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_emboss(
+        nint pixels, int w, int h, int angleDeg, int heightPx, int amountPct, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_find_edges(
+        nint pixels, int w, int h, int strength, int invert, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_surface_blur(
+        nint pixels, int w, int h, int radius, int threshold, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_dehaze(
+        nint pixels, int w, int h, int amount, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_split_toning(
+        nint pixels, int count, int hiHue, int hiSat, int shHue, int shSat, int balance, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_refine_mask(
+        nint mask, int w, int h, int smoothPx, int featherPx, int contrastPct, int shiftPx);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_black_white_mix(
+        nint pixels, int count, int reds, int yellows, int greens, int cyans, int blues, int magentas, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_photo_filter(
+        nint pixels, int count, int tintArgb, int densityPct, int preserveLuma, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_channel_mixer(
+        nint pixels, int count, int rr, int rg, int rb, int gr, int gg, int gb, int br, int bg, int bb,
+        int monochrome, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_equalize(nint pixels, int count, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_median_filter(nint pixels, int w, int h, int radius, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_transform_perspective(
+        nint dst, int dstW, int dstH, nint src, int srcW, int srcH,
+        int x0Q8, int y0Q8, int x1Q8, int y1Q8, int x2Q8, int y2Q8, int x3Q8, int y3Q8);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_gradient_map(
+        nint pixels, int count, int shadowArgb, int midArgb, int highlightArgb, int midpointPct, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_exposure(
+        nint pixels, int count, int exposureX100, int offsetX100, int gammaX100, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_tile_blend_blendif(
+        nint dst, nint src, int w, int h, int mode, int opacity, nint mask,
+        int srcLo, int srcHi, int dstLo, int dstHi, int feather);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_render_layer_fx_extra(
+        nint layerArgb, nint layerMask, int w, int h,
+        int glowEn, int glowColor, int glowOp255, int glowRadius,
+        int innerEn, int innerColor, int innerOp255, int innerOffX, int innerOffY, int innerBlur,
+        int overlayEn, int overlayColor, int overlayOp255,
+        nint outGlowArgb, nint outInnerArgb);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_render_text_basic(
+        nint dst, int w, int h, nint utf8Text, int textLen,
+        int x, int y, int fontSize, int argb,
+        int bold, int align, int letterSpacing, int lineHeightPct);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_apply_lut3d(
+        nint pixels, int count, nint lutRgbFloat, int lutSize, int intensityPct, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_selective_color(
+        nint pixels, int count, int rangeIdx, int cyan, int magenta, int yellow, int black,
+        int absoluteMode, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_clarity_texture(
+        nint pixels, int w, int h, int clarity, int texture, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_hsl_8band(
+        nint pixels, int count, nint hue8, nint sat8, nint lum8, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_decontaminate_colors(
+        nint pixels, int w, int h, int amountPct, int radius, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_brush_sponge_dab(
+        nint pixels, int w, int h, int cx, int cy, int radius, int hardness, int flowPct, int saturateMode, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_brush_heal_freq_dab(
+        nint pixels, int w, int h, int srcX, int srcY, int dstX, int dstY, int radius, int hardness, int flowPct, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_clipboard_write_argb(
+        nint pixels, int w, int h);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_clipboard_read_argb(
+        nint outPixels, int maxPixels, nint outWPtr, nint outHPtr);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_convert_colorspace(
+        nint pixels, int count, int srcSpace, int dstSpace, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_cmyk_soft_proof(
+        nint pixels, int count, int inkLimitPct, int showGamutWarning, int warningArgb, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_hdr_tonemap(
+        nint pixels, int count, int operatorMode, int exposureEvX100, int highlightRolloffPct, int shadowLiftPct, int ditherOn, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_render_text_truetype(
+        nint dst, int w, int h, nint utf8Text, int textLen, nint utf8FontName, int fontNameLen,
+        int x, int y, int fontSize, int argb, int bold, int italic, int align, int lineHeightPct);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_lens_correction(
+        nint pixels, int w, int h, int distortion, int caRed, int caBlue, int vignetteFix, int autoScale, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_denoise_chroma_luma(
+        nint pixels, int w, int h, int lumaStrength, int chromaStrength, int detailPreserve, nint selMask);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_warp_buffer(
+        nint pixels, int w, int h, int warpStyle, int bendPct);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_render_layer_fx_v3(
+        nint layerArgb, nint layerMask, int w, int h,
+        int bevelEn, int bevelDepth, int bevelSize, int bevelAngleDeg,
+        int hiArgb, int hiOp255, int shArgb, int shOp255,
+        int gradEn, int gradStartArgb, int gradEndArgb, int gradAngleDeg, int gradOp255,
+        nint outV3Argb);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_mesh_warp(
+        nint pixels, int w, int h, int gridCols, int gridRows, nint dxQ8, nint dyQ8);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_exposure_fusion_2(
+        nint imgA, nint imgB, nint outDst, int w, int h, int contrastW, int satW, int exposedW);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_focus_stack_2(
+        nint imgA, nint imgB, nint outDst, int w, int h, int smoothRadius);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_get_worker_count();
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_set_worker_count(int workerCount);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_zlib_compress(
+        nint src, int srcLen, nint dst, int dstCap);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_zlib_decompress(
+        nint src, int srcLen, nint dst, int dstLen);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_encode_png_argb(
+        nint pixels, int w, int h, nint dst, int dstCap);
+
+    [DllImport("zanps_core")]
+    private static extern int zanps_seamless_blend(
+        nint dst, nint src, int w, int h, nint selMask, int featherPx, int colorMatchPct);
+
+    [DllImport("zanps_core")]
+    private static extern void zanps_tonal_adjust_dithered(
+        nint pixels, int w, int h, int exposureX100, int gammaX100, int liftX100, int gainX100, nint selMask);
 }

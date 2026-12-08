@@ -1,0 +1,1006 @@
+using System;
+using Gui;
+using Gui.Component;
+using Gui.Widget;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+public delegate void PsPanelCb();
+
+// 图层面板控制器：混合模式、不透明度、实时缩略图行、显隐与图层叠放次序管理。
+public class PsLayersPanel {
+    public PsCanvasControl canvas;
+    public PsPanelCb onMutated;
+    public PsPanelCb onVisualPropsChanged;
+
+    public Panel root;
+    public SelectBox blendModeBox;
+    public Slider opacitySlider;
+    public Label opacityValLabel;
+    public Slider fillSlider;
+    public Label fillValLabel;
+    public Button alphaLockBtn;
+    public Button clipBtn;
+    public Button fxPanelBtn;
+    public Button maskActionBtn;
+    public Button maskToggleBtn;
+    public Button maskApplyBtn;
+    public Button maskDelBtn;
+    public Control fxRow;
+    public Button fxShadowBtn;
+    public Label fxBlurValLabel;
+    public Button fxStrokeBtn;
+    public Label fxStrokeSizeLabel;
+    public Button fxGlowBtn;
+    public Button fxInnerBtn;
+    public Button fxOverlayBtn;
+    private bool fxRowOpen;
+    public Control adjRow;
+    public Button adjKindBtn;
+    public Label adjP1Label;
+    public Label adjP2Label;
+    public Label adjP3Label;
+    public Control adjP1Group;
+    public Control adjP2Group;
+    public Control adjP3Group;
+    public Control renameRow;
+    public Input renameInput;
+    public ScrollColumn layerListCol;
+    private List<Label> rowOpacityLabels;
+    private bool syncingLayerUi;
+
+    public PsLayersPanel(PsCanvasControl canvas, PsPanelCb onMutated) {
+        this.canvas = canvas;
+        this.onMutated = onMutated;
+        this.onVisualPropsChanged = null;
+        this.rowOpacityLabels = new List<Label>();
+        this.syncingLayerUi = false;
+    }
+
+    public Panel Build() {
+        this.root = new Panel();
+        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:5px;padding:6px;background:#262626;");
+
+        Control topRow = new Control("layer-top-row");
+        topRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        this.blendModeBox = new SelectBox("混合模式");
+        this.blendModeBox.AddOption("正常 (Normal)");
+        this.blendModeBox.AddOption("正片叠底 (Multiply)");
+        this.blendModeBox.AddOption("滤色 (Screen)");
+        this.blendModeBox.AddOption("叠加 (Overlay)");
+        this.blendModeBox.AddOption("柔光 (Soft Light)");
+        this.blendModeBox.AddOption("变暗 (Darken)");
+        this.blendModeBox.AddOption("变亮 (Lighten)");
+        this.blendModeBox.AddOption("颜色减淡 (Color Dodge)");
+        this.blendModeBox.AddOption("颜色加深 (Color Burn)");
+        this.blendModeBox.AddOption("差值 (Difference)");
+        this.blendModeBox.AddOption("排除 (Exclusion)");
+        this.blendModeBox.AddOption("线性加深 (Linear Burn)");
+        this.blendModeBox.AddOption("线性减淡 (Linear Dodge)");
+        this.blendModeBox.AddOption("强光 (Hard Light)");
+        this.blendModeBox.AddOption("减去 (Subtract)");
+        this.blendModeBox.AddOption("划分 (Divide)");
+        this.blendModeBox.AddOption("色相 (Hue)");
+        this.blendModeBox.AddOption("饱和度 (Saturation)");
+        this.blendModeBox.AddOption("颜色 (Color)");
+        this.blendModeBox.AddOption("明度 (Luminosity)");
+        this.blendModeBox.AddOption("亮光 (Vivid Light)");
+        this.blendModeBox.AddOption("线性光 (Linear Light)");
+        this.blendModeBox.AddOption("点光 (Pin Light)");
+        this.blendModeBox.AddOption("实色混合 (Hard Mix)");
+        this.blendModeBox.AddOption("深色 (Darker Color)");
+        this.blendModeBox.AddOption("浅色 (Lighter Color)");
+        this.blendModeBox.AddOption("溶解 (Dissolve)");
+        this.blendModeBox.SetProp("style", "flex:1;min-width:0;");
+        this.blendModeBox.Change.Add(this.OnLayerPropsChanged);
+        topRow.Add(this.blendModeBox);
+        this.root.Add(topRow);
+
+        Control opRow = new Control("layer-op-row");
+        opRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label opLbl = new Label { Text = "不透明度", Class = "secondary small" };
+        this.opacitySlider = new Slider(0, 100);
+        this.opacitySlider.Value = 100;
+        this.opacitySlider.SetProp("style", "flex:1;min-width:0;");
+        this.opacitySlider.Change.Add(this.OnLayerPropsChanged);
+        this.opacityValLabel = new Label { Text = "100%", Class = "small" };
+        this.opacityValLabel.SetProp("style", "min-width:34px;text-align:right;");
+        opRow.Add(opLbl);
+        opRow.Add(this.opacitySlider);
+        opRow.Add(this.opacityValLabel);
+        this.root.Add(opRow);
+
+        Control fillRow = new Control("layer-fill-row");
+        fillRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label fillLbl = new Label { Text = "填充 Fill", Class = "secondary small" };
+        this.fillSlider = new Slider(0, 100);
+        this.fillSlider.Value = 100;
+        this.fillSlider.SetProp("style", "flex:1;min-width:0;");
+        this.fillSlider.Change.Add(this.OnLayerPropsChanged);
+        this.fillValLabel = new Label { Text = "100%", Class = "small" };
+        this.fillValLabel.SetProp("style", "min-width:34px;text-align:right;");
+        fillRow.Add(fillLbl);
+        fillRow.Add(this.fillSlider);
+        fillRow.Add(this.fillValLabel);
+        this.root.Add(fillRow);
+
+        Control flagRow = new Control("layer-flag-row");
+        flagRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;");
+        this.alphaLockBtn = new Button("锁透明") { Class = "tiny secondary", Tip = "锁定当前图层透明像素" };
+        this.alphaLockBtn.name = "layer-alpha-lock-btn";
+        this.alphaLockBtn.SetProp("style", "height:22px;min-width:44px;padding:0 5px;flex-shrink:0;");
+        this.alphaLockBtn.Click.Add(this.OnToggleAlphaLock);
+        this.clipBtn = new Button("剪贴") { Class = "tiny secondary", Tip = "创建/释放剪贴蒙版（裁剪至下方基底图层）" };
+        this.clipBtn.name = "layer-clip-btn";
+        this.clipBtn.SetProp("style", "height:22px;min-width:38px;padding:0 5px;flex-shrink:0;");
+        this.clipBtn.Click.Add(this.OnToggleClippingMask);
+        this.fxPanelBtn = new Button("样式") { Class = "tiny secondary", Tip = "展开/收起图层样式 (投影与描边 fx)" };
+        this.fxPanelBtn.name = "layer-fx-btn";
+        this.fxPanelBtn.SetProp("style", "height:22px;min-width:38px;padding:0 5px;flex-shrink:0;");
+        this.fxPanelBtn.Click.Add(this.OnToggleFxRow);
+        this.maskActionBtn = new Button("加蒙版") { Class = "tiny secondary", Tip = "添加或切换编辑图层蒙版" };
+        this.maskActionBtn.name = "layer-mask-action-btn";
+        this.maskActionBtn.SetProp("style", "flex:1;min-width:52px;height:22px;padding:0 5px;");
+        this.maskActionBtn.Click.Add(this.OnMaskAction);
+        this.maskToggleBtn = new Button("启用") { Class = "tiny secondary", Tip = "启用或暂时停用图层蒙版" };
+        this.maskToggleBtn.name = "layer-mask-toggle-btn";
+        this.maskToggleBtn.SetProp("style", "height:22px;min-width:36px;padding:0 5px;flex-shrink:0;");
+        this.maskToggleBtn.Click.Add(this.OnToggleMaskEnabled);
+        this.maskApplyBtn = new Button("应用") { Class = "tiny secondary", Tip = "将图层蒙版永久烘焙进透明通道" };
+        this.maskApplyBtn.name = "layer-mask-apply-btn";
+        this.maskApplyBtn.SetProp("style", "height:22px;min-width:36px;padding:0 5px;flex-shrink:0;");
+        this.maskApplyBtn.Click.Add(this.OnApplyMask);
+        this.maskDelBtn = new Button("删蒙") { Class = "tiny ghost", Tip = "移除当前图层蒙版" };
+        this.maskDelBtn.name = "layer-mask-del-btn";
+        this.maskDelBtn.SetProp("style", "height:22px;min-width:36px;padding:0 5px;flex-shrink:0;");
+        this.maskDelBtn.Click.Add(this.OnRemoveMask);
+        flagRow.Add(this.alphaLockBtn);
+        flagRow.Add(this.clipBtn);
+        flagRow.Add(this.fxPanelBtn);
+        flagRow.Add(this.maskActionBtn);
+        flagRow.Add(this.maskToggleBtn);
+        flagRow.Add(this.maskApplyBtn);
+        flagRow.Add(this.maskDelBtn);
+        this.root.Add(flagRow);
+
+        this.fxRow = new Control("layer-fx-row");
+        this.fxRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;flex-wrap:wrap;gap:4px;padding:3px 4px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+        this.fxShadowBtn = new Button("投影") { Class = "tiny secondary", Tip = "开关非破坏性投影 (Drop Shadow)" };
+        this.fxShadowBtn.name = "fx-shadow-toggle";
+        this.fxShadowBtn.SetProp("style", "height:22px;min-width:38px;padding:0 5px;flex-shrink:0;");
+        this.fxShadowBtn.Click.Add(this.OnToggleFxShadow);
+        Button shBlurDec = new Button("-") { Class = "tiny ghost", Tip = "减小投影模糊" };
+        shBlurDec.SetProp("style", "width:18px;height:20px;padding:0;flex-shrink:0;");
+        shBlurDec.Click.Add(this.OnFxBlurDec);
+        this.fxBlurValLabel = new Label { Text = "8px", Class = "small" };
+        this.fxBlurValLabel.SetProp("style", "min-width:26px;text-align:center;flex-shrink:0;");
+        Button shBlurInc = new Button("+") { Class = "tiny ghost", Tip = "增大投影模糊" };
+        shBlurInc.SetProp("style", "width:18px;height:20px;padding:0;flex-shrink:0;");
+        shBlurInc.Click.Add(this.OnFxBlurInc);
+
+        this.fxStrokeBtn = new Button("描边") { Class = "tiny secondary", Tip = "开关非破坏性外描边 (Stroke)" };
+        this.fxStrokeBtn.name = "fx-stroke-toggle";
+        this.fxStrokeBtn.SetProp("style", "height:22px;min-width:38px;padding:0 5px;flex-shrink:0;");
+        this.fxStrokeBtn.Click.Add(this.OnToggleFxStroke);
+        Button stSzDec = new Button("-") { Class = "tiny ghost", Tip = "减小描边宽度" };
+        stSzDec.SetProp("style", "width:18px;height:20px;padding:0;flex-shrink:0;");
+        stSzDec.Click.Add(this.OnFxStrokeSizeDec);
+        this.fxStrokeSizeLabel = new Label { Text = "3px", Class = "small" };
+        this.fxStrokeSizeLabel.SetProp("style", "min-width:26px;text-align:center;flex-shrink:0;");
+        Button stSzInc = new Button("+") { Class = "tiny ghost", Tip = "增大描边宽度" };
+        stSzInc.SetProp("style", "width:18px;height:20px;padding:0;flex-shrink:0;");
+        stSzInc.Click.Add(this.OnFxStrokeSizeInc);
+
+        this.fxRow.Add(this.fxShadowBtn);
+        this.fxRow.Add(shBlurDec);
+        this.fxRow.Add(this.fxBlurValLabel);
+        this.fxRow.Add(shBlurInc);
+        this.fxRow.Add(this.fxStrokeBtn);
+        this.fxRow.Add(stSzDec);
+        this.fxRow.Add(this.fxStrokeSizeLabel);
+        this.fxRow.Add(stSzInc);
+
+        this.fxGlowBtn = new Button("外发光") { Class = "tiny secondary", Tip = "开关非破坏性外发光 (Outer Glow)" };
+        this.fxGlowBtn.name = "fx-glow-toggle";
+        this.fxGlowBtn.SetProp("style", "height:22px;min-width:44px;padding:0 5px;flex-shrink:0;");
+        this.fxGlowBtn.Click.Add(this.OnToggleFxGlow);
+        this.fxInnerBtn = new Button("内阴影") { Class = "tiny secondary", Tip = "开关非破坏性内阴影 (Inner Shadow)" };
+        this.fxInnerBtn.name = "fx-inner-toggle";
+        this.fxInnerBtn.SetProp("style", "height:22px;min-width:44px;padding:0 5px;flex-shrink:0;");
+        this.fxInnerBtn.Click.Add(this.OnToggleFxInner);
+        this.fxOverlayBtn = new Button("色叠加") { Class = "tiny secondary", Tip = "开关非破坏性颜色叠加 (Color Overlay)" };
+        this.fxOverlayBtn.name = "fx-overlay-toggle";
+        this.fxOverlayBtn.SetProp("style", "height:22px;min-width:44px;padding:0 5px;flex-shrink:0;");
+        this.fxOverlayBtn.Click.Add(this.OnToggleFxOverlay);
+        this.fxRow.Add(this.fxGlowBtn);
+        this.fxRow.Add(this.fxInnerBtn);
+        this.fxRow.Add(this.fxOverlayBtn);
+        this.fxRow.SetShown(false);
+        this.root.Add(this.fxRow);
+
+        this.adjRow = new Control("layer-adj-row");
+        this.adjRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;padding:3px 4px;background:#1a2230;border:1px solid #2b4568;border-radius:3px;flex-wrap:wrap;");
+        this.adjKindBtn = new Button("色彩/明暗") { Class = "tiny primary", Tip = "切换非破坏性调整图层类型" };
+        this.adjKindBtn.name = "adj-kind-cycle-btn";
+        this.adjKindBtn.SetProp("style", "height:22px;min-width:64px;padding:0 6px;flex-shrink:0;");
+        this.adjKindBtn.Click.Add(this.OnCycleAdjKind);
+
+        this.adjP1Group = new Control("adj-p1-grp");
+        this.adjP1Group.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:1px;");
+        Button p1Dec = new Button("-") { Class = "tiny ghost" };
+        p1Dec.SetProp("style", "width:16px;height:20px;padding:0;");
+        p1Dec.Click.Add(this.OnAdjP1Dec);
+        this.adjP1Label = new Label { Text = "明:0", Class = "small" };
+        this.adjP1Label.SetProp("style", "min-width:36px;text-align:center;");
+        Button p1Inc = new Button("+") { Class = "tiny ghost" };
+        p1Inc.SetProp("style", "width:16px;height:20px;padding:0;");
+        p1Inc.Click.Add(this.OnAdjP1Inc);
+        this.adjP1Group.Add(p1Dec);
+        this.adjP1Group.Add(this.adjP1Label);
+        this.adjP1Group.Add(p1Inc);
+
+        this.adjP2Group = new Control("adj-p2-grp");
+        this.adjP2Group.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:1px;");
+        Button p2Dec = new Button("-") { Class = "tiny ghost" };
+        p2Dec.SetProp("style", "width:16px;height:20px;padding:0;");
+        p2Dec.Click.Add(this.OnAdjP2Dec);
+        this.adjP2Label = new Label { Text = "对:0", Class = "small" };
+        this.adjP2Label.SetProp("style", "min-width:36px;text-align:center;");
+        Button p2Inc = new Button("+") { Class = "tiny ghost" };
+        p2Inc.SetProp("style", "width:16px;height:20px;padding:0;");
+        p2Inc.Click.Add(this.OnAdjP2Inc);
+        this.adjP2Group.Add(p2Dec);
+        this.adjP2Group.Add(this.adjP2Label);
+        this.adjP2Group.Add(p2Inc);
+
+        this.adjP3Group = new Control("adj-p3-grp");
+        this.adjP3Group.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:1px;");
+        Button p3Dec = new Button("-") { Class = "tiny ghost" };
+        p3Dec.SetProp("style", "width:16px;height:20px;padding:0;");
+        p3Dec.Click.Add(this.OnAdjP3Dec);
+        this.adjP3Label = new Label { Text = "饱:0", Class = "small" };
+        this.adjP3Label.SetProp("style", "min-width:36px;text-align:center;");
+        Button p3Inc = new Button("+") { Class = "tiny ghost" };
+        p3Inc.SetProp("style", "width:16px;height:20px;padding:0;");
+        p3Inc.Click.Add(this.OnAdjP3Inc);
+        this.adjP3Group.Add(p3Dec);
+        this.adjP3Group.Add(this.adjP3Label);
+        this.adjP3Group.Add(p3Inc);
+
+        this.adjRow.Add(this.adjKindBtn);
+        this.adjRow.Add(this.adjP1Group);
+        this.adjRow.Add(this.adjP2Group);
+        this.adjRow.Add(this.adjP3Group);
+        this.adjRow.SetShown(false);
+        this.root.Add(this.adjRow);
+
+        this.layerListCol = new ScrollColumn();
+        this.layerListCol.SetProp("style", "flex:1;min-height:0;gap:2px;background:#1e1e1e;padding:4px;border-radius:3px;border:1px solid #353535;");
+        this.root.Add(this.layerListCol);
+
+        this.renameRow = new Control("layer-rename-row");
+        this.renameRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;");
+        this.renameInput = new Input("输入新图层名称...");
+        this.renameInput.SetProp("style", "flex:1;min-width:0;height:22px;");
+        this.renameInput.Submit.Add(this.OnCommitRename);
+        Button renameOkBtn = new Button("确定") { Class = "tiny primary" };
+        renameOkBtn.SetProp("style", "height:22px;min-width:52px;padding:0 8px;flex-shrink:0;");
+        renameOkBtn.Click.Add(this.OnCommitRename);
+        Button renameCancelBtn = new Button("取消") { Class = "tiny ghost" };
+        renameCancelBtn.SetProp("style", "height:22px;min-width:52px;padding:0 8px;flex-shrink:0;");
+        renameCancelBtn.Click.Add(this.OnCancelRename);
+        this.renameRow.Add(this.renameInput);
+        this.renameRow.Add(renameOkBtn);
+        this.renameRow.Add(renameCancelBtn);
+        this.renameRow.SetShown(false);
+        this.root.Add(this.renameRow);
+
+        Control btnRow = new Control("layer-btn-row");
+        btnRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:2px;padding-top:2px;border-top:1px solid #1b1b1b;");
+        Button upBtn = new Button("") { Class = "tiny ghost", Icon = "chevron-up", Tip = "上移图层" };
+        upBtn.name = "layer-up-btn";
+        upBtn.SetProp("style", "width:28px;height:24px;padding:0;");
+        upBtn.Click.Add(this.OnMoveLayerUp);
+        Button downBtn = new Button("") { Class = "tiny ghost", Icon = "chevron-down", Tip = "下移图层" };
+        downBtn.name = "layer-down-btn";
+        downBtn.SetProp("style", "width:28px;height:24px;padding:0;");
+        downBtn.Click.Add(this.OnMoveLayerDown);
+        Button renameBtn = new Button("改名") { Class = "tiny ghost", Tip = "重命名当前图层" };
+        renameBtn.name = "layer-rename-btn";
+        renameBtn.SetProp("style", "height:24px;padding:0 6px;");
+        renameBtn.Click.Add(this.OnToggleRename);
+
+        Control sp = new Control("layer-btn-sp");
+        sp.SetProp("style", "flex:1;min-width:0;");
+
+        Button addBtn = new Button("") { Class = "tiny ghost", Icon = "plus", Tip = "新建图层" };
+        addBtn.name = "layer-add-btn";
+        addBtn.SetProp("style", "width:28px;height:24px;padding:0;");
+        addBtn.Click.Add(this.OnAddLayer);
+        Button adjAddBtn = new Button("调层") { Class = "tiny ghost", Tip = "新建非破坏性调整图层 (11种专业调色)" };
+        adjAddBtn.name = "layer-adj-btn";
+        adjAddBtn.SetProp("style", "height:24px;padding:0 5px;");
+        adjAddBtn.Click.Add(this.OnAddAdjustmentLayer);
+        Button grpAddBtn = new Button("建组") { Class = "tiny ghost", Tip = "新建图层组文件夹 (支持穿透/隔离合成)" };
+        grpAddBtn.name = "layer-grp-btn";
+        grpAddBtn.SetProp("style", "height:24px;padding:0 5px;");
+        grpAddBtn.Click.Add(this.OnAddLayerGroup);
+        Button dupBtn = new Button("") { Class = "tiny ghost", Icon = "copy", Tip = "复制图层" };
+        dupBtn.name = "layer-dup-btn";
+        dupBtn.SetProp("style", "width:28px;height:24px;padding:0;");
+        dupBtn.Click.Add(this.OnDupLayer);
+        Button mergeBtn = new Button("合并") { Class = "tiny ghost", Tip = "向下合并图层 (Ctrl+E)" };
+        mergeBtn.name = "layer-merge-btn";
+        mergeBtn.SetProp("style", "height:24px;padding:0 6px;");
+        mergeBtn.Click.Add(this.OnMergeDownLayer);
+        Button delBtn = new Button("") { Class = "tiny ghost", Icon = "trash", Tip = "删除图层" };
+        delBtn.name = "layer-del-btn";
+        delBtn.SetProp("style", "width:28px;height:24px;padding:0;");
+        delBtn.Click.Add(this.OnDeleteLayer);
+
+        btnRow.Add(upBtn);
+        btnRow.Add(downBtn);
+        btnRow.Add(renameBtn);
+        btnRow.Add(sp);
+        btnRow.Add(addBtn);
+        btnRow.Add(adjAddBtn);
+        btnRow.Add(grpAddBtn);
+        btnRow.Add(dupBtn);
+        btnRow.Add(mergeBtn);
+        btnRow.Add(delBtn);
+        this.root.Add(btnRow);
+
+        this.Refresh();
+        return this.root;
+    }
+
+    public void Refresh() {
+        if (this.layerListCol == null || this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.renameRow != null) { this.renameRow.SetShown(false); }
+        PsTileDocument doc = this.canvas.doc;
+        this.layerListCol.RemoveAll();
+        if (this.rowOpacityLabels != null) {
+            this.rowOpacityLabels.Clear();
+        } else {
+            this.rowOpacityLabels = new List<Label>();
+        }
+        for (int i = 0; i < doc.layers.Count; i = i + 1) {
+            PsTileLayer layer = doc.layers[i];
+            if (layer.IsGroupEnd() || doc.IsLayerHiddenByCollapsedGroup(i)) {
+                if (this.rowOpacityLabels != null) { this.rowOpacityLabels.Add(null); }
+                continue;
+            }
+            bool active = i == doc.activeLayerIndex;
+            int depth = doc.LayerNestDepth(i);
+            int padLeft = 6 + depth * 12;
+            Control row = new Control("layer-row");
+            string bg = active
+                ? "background:#3f3f3f;border-left:2px solid #2680eb;"
+                : (layer.IsGroupStart() ? "background:#252c36;border-left:2px solid #475569;" : "background:#2a2a2a;border-left:2px solid transparent;");
+            row.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 6px 4px " + Convert.ToString(padLeft) + "px;border-radius:2px;" + bg);
+
+            Button eyeBtn = new Button("") {
+                Class = "tiny ghost",
+                Icon = layer.visible ? "eye" : "eye-off",
+                Tip = layer.visible ? "隐藏图层" : "显示图层"
+            };
+            eyeBtn.SetProp("style", "flex-shrink:0;width:24px;height:24px;padding:0;");
+            PsLayerRowAction eyeAct = new PsLayerRowAction(this, i, true);
+            eyeBtn.Click.Add(eyeAct.Invoke);
+
+            PsLayerThumbControl thumb = new PsLayerThumbControl(doc, layer, Convert.ToString(i) + "_" + layer.id);
+            thumb.SetProp("style", "flex-shrink:0;");
+
+            string prefix = layer.IsGroupStart()
+                ? (layer.groupExpanded ? "▾ " : "▸ ")
+                : (layer.clippedToBelow ? "↳ " : "");
+            string displayName = prefix + layer.name;
+            Button selBtn = new Button(displayName) { Class = "tiny ghost" };
+            selBtn.SetProp("style", "flex:1;min-width:0;justify-content:flex-start;padding:0 4px;");
+            PsLayerRowAction selAct = new PsLayerRowAction(this, i, false);
+            selBtn.Click.Add(selAct.Invoke);
+
+            string flagsText = "";
+            if (layer.IsGroupStart()) { flagsText = flagsText + (layer.groupPassThrough ? "[穿透]" : "[组]"); }
+            if (layer.IsSmartObject()) { flagsText = flagsText + "[智能]"; }
+            if (layer.IsText()) { flagsText = flagsText + "[T]"; }
+            if (layer.IsAdjustment()) { flagsText = flagsText + "[调]"; }
+            if (layer.HasFx()) { flagsText = flagsText + "[fx]"; }
+            if (layer.clippedToBelow) { flagsText = flagsText + "[剪]"; }
+            if (layer.alphaLocked) { flagsText = flagsText + "[锁]"; }
+            if (layer.maskBuf != null) {
+                flagsText = flagsText + (layer.editingMask ? "[编蒙]" : "[蒙]");
+            }
+            if (flagsText != "") {
+                Label flagBadge = new Label { Text = flagsText, Class = "small" };
+                flagBadge.SetProp("style", "flex-shrink:0;color:#60a5fa;");
+                row.Add(eyeBtn);
+                row.Add(thumb);
+                row.Add(selBtn);
+                row.Add(flagBadge);
+            } else {
+                row.Add(eyeBtn);
+                row.Add(thumb);
+                row.Add(selBtn);
+            }
+
+            Label opBadge = new Label { Text = Convert.ToString(layer.opacity) + "%", Class = "secondary small" };
+            opBadge.SetProp("style", "flex-shrink:0;");
+            if (this.rowOpacityLabels != null) {
+                this.rowOpacityLabels.Add(opBadge);
+            }
+
+            row.Add(opBadge);
+            this.layerListCol.Add(row);
+        }
+        PsTileLayer cur = doc.ActiveLayer();
+        if (cur != null) {
+            this.syncingLayerUi = true;
+            if (this.opacitySlider != null) { this.opacitySlider.Value = cur.opacity; }
+            if (this.opacityValLabel != null) { this.opacityValLabel.Text = Convert.ToString(cur.opacity) + "%"; }
+            if (this.fillSlider != null) { this.fillSlider.Value = cur.fillOpacity; }
+            if (this.fillValLabel != null) { this.fillValLabel.Text = Convert.ToString(cur.fillOpacity) + "%"; }
+            if (this.blendModeBox != null) { this.blendModeBox.SelectedIndex = cur.blendMode; }
+            if (this.alphaLockBtn != null) {
+                this.alphaLockBtn.Class = cur.alphaLocked ? "tiny primary" : "tiny secondary";
+                this.alphaLockBtn.SetText(cur.alphaLocked ? "已锁" : "锁透明");
+            }
+            if (this.clipBtn != null) {
+                this.clipBtn.Class = cur.clippedToBelow ? "tiny primary" : "tiny secondary";
+                this.clipBtn.SetText(cur.clippedToBelow ? "已剪贴" : "剪贴");
+            }
+            if (this.fxPanelBtn != null) {
+                this.fxPanelBtn.Class = (this.fxRowOpen || cur.HasFx()) ? "tiny primary" : "tiny secondary";
+                this.fxPanelBtn.SetText(cur.HasFx() ? "样式*" : "样式");
+            }
+            if (this.fxShadowBtn != null) {
+                this.fxShadowBtn.Class = cur.fxShadowEnabled ? "tiny primary" : "tiny secondary";
+            }
+            if (this.fxBlurValLabel != null) {
+                this.fxBlurValLabel.Text = Convert.ToString(cur.fxShadowBlur) + "px";
+            }
+            if (this.fxStrokeBtn != null) {
+                this.fxStrokeBtn.Class = cur.fxStrokeEnabled ? "tiny primary" : "tiny secondary";
+            }
+            if (this.fxStrokeSizeLabel != null) {
+                this.fxStrokeSizeLabel.Text = Convert.ToString(cur.fxStrokeSize) + "px";
+            }
+            if (this.fxGlowBtn != null) {
+                this.fxGlowBtn.Class = cur.fxGlowEnabled ? "tiny primary" : "tiny secondary";
+            }
+            if (this.fxInnerBtn != null) {
+                this.fxInnerBtn.Class = cur.fxInnerShadowEnabled ? "tiny primary" : "tiny secondary";
+            }
+            if (this.fxOverlayBtn != null) {
+                this.fxOverlayBtn.Class = cur.fxColorOverlayEnabled ? "tiny primary" : "tiny secondary";
+            }
+            if (this.maskActionBtn != null) {
+                if (cur.maskBuf == null) {
+                    this.maskActionBtn.Class = "tiny secondary";
+                    this.maskActionBtn.SetText("加蒙版");
+                } else {
+                    this.maskActionBtn.Class = cur.editingMask ? "tiny primary" : "tiny secondary";
+                    this.maskActionBtn.SetText(cur.editingMask ? "蒙版中" : "编蒙版");
+                }
+            }
+            if (this.maskToggleBtn != null) {
+                this.maskToggleBtn.SetShown(cur.maskBuf != null);
+                if (cur.maskBuf != null) {
+                    this.maskToggleBtn.Class = cur.maskEnabled ? "tiny secondary" : "tiny ghost";
+                    this.maskToggleBtn.SetText(cur.maskEnabled ? "启用" : "停用");
+                }
+            }
+            if (this.maskApplyBtn != null) {
+                this.maskApplyBtn.SetShown(cur.maskBuf != null);
+            }
+            if (this.maskDelBtn != null) {
+                this.maskDelBtn.SetShown(cur.maskBuf != null);
+            }
+            if (this.adjRow != null) {
+                bool isAdj = cur.IsAdjustment();
+                this.adjRow.SetShown(isAdj);
+                if (isAdj) {
+                    if (this.fxRow != null && this.fxRowOpen) {
+                        this.fxRowOpen = false;
+                        this.fxRow.SetShown(false);
+                    }
+                    if (this.adjKindBtn != null) {
+                        this.adjKindBtn.SetText(PsAdjKind.Label(cur.adjKind));
+                    }
+                    if (cur.adjKind == PsAdjKind.Color()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(true); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(true); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "明:" + Convert.ToString(cur.adjP1); }
+                        if (this.adjP2Label != null) { this.adjP2Label.Text = "对:" + Convert.ToString(cur.adjP2); }
+                        if (this.adjP3Label != null) { this.adjP3Label.Text = "饱:" + Convert.ToString(cur.adjP3); }
+                    } else if (cur.adjKind == PsAdjKind.Hsl()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(true); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(true); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "相:" + Convert.ToString(cur.adjP1); }
+                        if (this.adjP2Label != null) { this.adjP2Label.Text = "饱:" + Convert.ToString(cur.adjP2); }
+                        if (this.adjP3Label != null) { this.adjP3Label.Text = "明:" + Convert.ToString(cur.adjP3); }
+                    } else if (cur.adjKind == PsAdjKind.BlackWhite()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(true); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(true); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "红:" + Convert.ToString(cur.adjP1); }
+                        if (this.adjP2Label != null) { this.adjP2Label.Text = "绿:" + Convert.ToString(cur.adjP2); }
+                        if (this.adjP3Label != null) { this.adjP3Label.Text = "蓝:" + Convert.ToString(cur.adjP3); }
+                    } else if (cur.adjKind == PsAdjKind.Threshold()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(false); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(false); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "阈:" + Convert.ToString(cur.adjP1); }
+                    } else if (cur.adjKind == PsAdjKind.Exposure()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(true); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(true); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "曝:" + Convert.ToString(cur.adjP1); }
+                        if (this.adjP2Label != null) { this.adjP2Label.Text = "移:" + Convert.ToString(cur.adjP2); }
+                        if (this.adjP3Label != null) { this.adjP3Label.Text = "伽:" + Convert.ToString(cur.adjP3); }
+                    } else if (cur.adjKind == PsAdjKind.Vibrance()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(false); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(false); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "鲜:" + Convert.ToString(cur.adjP1); }
+                    } else if (cur.adjKind == PsAdjKind.ColorBalance()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(true); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(true); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "青红:" + Convert.ToString(cur.adjP1); }
+                        if (this.adjP2Label != null) { this.adjP2Label.Text = "洋绿:" + Convert.ToString(cur.adjP2); }
+                        if (this.adjP3Label != null) { this.adjP3Label.Text = "黄蓝:" + Convert.ToString(cur.adjP3); }
+                    } else if (cur.adjKind == PsAdjKind.Posterize()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(false); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(false); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "阶:" + Convert.ToString(cur.adjP1); }
+                    } else if (cur.adjKind == PsAdjKind.PhotoFilter()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(false); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(true); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(false); }
+                        if (this.adjP2Label != null) { this.adjP2Label.Text = "浓:" + Convert.ToString(cur.adjP2) + "%"; }
+                    } else if (cur.adjKind == PsAdjKind.GradientMap()) {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(true); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(false); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(false); }
+                        if (this.adjP1Label != null) { this.adjP1Label.Text = "中:" + Convert.ToString(cur.adjP4) + "%"; }
+                    } else {
+                        if (this.adjP1Group != null) { this.adjP1Group.SetShown(false); }
+                        if (this.adjP2Group != null) { this.adjP2Group.SetShown(false); }
+                        if (this.adjP3Group != null) { this.adjP3Group.SetShown(false); }
+                    }
+                }
+            }
+            this.syncingLayerUi = false;
+        }
+    }
+
+    void OnLayerPropsChanged() {
+        if (this.syncingLayerUi || this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        int prevOp = cur.opacity;
+        int prevFill = cur.fillOpacity;
+        int prevBlend = cur.blendMode;
+        if (this.opacitySlider != null) { cur.opacity = this.opacitySlider.Value.Get(); }
+        if (this.fillSlider != null) { cur.fillOpacity = this.fillSlider.Value.Get(); }
+        if (this.blendModeBox != null && this.blendModeBox.SelectedText() != null && this.blendModeBox.SelectedText() != "") {
+            cur.blendMode = PsBlendMode.FromLabel(this.blendModeBox.SelectedText());
+        }
+        bool changed = (cur.opacity != prevOp) || (cur.fillOpacity != prevFill) || (cur.blendMode != prevBlend);
+        if (this.opacityValLabel != null) {
+            this.opacityValLabel.Text = Convert.ToString(cur.opacity) + "%";
+        }
+        if (this.fillValLabel != null) {
+            this.fillValLabel.Text = Convert.ToString(cur.fillOpacity) + "%";
+        }
+        int actIdx = this.canvas.doc.activeLayerIndex;
+        if (this.rowOpacityLabels != null && actIdx >= 0 && actIdx < this.rowOpacityLabels.Count && this.rowOpacityLabels[actIdx] != null) {
+            this.rowOpacityLabels[actIdx].Text = Convert.ToString(cur.opacity) + "%";
+        }
+        if (changed) {
+            this.canvas.doc.CommitHistory("图层属性 (" + cur.name + ")", false);
+        }
+        this.canvas.CompositeRefresh();
+        if (this.onVisualPropsChanged != null) {
+            this.onVisualPropsChanged();
+        } else if (this.onMutated != null) {
+            this.onMutated();
+        }
+    }
+
+    public void SelectLayer(int idx) {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (idx < 0 || idx >= this.canvas.doc.layers.Count) { return; }
+        if (this.canvas.doc.activeLayerIndex == idx && this.canvas.doc.layers[idx].IsGroupStart()) {
+            this.canvas.doc.ToggleGroupExpanded(idx);
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+            return;
+        }
+        if (this.canvas.doc.activeLayerIndex != idx) {
+            this.canvas.ClearLayerPreview(true);
+            this.canvas.doc.activeLayerIndex = idx;
+        }
+        this.Refresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    public void ToggleLayerVis(int idx) {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (idx < 0 || idx >= this.canvas.doc.layers.Count) { return; }
+        PsTileLayer target = this.canvas.doc.layers[idx];
+        target.visible = !target.visible;
+        this.canvas.doc.CommitHistory((target.visible ? "显示图层 " : "隐藏图层 ") + target.name, false);
+        this.canvas.CompositeRefresh();
+        this.Refresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnAddLayer() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        int n = this.canvas.doc.layers.Count + 1;
+        this.canvas.doc.AddLayer("图层 " + Convert.ToString(n));
+        this.canvas.CompositeRefresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnAddAdjustmentLayer() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.doc.AddAdjustmentLayer(PsAdjKind.Color(), 8, 12, 10, 0, "调整: 色彩/明暗");
+        this.canvas.CompositeRefresh();
+        this.Refresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnAddLayerGroup() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.doc.AddLayerGroup("图层组", true);
+        this.canvas.CompositeRefresh();
+        this.Refresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnCycleAdjKind() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null || !cur.IsAdjustment()) { return; }
+        int next = cur.adjKind + 1;
+        if (next > PsAdjKind.MaxKind()) { next = PsAdjKind.Color(); }
+        int p1 = 0; int p2 = 0; int p3 = 0; int p4 = 0;
+        if (next == PsAdjKind.Color()) { p1 = 8; p2 = 12; p3 = 10; }
+        else if (next == PsAdjKind.Hsl()) { p1 = 15; p2 = 20; p3 = 0; }
+        else if (next == PsAdjKind.BlackWhite()) { p1 = 30; p2 = 59; p3 = 11; }
+        else if (next == PsAdjKind.Threshold()) { p1 = 128; }
+        else if (next == PsAdjKind.Exposure()) { p1 = 50; p2 = 0; p3 = 100; }
+        else if (next == PsAdjKind.Vibrance()) { p1 = 35; }
+        else if (next == PsAdjKind.ColorBalance()) { p1 = 15; p2 = 0; p3 = -10; p4 = 1; }
+        else if (next == PsAdjKind.Posterize()) { p1 = 6; }
+        else if (next == PsAdjKind.PhotoFilter()) { p1 = unchecked((int)0xFFEC8A00); p2 = 30; p3 = 1; }
+        else if (next == PsAdjKind.GradientMap()) { p1 = unchecked((int)0xFF0F1C3F); p2 = unchecked((int)0xFF8C3B6B); p3 = unchecked((int)0xFFF7D99C); p4 = 50; }
+        cur.name = "调整: " + PsAdjKind.Label(next);
+        if (this.canvas.doc.SetAdjustmentActiveLayer(next, p1, p2, p3, p4)) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void StepAdjParam(int slot, int delta) {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null || !cur.IsAdjustment()) { return; }
+        int p1 = cur.adjP1;
+        int p2 = cur.adjP2;
+        int p3 = cur.adjP3;
+        int p4 = cur.adjP4;
+        if (cur.adjKind == PsAdjKind.Threshold()) {
+            if (slot == 1) { p1 = Math.Max(1, Math.Min(254, p1 + delta * 2)); }
+        } else if (cur.adjKind == PsAdjKind.Hsl()) {
+            if (slot == 1) { p1 = Math.Max(-180, Math.Min(180, p1 + delta * 3)); }
+            else if (slot == 2) { p2 = Math.Max(-100, Math.Min(100, p2 + delta * 2)); }
+            else if (slot == 3) { p3 = Math.Max(-100, Math.Min(100, p3 + delta * 2)); }
+        } else if (cur.adjKind == PsAdjKind.BlackWhite()) {
+            if (slot == 1) { p1 = Math.Max(0, Math.Min(100, p1 + delta)); }
+            else if (slot == 2) { p2 = Math.Max(0, Math.Min(100, p2 + delta)); }
+            else if (slot == 3) { p3 = Math.Max(0, Math.Min(100, p3 + delta)); }
+        } else if (cur.adjKind == PsAdjKind.Color()) {
+            if (slot == 1) { p1 = Math.Max(-100, Math.Min(100, p1 + delta)); }
+            else if (slot == 2) { p2 = Math.Max(-100, Math.Min(100, p2 + delta)); }
+            else if (slot == 3) { p3 = Math.Max(-100, Math.Min(100, p3 + delta)); }
+        } else if (cur.adjKind == PsAdjKind.Exposure()) {
+            if (slot == 1) { p1 = Math.Max(-400, Math.Min(400, p1 + delta * 4)); }
+            else if (slot == 2) { p2 = Math.Max(-50, Math.Min(50, p2 + delta)); }
+            else if (slot == 3) { p3 = Math.Max(20, Math.Min(300, p3 + delta * 2)); }
+        } else if (cur.adjKind == PsAdjKind.Vibrance()) {
+            if (slot == 1) { p1 = Math.Max(-100, Math.Min(100, p1 + delta * 2)); }
+        } else if (cur.adjKind == PsAdjKind.ColorBalance()) {
+            if (slot == 1) { p1 = Math.Max(-100, Math.Min(100, p1 + delta)); }
+            else if (slot == 2) { p2 = Math.Max(-100, Math.Min(100, p2 + delta)); }
+            else if (slot == 3) { p3 = Math.Max(-100, Math.Min(100, p3 + delta)); }
+        } else if (cur.adjKind == PsAdjKind.Posterize()) {
+            int step = delta > 0 ? 1 : -1;
+            if (slot == 1) { p1 = Math.Max(2, Math.Min(32, p1 + step)); }
+        } else if (cur.adjKind == PsAdjKind.PhotoFilter()) {
+            if (slot == 2) { p2 = Math.Max(0, Math.Min(100, p2 + delta)); }
+        } else if (cur.adjKind == PsAdjKind.GradientMap()) {
+            if (slot == 1) { p4 = Math.Max(5, Math.Min(95, p4 + delta)); }
+        }
+        if (this.canvas.doc.SetAdjustmentActiveLayer(cur.adjKind, p1, p2, p3, p4)) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnAdjP1Dec() { this.StepAdjParam(1, -5); }
+    void OnAdjP1Inc() { this.StepAdjParam(1, 5); }
+    void OnAdjP2Dec() { this.StepAdjParam(2, -5); }
+    void OnAdjP2Inc() { this.StepAdjParam(2, 5); }
+    void OnAdjP3Dec() { this.StepAdjParam(3, -5); }
+    void OnAdjP3Inc() { this.StepAdjParam(3, 5); }
+
+    void OnDupLayer() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.DuplicateActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnDeleteLayer() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.DeleteActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnMoveLayerUp() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.MoveLayerUp()) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnMoveLayerDown() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.MoveLayerDown()) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnMergeDownLayer() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.MergeDownActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleAlphaLock() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.ToggleAlphaLockActiveLayer()) {
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleClippingMask() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.ToggleClippingMaskActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleFxRow() {
+        this.fxRowOpen = !this.fxRowOpen;
+        if (this.fxRow != null) {
+            this.fxRow.SetShown(this.fxRowOpen);
+        }
+        this.Refresh();
+        App a = this.root != null ? this.root.FindApp() : null;
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    void CommitLayerFxMutation(PsTileLayer cur, bool shEn, int blur, bool stEn, int stSize) {
+        if (this.canvas == null || this.canvas.doc == null || cur == null) { return; }
+        if (this.canvas.doc.SetLayerEffectsActiveLayer(
+            shEn, cur.fxShadowColor, cur.fxShadowOpacity, cur.fxShadowOffX, cur.fxShadowOffY, blur,
+            stEn, cur.fxStrokeColor, stSize, cur.fxStrokeOpacity)) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleFxShadow() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        this.CommitLayerFxMutation(cur, !cur.fxShadowEnabled, cur.fxShadowBlur, cur.fxStrokeEnabled, cur.fxStrokeSize);
+    }
+
+    void OnFxBlurDec() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        this.CommitLayerFxMutation(cur, true, Math.Max(0, cur.fxShadowBlur - 2), cur.fxStrokeEnabled, cur.fxStrokeSize);
+    }
+
+    void OnFxBlurInc() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        this.CommitLayerFxMutation(cur, true, Math.Min(32, cur.fxShadowBlur + 2), cur.fxStrokeEnabled, cur.fxStrokeSize);
+    }
+
+    void OnToggleFxStroke() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        this.CommitLayerFxMutation(cur, cur.fxShadowEnabled, cur.fxShadowBlur, !cur.fxStrokeEnabled, cur.fxStrokeSize);
+    }
+
+    void OnFxStrokeSizeDec() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        this.CommitLayerFxMutation(cur, cur.fxShadowEnabled, cur.fxShadowBlur, true, Math.Max(1, cur.fxStrokeSize - 1));
+    }
+
+    void OnFxStrokeSizeInc() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        this.CommitLayerFxMutation(cur, cur.fxShadowEnabled, cur.fxShadowBlur, true, Math.Min(24, cur.fxStrokeSize + 1));
+    }
+
+    void OnToggleFxGlow() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        if (this.canvas.doc.SetLayerFxExtraActiveLayer(
+            !cur.fxGlowEnabled, cur.fxGlowColor, cur.fxGlowOpacity, cur.fxGlowRadius,
+            cur.fxInnerShadowEnabled, cur.fxInnerShadowColor, cur.fxInnerShadowOpacity, cur.fxInnerShadowOffX, cur.fxInnerShadowOffY, cur.fxInnerShadowBlur,
+            cur.fxColorOverlayEnabled, cur.fxColorOverlayColor, cur.fxColorOverlayOpacity)) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleFxInner() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        if (this.canvas.doc.SetLayerFxExtraActiveLayer(
+            cur.fxGlowEnabled, cur.fxGlowColor, cur.fxGlowOpacity, cur.fxGlowRadius,
+            !cur.fxInnerShadowEnabled, cur.fxInnerShadowColor, cur.fxInnerShadowOpacity, cur.fxInnerShadowOffX, cur.fxInnerShadowOffY, cur.fxInnerShadowBlur,
+            cur.fxColorOverlayEnabled, cur.fxColorOverlayColor, cur.fxColorOverlayOpacity)) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleFxOverlay() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        if (this.canvas.doc.SetLayerFxExtraActiveLayer(
+            cur.fxGlowEnabled, cur.fxGlowColor, cur.fxGlowOpacity, cur.fxGlowRadius,
+            cur.fxInnerShadowEnabled, cur.fxInnerShadowColor, cur.fxInnerShadowOpacity, cur.fxInnerShadowOffX, cur.fxInnerShadowOffY, cur.fxInnerShadowBlur,
+            !cur.fxColorOverlayEnabled, cur.fxColorOverlayColor, cur.fxColorOverlayOpacity)) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnMaskAction() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        bool changed = cur.maskBuf == null
+            ? this.canvas.doc.AddLayerMaskActiveLayer()
+            : this.canvas.doc.ToggleEditMaskActiveLayer();
+        if (changed) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleMaskEnabled() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.ToggleMaskEnabledActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnApplyMask() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.ApplyLayerMaskActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnRemoveMask() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.RemoveLayerMaskActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnToggleRename() {
+        if (this.renameRow == null || this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        if (this.renameInput != null) { this.renameInput.Text = cur.name; }
+        this.renameRow.SetShown(true);
+        App a = this.root != null ? this.root.FindApp() : null;
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    void OnCancelRename() {
+        if (this.renameRow != null) { this.renameRow.SetShown(false); }
+        App a = this.root != null ? this.root.FindApp() : null;
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    void OnCommitRename() {
+        if (this.canvas == null || this.canvas.doc == null || this.renameInput == null) { return; }
+        string txt = this.renameInput.Text.Get();
+        if (this.renameRow != null) { this.renameRow.SetShown(false); }
+        if (this.canvas.doc.RenameActiveLayer(txt)) {
+            this.Refresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    public void DisposeResources() {
+        PsUiCleanup.DetachControlTree(this.root);
+        this.onMutated = null;
+        this.onVisualPropsChanged = null;
+        if (this.rowOpacityLabels != null) {
+            this.rowOpacityLabels.Clear();
+            this.rowOpacityLabels = null;
+        }
+        this.canvas = null;
+        this.root = null;
+    }
+}
+
+public class PsLayerRowAction {
+    weak PsLayersPanel owner;
+    int index;
+    bool toggleVis;
+
+    public PsLayerRowAction(PsLayersPanel owner, int index, bool toggleVis) {
+        this.owner = owner;
+        this.index = index;
+        this.toggleVis = toggleVis;
+    }
+
+    public void Invoke() {
+        PsLayersPanel p = this.owner;
+        if (p == null) { return; }
+        if (this.toggleVis) { p.ToggleLayerVis(this.index); }
+        else { p.SelectLayer(this.index); }
+    }
+}

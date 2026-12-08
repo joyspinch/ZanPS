@@ -1,16 +1,16 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using Gui;
 using Gui.Component;
 using Gui.Widget;
+using ZanPS.AppLayer;
 using ZanPS.Config;
 using ZanPS.Engine;
 using ZanPS.Ui;
 
 namespace ZanPS;
 
-// ZanPS 主窗口：Adobe Photoshop 经典暗色四区布局 + DockHost 可停靠面板 + 双模式 AI 配置。
+// Zan Photo Studio 主窗口外壳：菜单栏、工具感知选项栏、左侧工具箱、多标签画布、SplitPanel+Tabs 工作区与状态栏。
 partial class ZanPS : Form {
     static void Main() {
         new ZanPS().Show();
@@ -20,28 +20,50 @@ partial class ZanPS : Form {
     static Form ui;
     static PsAppConfig appConfig;
     static PsEditorState editorState;
-    static DockHost dockHost;
+    static PsWorkspaceDock dockHost;
     static PsCanvasControl canvasView;
     static PsRightPanels rightPanels;
+    static PsWorkspaceController workspace;
+
+    static RichMenu popupMenu;
+    static Button aiAccountTopBtn;
 
     static List<Button> toolButtons;
     static List<string> toolIds;
+    static IconView optToolIcon;
     static Label optToolLabel;
-    static Label optBrushValLabel;
+    static Panel optParamsHost;
+    static Label optParamValLabel;
+    static Label optHardValLabel;
+    static Label optOpacityValLabel;
+    static Input optTextInput;
+    static string lastOptTool;
+    static bool lastOptCropPending;
+    static bool lastOptTransformPending;
+    static Label optTransformInfoLabel;
     static Button optClearSelBtn;
-    static Control fgSwatch;
-    static Control bgSwatch;
+    static PsColorSwatchControl colorSwatch;
+    static Panel docTabBar;
+    static Button activeTabSwitchBtn;
+    static int lastTabCount;
+    static int lastActiveTabIdx;
+    static int lastActiveTabZoom;
+    static bool lastActiveTabDirty;
     static Panel contextualBar;
     static Input ctxPromptInput;
-    static FilePicker openPicker;
-    static FilePicker savePicker;
+    static string activeNoticeText;
+    static long noticeExpireMs;
 
     static void OnLoad(Form form) {
         ui = form;
         App app = form.GetApp();
         app.SetDark(true);
-        app.EnableSkins(1);
-        Gui.ThemeSettings.Enable(app);
+        if (!app.UseSkin("ps-dark")) {
+            app.EnableSkins(1);
+        }
+        string existingCss = app.AppCss();
+        string studioCss = PsThemeSupport.StudioCss();
+        app.UseAppCss(existingCss != null && existingCss != "" ? (studioCss + "\n" + existingCss) : studioCss);
         Gui.Backend.UiDriver.Enable(app);
 
         appConfig = PsAppConfig.Load();
@@ -49,14 +71,42 @@ partial class ZanPS : Form {
         editorState.docWidth = appConfig.workspace.defaultWidth;
         editorState.docHeight = appConfig.workspace.defaultHeight;
 
+        popupMenu = new RichMenu();
+        popupMenu.ActionSelected.Add(OnPopupMenuAction);
+
+        lastOptTool = "";
+        lastOptCropPending = false;
+        lastOptTransformPending = false;
+        lastTabCount = -1;
+        lastActiveTabIdx = -1;
+        lastActiveTabZoom = -1;
+        lastActiveTabDirty = false;
+        activeNoticeText = "";
+        noticeExpireMs = 0L;
+
+        BuildMenuBar();
         BuildOptionsBar();
         BuildLeftToolbox();
         BuildDockWorkspace(form);
         RefreshStatusAndUi();
+        app.OnCloseGuard(ConfirmExit);
         form.OnExit(Cleanup);
     }
 
+    static bool ConfirmExit() {
+        return workspace == null || workspace.ConfirmExit();
+    }
+
     static void Cleanup() {
+        if (popupMenu != null) {
+            popupMenu.ActionSelected.Clear();
+            popupMenu.Close();
+            popupMenu = null;
+        }
+        if (workspace != null) {
+            workspace.DisposeResources();
+            workspace = null;
+        }
         if (canvasView != null) {
             canvasView.DisposeResources();
             canvasView = null;
@@ -65,27 +115,46 @@ partial class ZanPS : Form {
             rightPanels.DisposeResources();
             rightPanels = null;
         }
-        dockHost = null;
+        if (ui != null) {
+            PsUiCleanup.DetachControlTree(ui);
+        }
+        if (dockHost != null) {
+            dockHost.DisposeResources();
+            dockHost = null;
+        }
+        aiAccountTopBtn = null;
         toolButtons = null;
         toolIds = null;
+        optToolIcon = null;
         optToolLabel = null;
-        optBrushValLabel = null;
+        optParamsHost = null;
+        optParamValLabel = null;
+        optHardValLabel = null;
+        optOpacityValLabel = null;
+        optTextInput = null;
+        optTransformInfoLabel = null;
         optClearSelBtn = null;
-        fgSwatch = null;
-        bgSwatch = null;
+        colorSwatch = null;
+        docTabBar = null;
+        activeTabSwitchBtn = null;
         contextualBar = null;
         ctxPromptInput = null;
         appConfig = null;
         editorState = null;
-        openPicker = null;
-        savePicker = null;
         ui = null;
     }
 
     static void OnDocumentMutated() {
         if (rightPanels != null) {
+            if (canvasView != null && !canvasView.IsPreviewActive() && rightPanels.adjustPanel != null) {
+                if (rightPanels.adjustPanel.HasNonDefaultControls()) {
+                    rightPanels.adjustPanel.ResetSlidersOnly();
+                }
+            }
             rightPanels.RefreshLayers();
             rightPanels.RefreshHistory();
+            rightPanels.RefreshHistogram();
+            rightPanels.RefreshColorReadout();
             if (rightPanels.colorPicker != null && editorState != null) {
                 rightPanels.colorPicker.SetColor(editorState.fgColor);
             }
@@ -93,54 +162,78 @@ partial class ZanPS : Form {
         RefreshStatusAndUi();
     }
 
-    static void OpenImageDialog() {
-        if (openPicker == null) {
-            openPicker = new FilePicker();
-            openPicker.Accepted.Add(OnOpenImagePicked);
-        }
-        ChildWindows.RegisterComponentPicker(openPicker);
-        App app = ui.GetApp();
-        if (app != null) { openPicker.ApplySkin(app.ThemeMenuIndex()); }
-        List<FileFilter> filters = new List<FileFilter>();
-        filters.Add(new FileFilter("支持的图片 (*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.psd)", "*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.psd"));
-        filters.Add(new FileFilter("所有文件 (*.*)", "*.*"));
-        openPicker.BeginOpenFileFilters("", filters, "打开图片");
-        if (app != null) { app.RequestRedraw(); }
-    }
-
-    static void OnOpenImagePicked() {
-        if (openPicker == null || canvasView == null) { return; }
-        string path = openPicker.SelectedPath();
-        if (path == null || path == "") { return; }
-        PsTileDocument loaded = PsDocumentIo.ImportImageAsDocument(
-            path, appConfig.workspace.tileSize, appConfig.workspace.maxHistorySteps);
-        if (loaded == null) {
-            Bar()?.SetText(0, "无法解码图片: " + Path.GetFileName(path));
-            return;
-        }
-        canvasView.SetDocument(loaded, Path.GetFileName(path));
-    }
-
-    static void SaveImageDialog() {
-        if (savePicker == null) {
-            savePicker = new FilePicker();
-            savePicker.Accepted.Add(OnSaveImagePicked);
-        }
-        ChildWindows.RegisterComponentPicker(savePicker);
-        App app = ui.GetApp();
-        if (app != null) { savePicker.ApplySkin(app.ThemeMenuIndex()); }
-        savePicker.BeginSaveFile("", ".png", "export.png", "导出图片 (PNG / JPG / BMP)");
-        if (app != null) { app.RequestRedraw(); }
-    }
-
-    static void OnSaveImagePicked() {
-        if (savePicker == null || canvasView == null || canvasView.doc == null) { return; }
-        string path = savePicker.SelectedPath();
-        if (path == null || path == "") { return; }
-        bool ok = PsDocumentIo.ExportComposite(canvasView.doc, path, 92);
+    static void ShowStatusNotice(string msg) {
+        if (msg == null || msg == "") { return; }
+        activeNoticeText = msg;
+        noticeExpireMs = DateTime.GetCurrentUnixMilliseconds() + 3500L;
         StatusBar sb = Bar();
         if (sb != null) {
-            sb.SetText(4, ok ? ("已导出: " + Path.GetFileName(path)) : "导出失败");
+            sb.SetText(4, msg);
+        }
+    }
+
+    static Control MakeVertDivider(int hPx) {
+        Control d = new Control("ps-vsep");
+        d.SetProp("style", "width:1px;height:" + Convert.ToString(hPx) + "px;background:#444444;flex-shrink:0;margin:0 2px;");
+        return d;
+    }
+
+    static void BuildMenuBar() {
+        Panel bar = (Panel)ui.Ctl("MenuBar");
+        if (bar == null) { return; }
+        bar.RemoveAll();
+
+        PsBrandBadgeControl badge = new PsBrandBadgeControl();
+        badge.SetProp("style", "flex-shrink:0;margin-right:6px;");
+        bar.Add(badge);
+
+        string[] labels = new string[] { "文件(F)", "编辑(E)", "图像(I)", "图层(L)", "选择(S)", "滤镜(T)", "视图(V)", "窗口(W)" };
+        string[] keys = new string[] { "file", "edit", "image", "layer", "select", "filter", "view", "window" };
+        for (int i = 0; i < labels.Length; i = i + 1) {
+            Button mb = new Button(labels[i]) { Class = "tiny ps-menu-btn" };
+            mb.name = "menu-" + keys[i];
+            mb.SetProp("style", "height:22px;padding:0 7px;flex-shrink:0;");
+            PsMenuTriggerAction act = new PsMenuTriggerAction(keys[i], mb);
+            mb.Click.Add(act.Invoke);
+            bar.Add(mb);
+        }
+
+        Control sp = new Control("menu-spacer");
+        sp.SetProp("style", "flex:1;min-width:0;");
+        bar.Add(sp);
+
+        Label wsChip = new Label { Text = "Zan Photo Studio · AI", Class = "secondary small" };
+        wsChip.SetProp("style", "flex-shrink:0;padding:0 8px;");
+        bar.Add(wsChip);
+
+        aiAccountTopBtn = new Button(appConfig.ActiveStatusLabel()) {
+            Class = "tiny secondary",
+            Icon = "user",
+            Tip = "登录官方账号或配置自定义 OpenAI 模型"
+        };
+        aiAccountTopBtn.name = "账号与模型";
+        aiAccountTopBtn.SetProp("style", "height:22px;padding:0 8px;flex-shrink:0;");
+        aiAccountTopBtn.Click.Add(OnOpenSettingsFromMenu);
+        bar.Add(aiAccountTopBtn);
+    }
+
+    static void OnOpenSettingsFromMenu() {
+        if (rightPanels != null) { rightPanels.OpenSettings(); }
+    }
+
+    public static void OpenTopMenu(string menuKey, Button anchor) {
+        if (popupMenu == null || anchor == null || ui == null || workspace == null) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        popupMenu.SetItems(workspace.BuildMenuItems(menuKey));
+        popupMenu.ShowFor(app, anchor);
+    }
+
+    static void OnPopupMenuAction() {
+        if (popupMenu == null || workspace == null) { return; }
+        int id = popupMenu.TakeAction();
+        if (id >= 0) {
+            workspace.ExecuteCommand(id);
         }
     }
 
@@ -149,32 +242,45 @@ partial class ZanPS : Form {
         if (bar == null) { return; }
         bar.RemoveAll();
 
-        optToolLabel = new Label { Text = "画笔 (B)", Class = "small" };
-        optToolLabel.SetProp("style", "min-width:96px;");
+        optToolIcon = new IconView("brush", 16);
+        optToolIcon.SetProp("style", "flex-shrink:0;");
+        bar.Add(optToolIcon);
+
+        optToolLabel = new Label { Text = "画笔工具 (B)", Class = "small" };
+        optToolLabel.SetProp("style", "min-width:96px;flex-shrink:0;");
         bar.Add(optToolLabel);
+        bar.Add(MakeVertDivider(16));
 
-        Label szLbl = new Label { Text = "大小:", Class = "secondary small" };
-        Button szDec = new Button("-") { Class = "tiny secondary" };
-        szDec.Click.Add(OnBrushSizeDec);
-        optBrushValLabel = new Label { Text = "24 px", Class = "small" };
-        Button szInc = new Button("+") { Class = "tiny secondary" };
-        szInc.Click.Add(OnBrushSizeInc);
-        bar.Add(szLbl);
-        bar.Add(szDec);
-        bar.Add(optBrushValLabel);
-        bar.Add(szInc);
+        optParamsHost = new Panel();
+        optParamsHost.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;flex-shrink:0;");
+        bar.Add(optParamsHost);
+        bar.Add(MakeVertDivider(16));
 
-        Button zoomOut = new Button("缩小") { Class = "tiny ghost" };
+        Button undoBtn = new Button("") { Class = "tiny ghost", Icon = "arrow-back-up", Tip = "撤销 (Ctrl+Z)" };
+        undoBtn.SetProp("style", "width:24px;height:22px;padding:0;");
+        undoBtn.Click.Add(OnUndoClick);
+        Button redoBtn = new Button("") { Class = "tiny ghost", Icon = "arrow-forward-up", Tip = "重做 (Ctrl+Shift+Z)" };
+        redoBtn.SetProp("style", "width:24px;height:22px;padding:0;");
+        redoBtn.Click.Add(OnRedoClick);
+        bar.Add(undoBtn);
+        bar.Add(redoBtn);
+        bar.Add(MakeVertDivider(16));
+
+        Button zoomOut = new Button("") { Class = "tiny ghost", Icon = "zoom-out", Tip = "缩小" };
+        zoomOut.SetProp("style", "width:24px;height:22px;padding:0;");
         zoomOut.Click.Add(OnZoomOut);
-        Button zoomFit = new Button("适合屏幕 (Ctrl+0)") { Class = "tiny secondary" };
+        Button zoomFit = new Button("适合屏幕") { Class = "tiny secondary", Tip = "适合屏幕 (Ctrl+0)" };
+        zoomFit.SetProp("style", "height:22px;padding:0 8px;");
         zoomFit.Click.Add(OnZoomFit);
-        Button zoomIn = new Button("放大") { Class = "tiny ghost" };
+        Button zoomIn = new Button("") { Class = "tiny ghost", Icon = "zoom-in", Tip = "放大" };
+        zoomIn.SetProp("style", "width:24px;height:22px;padding:0;");
         zoomIn.Click.Add(OnZoomIn);
         bar.Add(zoomOut);
         bar.Add(zoomFit);
         bar.Add(zoomIn);
 
-        optClearSelBtn = new Button("取消选区 (Ctrl+D)") { Class = "tiny ghost" };
+        optClearSelBtn = new Button("取消选区") { Class = "tiny ghost", Tip = "取消选区 (Ctrl+D)" };
+        optClearSelBtn.SetProp("style", "height:22px;padding:0 6px;");
         optClearSelBtn.Click.Add(OnClearSelection);
         bar.Add(optClearSelBtn);
 
@@ -182,9 +288,397 @@ partial class ZanPS : Form {
         spacer.SetProp("style", "flex:1;min-width:0;");
         bar.Add(spacer);
 
-        Button aiFillBtn = new Button("✦ AI 生成式填充") { Class = "tiny primary" };
+        Button aiFillBtn = new Button("生成式填充") { Class = "tiny primary", Icon = "sparkles" };
+        aiFillBtn.SetProp("style", "height:22px;padding:0 10px;flex-shrink:0;");
         aiFillBtn.Click.Add(OnQuickAiBar);
         bar.Add(aiFillBtn);
+
+        RebuildToolOptions();
+    }
+
+    static void RebuildToolOptions() {
+        if (optParamsHost == null || editorState == null) { return; }
+        string tool = editorState.activeTool;
+        bool cropPending = editorState.cropPending;
+        bool tfPending = editorState.transformPending;
+        if (lastOptTool == tool && lastOptCropPending == cropPending && lastOptTransformPending == tfPending) {
+            UpdateToolOptionValueText();
+            return;
+        }
+        lastOptTool = tool;
+        lastOptCropPending = cropPending;
+        lastOptTransformPending = tfPending;
+        optParamsHost.RemoveAll();
+        optParamValLabel = null;
+        optHardValLabel = null;
+        optOpacityValLabel = null;
+        optTextInput = null;
+        optTransformInfoLabel = null;
+
+        if (tfPending) {
+            optTransformInfoLabel = new Label {
+                Text = "自由变换: 缩放 " + Convert.ToString(editorState.transformScaleX) + "%  旋转 " + Convert.ToString(editorState.transformAngle) + "°",
+                Class = "small"
+            };
+            Button scDec = new Button("缩小10%") { Class = "tiny ghost" };
+            scDec.SetProp("style", "height:22px;padding:0 6px;");
+            scDec.Click.Add(OnTransformScaleDec);
+            Button scInc = new Button("放大10%") { Class = "tiny ghost" };
+            scInc.SetProp("style", "height:22px;padding:0 6px;");
+            scInc.Click.Add(OnTransformScaleInc);
+            Button rotL = new Button("左转15°") { Class = "tiny ghost" };
+            rotL.SetProp("style", "height:22px;padding:0 6px;");
+            rotL.Click.Add(OnTransformRotL);
+            Button rotR = new Button("右转15°") { Class = "tiny ghost" };
+            rotR.SetProp("style", "height:22px;padding:0 6px;");
+            rotR.Click.Add(OnTransformRotR);
+            Button applyTfBtn = new Button("应用变换") { Class = "tiny primary" };
+            applyTfBtn.SetProp("style", "height:22px;padding:0 8px;");
+            applyTfBtn.Click.Add(OnApplyTransform);
+            Button cancelTfBtn = new Button("取消") { Class = "tiny ghost" };
+            cancelTfBtn.SetProp("style", "height:22px;padding:0 6px;");
+            cancelTfBtn.Click.Add(OnCancelTransform);
+            optParamsHost.Add(optTransformInfoLabel);
+            optParamsHost.Add(scDec);
+            optParamsHost.Add(scInc);
+            optParamsHost.Add(rotL);
+            optParamsHost.Add(rotR);
+            optParamsHost.Add(applyTfBtn);
+            optParamsHost.Add(cancelTfBtn);
+            return;
+        }
+
+        if (tool == PsToolId.Brush() || tool == PsToolId.Eraser() || tool == PsToolId.CloneStamp() || tool == PsToolId.SpotHeal() || tool == PsToolId.DodgeBurn() || tool == PsToolId.Sponge() || tool == PsToolId.Retouch() || tool == PsToolId.Liquify()) {
+            Label szLbl = new Label { Text = "大小:", Class = "secondary small" };
+            Button szDec = new Button("-") { Class = "tiny ghost" };
+            szDec.SetProp("style", "width:20px;height:22px;padding:0;");
+            szDec.Click.Add(OnBrushSizeDec);
+            optParamValLabel = new Label { Text = Convert.ToString(editorState.brushSize) + " px", Class = "small" };
+            optParamValLabel.SetProp("style", "min-width:38px;text-align:center;");
+            Button szInc = new Button("+") { Class = "tiny ghost" };
+            szInc.SetProp("style", "width:20px;height:22px;padding:0;");
+            szInc.Click.Add(OnBrushSizeInc);
+
+            Label hardLbl = new Label { Text = "硬度:", Class = "secondary small" };
+            Button hDec = new Button("-") { Class = "tiny ghost" };
+            hDec.SetProp("style", "width:20px;height:22px;padding:0;");
+            hDec.Click.Add(OnHardnessDec);
+            optHardValLabel = new Label { Text = Convert.ToString(editorState.brushHardness) + "%", Class = "small" };
+            optHardValLabel.SetProp("style", "min-width:32px;text-align:center;");
+            Button hInc = new Button("+") { Class = "tiny ghost" };
+            hInc.SetProp("style", "width:20px;height:22px;padding:0;");
+            hInc.Click.Add(OnHardnessInc);
+
+            Label opLbl = new Label { Text = "流量:", Class = "secondary small" };
+            Button oDec = new Button("-") { Class = "tiny ghost" };
+            oDec.SetProp("style", "width:20px;height:22px;padding:0;");
+            oDec.Click.Add(OnOpacityDec);
+            optOpacityValLabel = new Label { Text = Convert.ToString(editorState.brushOpacity) + "%", Class = "small" };
+            optOpacityValLabel.SetProp("style", "min-width:36px;text-align:center;");
+            Button oInc = new Button("+") { Class = "tiny ghost" };
+            oInc.SetProp("style", "width:20px;height:22px;padding:0;");
+            oInc.Click.Add(OnOpacityInc);
+
+            optParamsHost.Add(szLbl);
+            optParamsHost.Add(szDec);
+            optParamsHost.Add(optParamValLabel);
+            optParamsHost.Add(szInc);
+            optParamsHost.Add(MakeVertDivider(14));
+            optParamsHost.Add(hardLbl);
+            optParamsHost.Add(hDec);
+            optParamsHost.Add(optHardValLabel);
+            optParamsHost.Add(hInc);
+            optParamsHost.Add(MakeVertDivider(14));
+            optParamsHost.Add(opLbl);
+            optParamsHost.Add(oDec);
+            optParamsHost.Add(optOpacityValLabel);
+            optParamsHost.Add(oInc);
+            if (tool == PsToolId.CloneStamp()) {
+                optParamsHost.Add(MakeVertDivider(14));
+                optParamsHost.Add(new Label { Text = "Alt+点击采样源点", Class = "secondary small" });
+            } else if (tool == PsToolId.SpotHeal()) {
+                optParamsHost.Add(MakeVertDivider(14));
+                optParamsHost.Add(new Label { Text = "拖拽涂抹自动融合修复瑕疵", Class = "secondary small" });
+            } else if (tool == PsToolId.DodgeBurn()) {
+                optParamsHost.Add(MakeVertDivider(14));
+                Button dodgeBtn = new Button("减淡(提亮)") { Class = editorState.dodgeBurnMode == 0 ? "tiny primary" : "tiny secondary" };
+                dodgeBtn.SetProp("style", "height:22px;padding:0 8px;");
+                dodgeBtn.Click.Add(OnDodgeMode);
+                Button burnBtn = new Button("加深(压暗)") { Class = editorState.dodgeBurnMode == 1 ? "tiny primary" : "tiny secondary" };
+                burnBtn.SetProp("style", "height:22px;padding:0 8px;");
+                burnBtn.Click.Add(OnBurnMode);
+                optParamsHost.Add(dodgeBtn);
+                optParamsHost.Add(burnBtn);
+            } else if (tool == PsToolId.Sponge()) {
+                optParamsHost.Add(MakeVertDivider(14));
+                Button desatBtn = new Button("去色") { Class = !editorState.spongeSaturate ? "tiny primary" : "tiny secondary" };
+                desatBtn.SetProp("style", "height:22px;padding:0 8px;");
+                desatBtn.Click.Add(OnSpongeDesaturate);
+                Button satBtn = new Button("加色") { Class = editorState.spongeSaturate ? "tiny primary" : "tiny secondary" };
+                satBtn.SetProp("style", "height:22px;padding:0 8px;");
+                satBtn.Click.Add(OnSpongeSaturate);
+                optParamsHost.Add(desatBtn);
+                optParamsHost.Add(satBtn);
+            } else if (tool == PsToolId.Retouch()) {
+                optParamsHost.Add(MakeVertDivider(14));
+                Button rBlurBtn = new Button("模糊") { Class = editorState.retouchMode == 0 ? "tiny primary" : "tiny secondary" };
+                rBlurBtn.SetProp("style", "height:22px;padding:0 7px;");
+                rBlurBtn.Click.Add(OnRetouchBlur);
+                Button rSharpBtn = new Button("锐化") { Class = editorState.retouchMode == 1 ? "tiny primary" : "tiny secondary" };
+                rSharpBtn.SetProp("style", "height:22px;padding:0 7px;");
+                rSharpBtn.Click.Add(OnRetouchSharpen);
+                Button rSmudgeBtn = new Button("涂抹") { Class = editorState.retouchMode == 2 ? "tiny primary" : "tiny secondary" };
+                rSmudgeBtn.SetProp("style", "height:22px;padding:0 7px;");
+                rSmudgeBtn.Click.Add(OnRetouchSmudge);
+                optParamsHost.Add(rBlurBtn);
+                optParamsHost.Add(rSharpBtn);
+                optParamsHost.Add(rSmudgeBtn);
+            } else if (tool == PsToolId.Liquify()) {
+                optParamsHost.Add(MakeVertDivider(14));
+                Button lqWarpBtn = new Button("向前变形") { Class = editorState.liquifyMode == 0 ? "tiny primary" : "tiny secondary" };
+                lqWarpBtn.SetProp("style", "height:22px;padding:0 7px;");
+                lqWarpBtn.Click.Add(OnLiquifyWarp);
+                Button lqBloatBtn = new Button("膨胀") { Class = editorState.liquifyMode == 1 ? "tiny primary" : "tiny secondary" };
+                lqBloatBtn.SetProp("style", "height:22px;padding:0 7px;");
+                lqBloatBtn.Click.Add(OnLiquifyBloat);
+                Button lqPuckerBtn = new Button("收缩") { Class = editorState.liquifyMode == 2 ? "tiny primary" : "tiny secondary" };
+                lqPuckerBtn.SetProp("style", "height:22px;padding:0 7px;");
+                lqPuckerBtn.Click.Add(OnLiquifyPucker);
+                optParamsHost.Add(lqWarpBtn);
+                optParamsHost.Add(lqBloatBtn);
+                optParamsHost.Add(lqPuckerBtn);
+            }
+        } else if (tool == PsToolId.Shape()) {
+            Button shRectBtn = new Button("矩形") { Class = editorState.shapeKind == 0 ? "tiny primary" : "tiny secondary" };
+            shRectBtn.SetProp("style", "height:22px;padding:0 7px;");
+            shRectBtn.Click.Add(OnShapeKindRect);
+            Button shEllBtn = new Button("椭圆") { Class = editorState.shapeKind == 1 ? "tiny primary" : "tiny secondary" };
+            shEllBtn.SetProp("style", "height:22px;padding:0 7px;");
+            shEllBtn.Click.Add(OnShapeKindEllipse);
+            Button shLineBtn = new Button("直线") { Class = editorState.shapeKind == 2 ? "tiny primary" : "tiny secondary" };
+            shLineBtn.SetProp("style", "height:22px;padding:0 7px;");
+            shLineBtn.Click.Add(OnShapeKindLine);
+            optParamsHost.Add(shRectBtn);
+            optParamsHost.Add(shEllBtn);
+            optParamsHost.Add(shLineBtn);
+            optParamsHost.Add(MakeVertDivider(14));
+
+            Label crLbl = new Label { Text = "圆角:", Class = "secondary small" };
+            Button crDec = new Button("-") { Class = "tiny ghost" };
+            crDec.SetProp("style", "width:20px;height:22px;padding:0;");
+            crDec.Click.Add(OnShapeRadiusDec);
+            optHardValLabel = new Label { Text = Convert.ToString(editorState.shapeRadius) + " px", Class = "small" };
+            optHardValLabel.SetProp("style", "min-width:34px;text-align:center;");
+            Button crInc = new Button("+") { Class = "tiny ghost" };
+            crInc.SetProp("style", "width:20px;height:22px;padding:0;");
+            crInc.Click.Add(OnShapeRadiusInc);
+            optParamsHost.Add(crLbl);
+            optParamsHost.Add(crDec);
+            optParamsHost.Add(optHardValLabel);
+            optParamsHost.Add(crInc);
+            optParamsHost.Add(MakeVertDivider(14));
+
+            Label stLbl = new Label { Text = "描边:", Class = "secondary small" };
+            Button stDec = new Button("-") { Class = "tiny ghost" };
+            stDec.SetProp("style", "width:20px;height:22px;padding:0;");
+            stDec.Click.Add(OnShapeStrokeDec);
+            optParamValLabel = new Label { Text = Convert.ToString(editorState.shapeStrokeWidth) + " px", Class = "small" };
+            optParamValLabel.SetProp("style", "min-width:34px;text-align:center;");
+            Button stInc = new Button("+") { Class = "tiny ghost" };
+            stInc.SetProp("style", "width:20px;height:22px;padding:0;");
+            stInc.Click.Add(OnShapeStrokeInc);
+            optParamsHost.Add(stLbl);
+            optParamsHost.Add(stDec);
+            optParamsHost.Add(optParamValLabel);
+            optParamsHost.Add(stInc);
+            optParamsHost.Add(MakeVertDivider(14));
+
+            Button newLayerBtn = new Button(editorState.shapeNewLayer ? "新图层: 开" : "新图层: 关") {
+                Class = editorState.shapeNewLayer ? "tiny primary" : "tiny secondary"
+            };
+            newLayerBtn.SetProp("style", "height:22px;padding:0 7px;");
+            newLayerBtn.Click.Add(OnToggleShapeNewLayer);
+            optParamsHost.Add(newLayerBtn);
+        } else if (tool == PsToolId.Pen()) {
+            Button penClosedBtn = new Button(editorState.penClosed ? "闭合路径" : "开放路径") {
+                Class = editorState.penClosed ? "tiny primary" : "tiny secondary"
+            };
+            penClosedBtn.SetProp("style", "height:22px;padding:0 7px;");
+            penClosedBtn.Click.Add(OnPenToggleClosed);
+            optParamsHost.Add(penClosedBtn);
+            optParamsHost.Add(MakeVertDivider(14));
+
+            Label pstLbl = new Label { Text = "线宽:", Class = "secondary small" };
+            Button pstDec = new Button("-") { Class = "tiny ghost" };
+            pstDec.SetProp("style", "width:20px;height:22px;padding:0;");
+            pstDec.Click.Add(OnPenStrokeDec);
+            optParamValLabel = new Label { Text = Convert.ToString(editorState.penStrokeWidth) + " px", Class = "small" };
+            optParamValLabel.SetProp("style", "min-width:34px;text-align:center;");
+            Button pstInc = new Button("+") { Class = "tiny ghost" };
+            pstInc.SetProp("style", "width:20px;height:22px;padding:0;");
+            pstInc.Click.Add(OnPenStrokeInc);
+            optParamsHost.Add(pstLbl);
+            optParamsHost.Add(pstDec);
+            optParamsHost.Add(optParamValLabel);
+            optParamsHost.Add(pstInc);
+            optParamsHost.Add(MakeVertDivider(14));
+
+            Button penSelBtn = new Button("转选区") { Class = "tiny primary", Tip = "将贝塞尔路径转为选区 (Ctrl+Enter)" };
+            penSelBtn.SetProp("style", "height:22px;padding:0 7px;");
+            penSelBtn.Click.Add(OnPenToSelection);
+            Button penFillBtn = new Button("填充") { Class = "tiny secondary" };
+            penFillBtn.SetProp("style", "height:22px;padding:0 7px;");
+            penFillBtn.Click.Add(OnPenFill);
+            Button penStrokeBtn = new Button("描边") { Class = "tiny secondary", Tip = "用前景色沿路径描边 (Enter)" };
+            penStrokeBtn.SetProp("style", "height:22px;padding:0 7px;");
+            penStrokeBtn.Click.Add(OnPenStroke);
+            Button penPopBtn = new Button("退点") { Class = "tiny ghost", Tip = "撤销最后一个锚点 (Backspace)" };
+            penPopBtn.SetProp("style", "height:22px;padding:0 6px;");
+            penPopBtn.Click.Add(OnPenPopAnchor);
+            Button penClrBtn = new Button("清空") { Class = "tiny ghost", Tip = "清空当前路径 (Esc)" };
+            penClrBtn.SetProp("style", "height:22px;padding:0 6px;");
+            penClrBtn.Click.Add(OnPenClear);
+            optParamsHost.Add(penSelBtn);
+            optParamsHost.Add(penFillBtn);
+            optParamsHost.Add(penStrokeBtn);
+            optParamsHost.Add(penPopBtn);
+            optParamsHost.Add(penClrBtn);
+            optParamsHost.Add(new Label { Text = "点击落点 / 拖拽拉切线", Class = "secondary small" });
+        } else if (tool == PsToolId.Gradient()) {
+            Button linBtn = new Button("线性渐变") { Class = editorState.gradientMode == 0 ? "tiny primary" : "tiny secondary" };
+            linBtn.SetProp("style", "height:22px;padding:0 8px;");
+            linBtn.Click.Add(OnGradLinear);
+            Button radBtn = new Button("径向透明") { Class = editorState.gradientMode == 1 ? "tiny primary" : "tiny secondary" };
+            radBtn.SetProp("style", "height:22px;padding:0 8px;");
+            radBtn.Click.Add(OnGradRadial);
+            optParamsHost.Add(linBtn);
+            optParamsHost.Add(radBtn);
+            optParamsHost.Add(MakeVertDivider(14));
+            optParamsHost.Add(new Label { Text = "拖拽绘制渐变方向与范围", Class = "secondary small" });
+        } else if (tool == PsToolId.Wand() || tool == PsToolId.Fill()) {
+            if (tool == PsToolId.Wand()) {
+                AddSelectionOpButtons();
+                optParamsHost.Add(MakeVertDivider(14));
+            }
+            int tol = tool == PsToolId.Wand() ? editorState.wandTolerance : editorState.fillTolerance;
+            Label tLbl = new Label { Text = "容差:", Class = "secondary small" };
+            Button tDec = new Button("-") { Class = "tiny ghost" };
+            tDec.SetProp("style", "width:22px;height:22px;padding:0;");
+            tDec.Click.Add(OnToleranceDec);
+            optParamValLabel = new Label { Text = Convert.ToString(tol), Class = "small" };
+            optParamValLabel.SetProp("style", "min-width:30px;text-align:center;");
+            Button tInc = new Button("+") { Class = "tiny ghost" };
+            tInc.SetProp("style", "width:22px;height:22px;padding:0;");
+            tInc.Click.Add(OnToleranceInc);
+            Label hintLbl = new Label {
+                Text = tool == PsToolId.Wand() ? "点击魔棒 (Shift加 / Alt减)" : "点击画布泛洪填充",
+                Class = "secondary small"
+            };
+            optParamsHost.Add(tLbl);
+            optParamsHost.Add(tDec);
+            optParamsHost.Add(optParamValLabel);
+            optParamsHost.Add(tInc);
+            optParamsHost.Add(MakeVertDivider(14));
+            optParamsHost.Add(hintLbl);
+        } else if (tool == PsToolId.Crop()) {
+            if (cropPending) {
+                optParamValLabel = new Label {
+                    Text = "裁剪框: " + Convert.ToString(editorState.cropW) + "×" + Convert.ToString(editorState.cropH) + " px",
+                    Class = "small"
+                };
+                Button applyCropBtn = new Button("应用裁剪") { Class = "tiny primary" };
+                applyCropBtn.name = "apply-crop";
+                applyCropBtn.SetProp("style", "height:22px;padding:0 8px;");
+                applyCropBtn.Click.Add(OnApplyCrop);
+                Button cancelCropBtn = new Button("取消") { Class = "tiny ghost" };
+                cancelCropBtn.SetProp("style", "height:22px;padding:0 6px;");
+                cancelCropBtn.Click.Add(OnCancelCrop);
+                optParamsHost.Add(optParamValLabel);
+                optParamsHost.Add(applyCropBtn);
+                optParamsHost.Add(cancelCropBtn);
+            } else {
+                Label cropHint = new Label { Text = "拖拽框选裁剪区域 (Enter 应用 / Esc 取消)", Class = "secondary small" };
+                optParamsHost.Add(cropHint);
+            }
+        } else if (tool == PsToolId.Text()) {
+            Label txtLbl = new Label { Text = "文本:", Class = "secondary small" };
+            optTextInput = new Input("输入文字...");
+            optTextInput.Text = editorState.textContent;
+            optTextInput.SetProp("style", "width:140px;height:22px;");
+            optTextInput.Change.Add(OnTextInputChanged);
+            Label szLbl = new Label { Text = "字号:", Class = "secondary small" };
+            Button szDec = new Button("-") { Class = "tiny ghost" };
+            szDec.SetProp("style", "width:22px;height:22px;padding:0;");
+            szDec.Click.Add(OnTextSizeDec);
+            optParamValLabel = new Label { Text = Convert.ToString(editorState.textSize) + " px", Class = "small" };
+            optParamValLabel.SetProp("style", "min-width:40px;text-align:center;");
+            Button szInc = new Button("+") { Class = "tiny ghost" };
+            szInc.SetProp("style", "width:22px;height:22px;padding:0;");
+            szInc.Click.Add(OnTextSizeInc);
+            Label hintLbl = new Label { Text = "点击画布落字", Class = "secondary small" };
+            optParamsHost.Add(txtLbl);
+            optParamsHost.Add(optTextInput);
+            optParamsHost.Add(szLbl);
+            optParamsHost.Add(szDec);
+            optParamsHost.Add(optParamValLabel);
+            optParamsHost.Add(szInc);
+            optParamsHost.Add(hintLbl);
+        } else if (tool == PsToolId.Move()) {
+            optParamsHost.Add(new Label { Text = "拖拽画布平移当前图层像素（支持 Ctrl+Z 撤销）", Class = "secondary small" });
+        } else if (tool == PsToolId.Marquee() || tool == PsToolId.EllipseMarquee()) {
+            AddSelectionOpButtons();
+            optParamsHost.Add(MakeVertDivider(14));
+            optParamsHost.Add(new Label {
+                Text = tool == PsToolId.EllipseMarquee() ? "椭圆选区 (Shift并集 / Alt差集 / Shift+Alt交集)" : "矩形选区 (Shift并集 / Alt差集 / Shift+Alt交集)",
+                Class = "secondary small"
+            });
+        } else if (tool == PsToolId.Lasso()) {
+            AddSelectionOpButtons();
+            optParamsHost.Add(MakeVertDivider(14));
+            optParamsHost.Add(new Label { Text = "自由套索 (Shift并集 / Alt差集 / Shift+Alt交集)", Class = "secondary small" });
+        } else if (tool == PsToolId.Eyedropper()) {
+            optParamsHost.Add(new Label { Text = "点击画布采样像素颜色至前景色", Class = "secondary small" });
+        } else if (tool == PsToolId.Hand()) {
+            optParamsHost.Add(new Label { Text = "拖拽平移画布视口 (或按住 Space 临时抓手)", Class = "secondary small" });
+        } else if (tool == PsToolId.Zoom()) {
+            optParamsHost.Add(new Label { Text = "点击放大 / Alt+点击缩小 / 滚轮缩放", Class = "secondary small" });
+        }
+    }
+
+    static void UpdateToolOptionValueText() {
+        if (editorState == null) { return; }
+        if (editorState.transformPending && optTransformInfoLabel != null) {
+            optTransformInfoLabel.Text = "自由变换: 缩放 " + Convert.ToString(editorState.transformScaleX) + "%  旋转 " + Convert.ToString(editorState.transformAngle) + "°";
+            return;
+        }
+        if (optParamValLabel == null) { return; }
+        string tool = editorState.activeTool;
+        if (tool == PsToolId.Brush() || tool == PsToolId.Eraser() || tool == PsToolId.CloneStamp() || tool == PsToolId.SpotHeal() || tool == PsToolId.DodgeBurn() || tool == PsToolId.Sponge() || tool == PsToolId.Retouch() || tool == PsToolId.Liquify()) {
+            optParamValLabel.Text = Convert.ToString(editorState.brushSize) + " px";
+            if (optHardValLabel != null) { optHardValLabel.Text = Convert.ToString(editorState.brushHardness) + "%"; }
+            if (optOpacityValLabel != null) { optOpacityValLabel.Text = Convert.ToString(editorState.brushOpacity) + "%"; }
+        } else if (tool == PsToolId.Shape()) {
+            optParamValLabel.Text = Convert.ToString(editorState.shapeStrokeWidth) + " px";
+            if (optHardValLabel != null) { optHardValLabel.Text = Convert.ToString(editorState.shapeRadius) + " px"; }
+        } else if (tool == PsToolId.Pen()) {
+            optParamValLabel.Text = Convert.ToString(editorState.penStrokeWidth) + " px";
+        } else if (tool == PsToolId.Wand()) {
+            optParamValLabel.Text = Convert.ToString(editorState.wandTolerance);
+        } else if (tool == PsToolId.Fill()) {
+            optParamValLabel.Text = Convert.ToString(editorState.fillTolerance);
+        } else if (tool == PsToolId.Text()) {
+            optParamValLabel.Text = Convert.ToString(editorState.textSize) + " px";
+        } else if (tool == PsToolId.Crop() && editorState.cropPending) {
+            optParamValLabel.Text = "裁剪框: " + Convert.ToString(editorState.cropW) + "×" + Convert.ToString(editorState.cropH) + " px";
+        }
+    }
+
+    static void OnUndoClick() {
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.Undo()); }
+    }
+
+    static void OnRedoClick() {
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.Redo()); }
     }
 
     static void BuildLeftToolbox() {
@@ -194,38 +688,65 @@ partial class ZanPS : Form {
         toolButtons = new List<Button>();
         toolIds = new List<string>();
 
+        bool twoCol = editorState != null && editorState.twoColumnToolbox;
+        box.SetProp("style", twoCol
+            ? "min-width:0;min-height:0;width:72px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px 4px;background:#2b2b2b;border-right:1px solid #191919;"
+            : "min-width:0;min-height:0;width:44px;flex-shrink:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:4px 3px;background:#2b2b2b;border-right:1px solid #191919;");
+
+        Button colToggle = new Button("") {
+            Class = "tiny ghost",
+            Icon = twoCol ? "chevrons-left" : "chevrons-right",
+            Tip = twoCol ? "切换单列工具箱" : "展开双列工具箱"
+        };
+        colToggle.SetProp("style", "width:30px;height:16px;padding:0;margin-bottom:2px;");
+        colToggle.Click.Add(OnToggleToolboxColumns);
+        box.Add(colToggle);
+
         List<PsToolInfo> tools = PsToolInfo.StandardTools();
+        Panel gridWrap = new Panel();
+        if (twoCol) {
+            gridWrap.SetProp("style", "display:flex;flex-direction:row;flex-wrap:wrap;justify-content:center;gap:2px;");
+        } else {
+            gridWrap.SetProp("style", "display:flex;flex-direction:column;align-items:center;gap:2px;");
+        }
+
         for (int i = 0; i < tools.Count; i = i + 1) {
+            if (!twoCol && (i == 5 || i == 7 || i == 19)) {
+                Control sep = new Control("tool-sep");
+                sep.SetProp("style", "width:24px;height:1px;background:#3e3e3e;margin:3px 0;flex-shrink:0;");
+                gridWrap.Add(sep);
+            }
             PsToolInfo t = tools[i];
-            Button b = new Button(t.shortcut) { Class = "tiny secondary" };
+            Button b = new Button("") { Class = "tiny ps-tool-btn", Icon = t.icon };
+            b.name = t.shortcut;
             b.Tip = t.name + " (" + t.shortcut + ")";
-            b.SetProp("style", "width:40px;height:28px;padding:0;");
+            b.SetProp("style", twoCol ? "width:29px;height:28px;padding:0;" : "width:32px;height:28px;padding:0;");
             PsToolSelectAction act = new PsToolSelectAction(t.id);
             b.Click.Add(act.Invoke);
             toolButtons.Add(b);
             toolIds.Add(t.id);
-            box.Add(b);
+            gridWrap.Add(b);
         }
+        box.Add(gridWrap);
 
         Control spacer = new Control("tool-spacer");
         spacer.SetProp("style", "flex:1;min-height:0;");
         box.Add(spacer);
 
-        // 前景色 / 背景色双色块（PS 经典左下角色块）
-        fgSwatch = new Control("fg-swatch");
-        fgSwatch.Tip = "前景色";
-        fgSwatch.SetProp("style", "width:28px;height:24px;border-radius:4px;border:1px solid #9ca3af;background:#18181b;");
-        bgSwatch = new Control("bg-swatch");
-        bgSwatch.Tip = "背景色";
-        bgSwatch.SetProp("style", "width:28px;height:18px;border-radius:4px;border:1px solid #6b7280;background:#ffffff;");
-        box.Add(fgSwatch);
-        box.Add(bgSwatch);
+        colorSwatch = new PsColorSwatchControl(editorState);
+        colorSwatch.onSwap = OnSwapColors;
+        colorSwatch.onReset = OnResetColors;
+        colorSwatch.onPickColor = OnFocusColorPanel;
+        colorSwatch.SetProp("style", "flex-shrink:0;margin-bottom:4px;");
+        box.Add(colorSwatch);
+    }
 
-        Button swapMini = new Button("⇄") { Class = "tiny ghost" };
-        swapMini.Tip = "交换前景/背景色 (X)";
-        swapMini.SetProp("style", "width:40px;height:24px;padding:0;");
-        swapMini.Click.Add(OnSwapColors);
-        box.Add(swapMini);
+    static void OnToggleToolboxColumns() {
+        if (editorState == null) { return; }
+        editorState.twoColumnToolbox = !editorState.twoColumnToolbox;
+        BuildLeftToolbox();
+        RefreshStatusAndUi();
+        ui.GetApp().RequestRedraw();
     }
 
     static void BuildDockWorkspace(Form form) {
@@ -233,18 +754,20 @@ partial class ZanPS : Form {
         if (wrap == null) { return; }
         wrap.RemoveAll();
 
-        dockHost = new DockHost();
-        dockHost.SetProp("style", "flex:1;min-width:0;min-height:0;");
-        dockHost.SetCenterReserve(45, 50);
-        dockHost.SetSideExtent(DockSide.Right(), form.GetApp().Scale(340));
-
         canvasView = new PsCanvasControl(editorState);
         canvasView.onStatusChanged = RefreshStatusAndUi;
         canvasView.onDocumentMutated = OnDocumentMutated;
+        canvasView.onSaveRequested = OnSaveShortcut;
+        canvasView.onCommandIdRequested = OnCanvasCommandId;
+
+        docTabBar = new Panel();
+        docTabBar.SetProp("style", "height:26px;flex-shrink:0;display:flex;flex-direction:row;align-items:stretch;background:#1a1a1a;border-bottom:1px solid #121212;padding:0;");
 
         Panel canvasHost = new Panel();
-        canvasHost.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;");
+        canvasHost.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:#1e1e1e;");
+        canvasHost.Add(docTabBar);
         canvasHost.Add(canvasView);
+
         contextualBar = BuildContextualTaskBar();
         contextualBar.SetShown(false);
         canvasHost.Add(contextualBar);
@@ -252,50 +775,142 @@ partial class ZanPS : Form {
         rightPanels = new PsRightPanels(editorState, appConfig, canvasView, RefreshStatusAndUi);
         Panel layersPanel = rightPanels.BuildLayersPanel();
         Panel aiPanel = rightPanels.BuildAiPanel();
+        Panel adjustPanel = rightPanels.BuildAdjustmentsPanel();
         Panel colorPanel = rightPanels.BuildColorAndHistoryPanel();
 
-        dockHost.RegisterFixed("canvas", "画布");
-        dockHost.Register("ai", "AI 创作助手", DockSide.Right(), true, true);
-        dockHost.Register("layers", "图层", DockSide.Right(), true, true);
-        dockHost.Register("color", "颜色与历史", DockSide.Right(), true, false);
-
-        dockHost.SetContent("canvas", canvasHost);
-        dockHost.SetContent("ai", aiPanel);
-        dockHost.SetContent("layers", layersPanel);
-        dockHost.SetContent("color", colorPanel);
-
-        dockHost.ContentRoot("canvas")?.SetProp("style", "display:flex;flex-direction:column;");
-        dockHost.ContentRoot("ai")?.SetProp("style", "display:flex;flex-direction:column;");
-        dockHost.ContentRoot("layers")?.SetProp("style", "display:flex;flex-direction:column;");
-        dockHost.ContentRoot("color")?.SetProp("style", "display:flex;flex-direction:column;");
-
-        wrap.Add(dockHost);
+        int rightExtent = Math.Max(340, form.GetApp().Scale(330));
+        dockHost = new PsWorkspaceDock(canvasHost, aiPanel, adjustPanel, colorPanel, layersPanel, rightExtent);
+        wrap.Add(dockHost.Root());
 
         Modal modal = rightPanels.BuildSettingsModal();
+        Modal sizeModal = rightPanels.BuildImageSizeModal();
         if (form.docRoot != null) {
             form.docRoot.Add(modal);
+            form.docRoot.Add(sizeModal);
         } else {
             form.Add(modal);
+            form.Add(sizeModal);
+        }
+
+        workspace = new PsWorkspaceController(form, appConfig, editorState, canvasView, dockHost, rightPanels);
+        workspace.onTabsChanged = RebuildDocTabs;
+        workspace.onUiRefresh = OnDocumentMutated;
+        workspace.onTriggerQuickAi = OnQuickAiBar;
+        workspace.onNotice = ShowStatusNotice;
+        if (rightPanels != null) {
+            rightPanels.SetNoticeHandler(ShowStatusNotice);
+            rightPanels.SetNewCanvasHandler(OnNewBlankSized);
+        }
+        RebuildDocTabs();
+    }
+
+    static void RebuildDocTabs() {
+        if (docTabBar == null || workspace == null || workspace.tabs == null) { return; }
+        docTabBar.RemoveAll();
+        activeTabSwitchBtn = null;
+        for (int i = 0; i < workspace.tabs.Count; i = i + 1) {
+            bool active = i == workspace.activeTabIndex;
+            PsDocumentTab tab = workspace.tabs[i];
+            int zp = active && editorState != null ? editorState.zoomPercent : tab.zoomPercent;
+            string dirtyMark = tab.IsDirty() ? "* " : "";
+            string tabText = dirtyMark + tab.title + " @ " + Convert.ToString(zp) + "%";
+
+            Panel tabWrap = new Panel();
+            tabWrap.SetProp("style", active
+                ? "display:flex;flex-direction:row;align-items:center;background:#2b2b2b;border-top:2px solid #2680eb;border-right:1px solid #161616;flex-shrink:0;"
+                : "display:flex;flex-direction:row;align-items:center;background:#1f1f1f;border-top:2px solid transparent;border-right:1px solid #161616;flex-shrink:0;");
+
+            Button switchBtn = new Button(tabText) { Class = active ? "tiny ps-tab-active" : "tiny ps-tab-idle" };
+            switchBtn.SetProp("style", "height:24px;padding:0 10px;border:none;background:transparent;");
+            PsDocTabAction selAct = new PsDocTabAction(i, false);
+            switchBtn.Click.Add(selAct.Invoke);
+            if (active) {
+                activeTabSwitchBtn = switchBtn;
+            }
+            tabWrap.Add(switchBtn);
+
+            if (workspace.tabs.Count > 1) {
+                Button closeBtn = new Button("×") { Class = "tiny ghost", Tip = "关闭文档" };
+                closeBtn.name = "doc-tab-close-" + Convert.ToString(i);
+                closeBtn.SetProp("style", "width:20px;height:22px;padding:0;margin-right:2px;");
+                PsDocTabAction closeAct = new PsDocTabAction(i, true);
+                closeBtn.Click.Add(closeAct.Invoke);
+                tabWrap.Add(closeBtn);
+            }
+            docTabBar.Add(tabWrap);
+        }
+
+        Button newTabBtn = new Button("+") { Class = "tiny ps-tab-idle", Tip = "新建工程标签 (1280×800)" };
+        newTabBtn.name = "new-doc-tab";
+        newTabBtn.SetProp("style", "width:28px;height:26px;padding:0;flex-shrink:0;");
+        newTabBtn.Click.Add(OnNewDemoTab);
+        docTabBar.Add(newTabBtn);
+
+        Control tabVoid = new Control("doc-tab-void");
+        tabVoid.SetProp("style", "flex:1;min-width:0;");
+        docTabBar.Add(tabVoid);
+
+        lastTabCount = workspace.tabs.Count;
+        lastActiveTabIdx = workspace.activeTabIndex;
+        lastActiveTabZoom = editorState != null ? editorState.zoomPercent : 100;
+        PsDocumentTab actTab = workspace.ActiveTab();
+        lastActiveTabDirty = actTab != null && actTab.IsDirty();
+    }
+
+    static void SyncDocTabsLight() {
+        if (workspace == null || workspace.tabs == null) { return; }
+        int cnt = workspace.tabs.Count;
+        int idx = workspace.activeTabIndex;
+        int zp = editorState != null ? editorState.zoomPercent : 100;
+        PsDocumentTab cur = workspace.ActiveTab();
+        bool dirty = cur != null && cur.IsDirty();
+        if (cnt != lastTabCount || idx != lastActiveTabIdx) {
+            RebuildDocTabs();
+            return;
+        }
+        if ((zp != lastActiveTabZoom || dirty != lastActiveTabDirty) && activeTabSwitchBtn != null && cur != null) {
+            string dirtyMark = dirty ? "* " : "";
+            activeTabSwitchBtn.SetText(dirtyMark + cur.title + " @ " + Convert.ToString(zp) + "%");
+            lastActiveTabZoom = zp;
+            lastActiveTabDirty = dirty;
+        }
+    }
+
+    public static void OnDocTabAction(int index, bool isClose) {
+        if (workspace == null) { return; }
+        if (isClose) {
+            workspace.CloseTab(index);
+        } else {
+            workspace.SwitchTab(index);
+        }
+    }
+
+    static void OnNewDemoTab() {
+        if (workspace != null) {
+            workspace.NewDemoTab();
         }
     }
 
     static Panel BuildContextualTaskBar() {
         Panel bar = new Panel();
-        bar.SetProp("style", "position:absolute;left:24px;right:24px;bottom:16px;display:flex;flex-direction:row;align-items:center;gap:8px;padding:8px 12px;border-radius:8px;background:#1f2430;border:1px solid #3b4252;");
+        bar.SetProp("style", "position:absolute;left:36px;right:36px;bottom:14px;display:flex;flex-direction:row;align-items:center;gap:6px;padding:6px 10px;border-radius:4px;background:#2b2b2b;border:1px solid #484848;");
         bar.NoOverlapCheck();
 
-        Label badge = new Label { Text = "选区 AI:", Class = "small secondary" };
-        badge.SetProp("style", "flex-shrink:0;");
-        bar.Add(badge);
+        IconView spk = new IconView("sparkles", 15);
+        spk.SetProp("style", "flex-shrink:0;");
+        bar.Add(spk);
 
         ctxPromptInput = new Input("描述选区生成内容 (Generative Fill)...");
         ctxPromptInput.SetProp("style", "flex:1;min-width:140px;");
         ctxPromptInput.Submit.Add(OnCtxGenFill);
         bar.Add(ctxPromptInput);
 
-        Button genBtn = new Button("✦ 生成填充") { Class = "tiny primary" };
+        Button genBtn = new Button("生成填充") { Class = "tiny primary", Icon = "sparkles" };
         genBtn.SetProp("style", "flex-shrink:0;");
         genBtn.Click.Add(OnCtxGenFill);
+        Button cafBtn = new Button("内容填充") { Class = "tiny secondary" };
+        cafBtn.SetProp("style", "flex-shrink:0;");
+        cafBtn.Click.Add(OnCtxContentAwareFill);
         Button eraseBtn = new Button("AI 消除") { Class = "tiny secondary" };
         eraseBtn.SetProp("style", "flex-shrink:0;");
         eraseBtn.Click.Add(OnCtxErase);
@@ -310,6 +925,7 @@ partial class ZanPS : Form {
         clearBtn.Click.Add(OnClearSelection);
 
         bar.Add(genBtn);
+        bar.Add(cafBtn);
         bar.Add(eraseBtn);
         bar.Add(cutoutBtn);
         bar.Add(featherBtn);
@@ -325,86 +941,410 @@ partial class ZanPS : Form {
         } else if (ctxPromptInput != null) {
             ctxPromptInput.Text = "";
         }
-        if (dockHost != null) { dockHost.Focus("ai"); }
+        if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
         rightPanels.RunContextualImageAction("gen_fill", prompt);
+    }
+
+    static void OnCtxContentAwareFill() {
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.EditContentAwareFill()); }
     }
 
     static void OnCtxErase() {
         if (rightPanels == null) { return; }
-        if (dockHost != null) { dockHost.Focus("ai"); }
+        if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
         rightPanels.RunContextualImageAction("ai_erase", "");
     }
 
     static void OnCtxCutout() {
-        if (rightPanels == null) { return; }
-        if (dockHost != null) { dockHost.Focus("ai"); }
-        rightPanels.RunContextualImageAction("ai_cutout", "");
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.SelectCutout()); }
     }
 
     static void OnCtxFeather() {
-        if (canvasView != null && canvasView.doc != null && editorState != null && editorState.hasSelection) {
-            canvasView.doc.FeatherSelection(4);
-            canvasView.CompositeRefresh();
-            Bar()?.SetText(4, "选区已羽化 +4px");
-        }
-    }
-
-    static void OnHeaderCommand() {
-        ToolStrip header = (ToolStrip)ui.Ctl("TopHeader");
-        if (header == null) { return; }
-        int idx = header.LastIndex();
-        if (idx == 0) {
-            canvasView.InitDemoDocument(appConfig.workspace.defaultWidth, appConfig.workspace.defaultHeight);
-        } else if (idx == 1) {
-            OpenImageDialog();
-        } else if (idx == 2) {
-            SaveImageDialog();
-        } else if (idx == 4) {
-            if (!canvasView.PerformUndo()) {
-                Bar()?.SetText(4, "已到达最早历史步骤");
-            }
-        } else if (idx == 5) {
-            OnZoomFit();
-        } else if (idx == 7) {
-            OnQuickAiBar();
-        } else if (idx == 8) {
-            rightPanels.OpenSettings();
-        }
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.SelectFeather()); }
     }
 
     public static void SelectTool(string toolId) {
+        if (editorState == null) { return; }
         editorState.activeTool = toolId;
+        if (toolId != PsToolId.Crop()) {
+            editorState.cropPending = false;
+        }
+        if (editorState.transformPending && canvasView != null) {
+            canvasView.CancelPendingTransform();
+        }
+        RefreshStatusAndUi();
+        if (ui != null && ui.GetApp() != null) { ui.GetApp().RequestRedraw(); }
+    }
+
+    static void AddSelectionOpButtons() {
+        if (optParamsHost == null || editorState == null) { return; }
+        Button op0 = new Button("新选区") { Class = editorState.selectionOp == 0 ? "tiny primary" : "tiny secondary", Tip = "新建选区" };
+        op0.name = "sel-op-replace";
+        op0.SetProp("style", "height:22px;padding:0 7px;");
+        op0.Click.Add(OnSelOpReplace);
+        Button op1 = new Button("+并集") { Class = editorState.selectionOp == 1 ? "tiny primary" : "tiny secondary", Tip = "添加到选区 (Shift)" };
+        op1.name = "sel-op-add";
+        op1.SetProp("style", "height:22px;padding:0 7px;");
+        op1.Click.Add(OnSelOpAdd);
+        Button op2 = new Button("-差集") { Class = editorState.selectionOp == 2 ? "tiny primary" : "tiny secondary", Tip = "从选区减去 (Alt)" };
+        op2.name = "sel-op-sub";
+        op2.SetProp("style", "height:22px;padding:0 7px;");
+        op2.Click.Add(OnSelOpSub);
+        Button op3 = new Button("∩交集") { Class = editorState.selectionOp == 3 ? "tiny primary" : "tiny secondary", Tip = "与选区交叉 (Shift+Alt)" };
+        op3.name = "sel-op-int";
+        op3.SetProp("style", "height:22px;padding:0 7px;");
+        op3.Click.Add(OnSelOpIntersect);
+        optParamsHost.Add(op0);
+        optParamsHost.Add(op1);
+        optParamsHost.Add(op2);
+        optParamsHost.Add(op3);
+    }
+
+    static void SetSelectionOpMode(int mode) {
+        if (editorState == null) { return; }
+        editorState.selectionOp = mode;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnSelOpReplace() { SetSelectionOpMode(0); }
+    static void OnSelOpAdd() { SetSelectionOpMode(1); }
+    static void OnSelOpSub() { SetSelectionOpMode(2); }
+    static void OnSelOpIntersect() { SetSelectionOpMode(3); }
+
+    static void OnGradLinear() {
+        if (editorState == null) { return; }
+        editorState.gradientMode = 0;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnGradRadial() {
+        if (editorState == null) { return; }
+        editorState.gradientMode = 1;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnDodgeMode() {
+        if (editorState == null) { return; }
+        editorState.dodgeBurnMode = 0;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnBurnMode() {
+        if (editorState == null) { return; }
+        editorState.dodgeBurnMode = 1;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnRetouchBlur() {
+        if (editorState == null) { return; }
+        editorState.retouchMode = 0;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnRetouchSharpen() {
+        if (editorState == null) { return; }
+        editorState.retouchMode = 1;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnRetouchSmudge() {
+        if (editorState == null) { return; }
+        editorState.retouchMode = 2;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnLiquifyWarp() {
+        if (editorState == null) { return; }
+        editorState.liquifyMode = 0;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnLiquifyBloat() {
+        if (editorState == null) { return; }
+        editorState.liquifyMode = 1;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnLiquifyPucker() {
+        if (editorState == null) { return; }
+        editorState.liquifyMode = 2;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnShapeKindRect() {
+        if (editorState == null) { return; }
+        editorState.shapeKind = 0;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnShapeKindEllipse() {
+        if (editorState == null) { return; }
+        editorState.shapeKind = 1;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnShapeKindLine() {
+        if (editorState == null) { return; }
+        editorState.shapeKind = 2;
+        if (editorState.shapeStrokeWidth <= 0) { editorState.shapeStrokeWidth = 4; }
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnShapeRadiusDec() {
+        if (editorState == null) { return; }
+        editorState.shapeRadius = Math.Max(0, editorState.shapeRadius - 4);
+        RefreshStatusAndUi();
+    }
+
+    static void OnShapeRadiusInc() {
+        if (editorState == null) { return; }
+        editorState.shapeRadius = Math.Min(64, editorState.shapeRadius + 4);
+        RefreshStatusAndUi();
+    }
+
+    static void OnShapeStrokeDec() {
+        if (editorState == null) { return; }
+        editorState.shapeStrokeWidth = Math.Max(0, editorState.shapeStrokeWidth - 2);
+        RefreshStatusAndUi();
+    }
+
+    static void OnShapeStrokeInc() {
+        if (editorState == null) { return; }
+        editorState.shapeStrokeWidth = Math.Min(32, editorState.shapeStrokeWidth + 2);
+        RefreshStatusAndUi();
+    }
+
+    static void OnToggleShapeNewLayer() {
+        if (editorState == null) { return; }
+        editorState.shapeNewLayer = !editorState.shapeNewLayer;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnPenToggleClosed() {
+        if (editorState == null) { return; }
+        editorState.penClosed = !editorState.penClosed;
+        lastOptTool = "";
         RefreshStatusAndUi();
         ui.GetApp().RequestRedraw();
     }
 
+    static void OnPenStrokeDec() {
+        if (editorState == null) { return; }
+        editorState.penStrokeWidth = Math.Max(1, editorState.penStrokeWidth - 1);
+        RefreshStatusAndUi();
+    }
+
+    static void OnPenStrokeInc() {
+        if (editorState == null) { return; }
+        editorState.penStrokeWidth = Math.Min(32, editorState.penStrokeWidth + 1);
+        RefreshStatusAndUi();
+    }
+
+    static void OnPenToSelection() {
+        if (canvasView != null && canvasView.PenConvertToSelection()) {
+            ShowStatusNotice("贝塞尔路径已转为选区");
+        }
+    }
+
+    static void OnPenFill() {
+        if (canvasView != null && canvasView.PenFillPath()) {
+            ShowStatusNotice("贝塞尔路径已填充");
+        }
+    }
+
+    static void OnPenStroke() {
+        if (canvasView != null && canvasView.PenStrokePath()) {
+            ShowStatusNotice("贝塞尔路径已描边");
+        }
+    }
+
+    static void OnPenPopAnchor() {
+        if (canvasView != null) { canvasView.PenPopLastAnchor(); }
+    }
+
+    static void OnPenClear() {
+        if (canvasView != null) { canvasView.PenClearPath(); }
+    }
+
+    static void OnSpongeDesaturate() {
+        if (editorState == null) { return; }
+        editorState.spongeSaturate = false;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
+    static void OnSpongeSaturate() {
+        if (editorState == null) { return; }
+        editorState.spongeSaturate = true;
+        lastOptTool = "";
+        RefreshStatusAndUi();
+    }
+
     static void OnBrushSizeDec() {
+        if (editorState == null) { return; }
         editorState.brushSize = Math.Max(2, editorState.brushSize - 4);
         RefreshStatusAndUi();
     }
 
     static void OnBrushSizeInc() {
+        if (editorState == null) { return; }
         editorState.brushSize = Math.Min(256, editorState.brushSize + 4);
         RefreshStatusAndUi();
     }
 
+    static void OnHardnessDec() {
+        if (editorState == null) { return; }
+        editorState.brushHardness = Math.Max(10, editorState.brushHardness - 10);
+        RefreshStatusAndUi();
+    }
+
+    static void OnHardnessInc() {
+        if (editorState == null) { return; }
+        editorState.brushHardness = Math.Min(100, editorState.brushHardness + 10);
+        RefreshStatusAndUi();
+    }
+
+    static void OnOpacityDec() {
+        if (editorState == null) { return; }
+        editorState.brushOpacity = Math.Max(10, editorState.brushOpacity - 10);
+        RefreshStatusAndUi();
+    }
+
+    static void OnOpacityInc() {
+        if (editorState == null) { return; }
+        editorState.brushOpacity = Math.Min(100, editorState.brushOpacity + 10);
+        RefreshStatusAndUi();
+    }
+
+    static void OnToleranceDec() {
+        if (editorState == null) { return; }
+        if (editorState.activeTool == PsToolId.Wand()) {
+            editorState.wandTolerance = Math.Max(2, editorState.wandTolerance - 6);
+        } else {
+            editorState.fillTolerance = Math.Max(2, editorState.fillTolerance - 6);
+        }
+        RefreshStatusAndUi();
+    }
+
+    static void OnToleranceInc() {
+        if (editorState == null) { return; }
+        if (editorState.activeTool == PsToolId.Wand()) {
+            editorState.wandTolerance = Math.Min(160, editorState.wandTolerance + 6);
+        } else {
+            editorState.fillTolerance = Math.Min(160, editorState.fillTolerance + 6);
+        }
+        RefreshStatusAndUi();
+    }
+
+    static void OnTextInputChanged() {
+        if (editorState != null && optTextInput != null) {
+            editorState.textContent = optTextInput.Text.Get();
+        }
+    }
+
+    static void OnTextSizeDec() {
+        if (editorState == null) { return; }
+        editorState.textSize = Math.Max(12, editorState.textSize - 4);
+        RefreshStatusAndUi();
+    }
+
+    static void OnTextSizeInc() {
+        if (editorState == null) { return; }
+        editorState.textSize = Math.Min(200, editorState.textSize + 4);
+        RefreshStatusAndUi();
+    }
+
+    static void OnApplyCrop() {
+        if (canvasView != null) { canvasView.ApplyPendingCrop(); }
+    }
+
+    static void OnCancelCrop() {
+        if (canvasView != null) { canvasView.CancelPendingCrop(); }
+    }
+
+    static void OnTransformScaleDec() {
+        if (editorState == null || canvasView == null) { return; }
+        editorState.transformScaleX = Math.Max(20, editorState.transformScaleX - 10);
+        editorState.transformScaleY = Math.Max(20, editorState.transformScaleY - 10);
+        canvasView.RefreshTransformPreview();
+        RefreshStatusAndUi();
+    }
+
+    static void OnTransformScaleInc() {
+        if (editorState == null || canvasView == null) { return; }
+        editorState.transformScaleX = Math.Min(300, editorState.transformScaleX + 10);
+        editorState.transformScaleY = Math.Min(300, editorState.transformScaleY + 10);
+        canvasView.RefreshTransformPreview();
+        RefreshStatusAndUi();
+    }
+
+    static void OnTransformRotL() {
+        if (editorState == null || canvasView == null) { return; }
+        editorState.transformAngle = editorState.transformAngle - 15;
+        canvasView.RefreshTransformPreview();
+        RefreshStatusAndUi();
+    }
+
+    static void OnTransformRotR() {
+        if (editorState == null || canvasView == null) { return; }
+        editorState.transformAngle = editorState.transformAngle + 15;
+        canvasView.RefreshTransformPreview();
+        RefreshStatusAndUi();
+    }
+
+    static void OnApplyTransform() {
+        if (canvasView != null) { canvasView.ApplyPendingTransform(); }
+    }
+
+    static void OnCancelTransform() {
+        if (canvasView != null) { canvasView.CancelPendingTransform(); }
+    }
+
+    static void OnSaveShortcut() {
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.SavePsd()); }
+    }
+
+    static void OnCanvasCommandId(int cmdId) {
+        if (workspace != null) { workspace.ExecuteCommand(cmdId); }
+    }
+
+    static void OnNewBlankSized(int w, int h, int fillArgb) {
+        if (workspace != null) { workspace.NewBlankTabSized(w, h, fillArgb); }
+    }
+
     static void OnZoomOut() {
-        canvasView.SetZoomPercent(editorState.zoomPercent - 20);
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.ViewZoomOut()); }
     }
 
     static void OnZoomIn() {
-        canvasView.SetZoomPercent(editorState.zoomPercent + 20);
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.ViewZoomIn()); }
     }
 
     static void OnZoomFit() {
-        canvasView.FitToViewport();
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.ViewZoomFit()); }
     }
 
     static void OnClearSelection() {
-        canvasView.ClearSelection();
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.SelectClear()); }
     }
 
     static void OnSwapColors() {
+        if (editorState == null) { return; }
         editorState.SwapColors();
         if (rightPanels != null && rightPanels.colorPicker != null) {
             rightPanels.colorPicker.SetColor(editorState.fgColor);
@@ -412,8 +1352,21 @@ partial class ZanPS : Form {
         RefreshStatusAndUi();
     }
 
+    static void OnResetColors() {
+        if (editorState == null) { return; }
+        editorState.ResetColors();
+        if (rightPanels != null && rightPanels.colorPicker != null) {
+            rightPanels.colorPicker.SetColor(editorState.fgColor);
+        }
+        RefreshStatusAndUi();
+    }
+
+    static void OnFocusColorPanel() {
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.WinColor()); }
+    }
+
     static void OnQuickAiBar() {
-        if (dockHost != null) { dockHost.Focus("ai"); }
+        if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
         if (rightPanels != null && editorState != null) {
             if (editorState.hasSelection) {
                 OnCtxGenFill();
@@ -423,36 +1376,36 @@ partial class ZanPS : Form {
         }
     }
 
-    static string ToHexColor(int argb) {
-        string hex = "0123456789abcdef";
-        int r = (argb >> 16) & 255;
-        int g = (argb >> 8) & 255;
-        int b = argb & 255;
-        return "#"
-            + hex.Substring(r >> 4, 1) + hex.Substring(r & 15, 1)
-            + hex.Substring(g >> 4, 1) + hex.Substring(g & 15, 1)
-            + hex.Substring(b >> 4, 1) + hex.Substring(b & 15, 1);
-    }
-
     static void RefreshStatusAndUi() {
         if (editorState == null) { return; }
         if (toolButtons != null && toolIds != null) {
             for (int i = 0; i < toolIds.Count; i = i + 1) {
                 bool active = toolIds[i] == editorState.activeTool;
-                toolButtons[i].Class = active ? "tiny primary" : "tiny secondary";
+                toolButtons[i].Class = active ? "tiny ps-tool-active" : "tiny ps-tool-btn";
             }
         }
-        if (fgSwatch != null) {
-            fgSwatch.SetProp("style", "width:28px;height:24px;border-radius:4px;border:1px solid #9ca3af;background:" + ToHexColor(editorState.fgColor) + ";");
+        if (colorSwatch != null) {
+            colorSwatch.Invalidate();
         }
-        if (bgSwatch != null) {
-            bgSwatch.SetProp("style", "width:28px;height:18px;border-radius:4px;border:1px solid #6b7280;background:" + ToHexColor(editorState.bgColor) + ";");
+        if (optToolIcon != null) {
+            List<PsToolInfo> tools = PsToolInfo.StandardTools();
+            for (int i = 0; i < tools.Count; i = i + 1) {
+                if (tools[i].id == editorState.activeTool) {
+                    optToolIcon.Name = tools[i].icon;
+                    break;
+                }
+            }
         }
         if (optToolLabel != null) {
             optToolLabel.Text = PsToolInfo.DisplayName(editorState.activeTool);
         }
-        if (optBrushValLabel != null) {
-            optBrushValLabel.Text = Convert.ToString(editorState.brushSize) + " px";
+        RebuildToolOptions();
+        if (workspace != null) {
+            workspace.SyncActiveTabTitle();
+            SyncDocTabsLight();
+        }
+        if (aiAccountTopBtn != null && appConfig != null) {
+            aiAccountTopBtn.SetText(appConfig.ActiveStatusLabel());
         }
         if (contextualBar != null) {
             contextualBar.SetShown(editorState.hasSelection);
@@ -460,10 +1413,41 @@ partial class ZanPS : Form {
         StatusBar sb = Bar();
         if (sb != null) {
             sb.SetText(0, Convert.ToString(editorState.zoomPercent) + "%");
-            sb.SetText(1, Convert.ToString(editorState.docWidth) + "×" + Convert.ToString(editorState.docHeight) + " px");
+            string docSlot = Convert.ToString(editorState.docWidth) + "×" + Convert.ToString(editorState.docHeight) + " px";
+            if (canvasView != null && canvasView.doc != null) {
+                PsTileLayer actL = canvasView.doc.ActiveLayer();
+                if (actL != null) {
+                    docSlot = docSlot + " · " + actL.name;
+                    if (actL.editingMask) { docSlot = docSlot + " [蒙版]"; }
+                    else if (actL.alphaLocked) { docSlot = docSlot + " [锁透明]"; }
+                }
+            }
+            sb.SetText(1, docSlot);
             sb.SetText(2, PsToolInfo.DisplayName(editorState.activeTool));
-            sb.SetText(3, "X:" + Convert.ToString(editorState.cursorDocX) + " Y:" + Convert.ToString(editorState.cursorDocY));
-            sb.SetText(4, appConfig.ActiveStatusLabel());
+            string coordSlot = "X:" + Convert.ToString(editorState.cursorDocX) + " Y:" + Convert.ToString(editorState.cursorDocY);
+            if (editorState.hoverValid) {
+                int hc = editorState.hoverColor;
+                string hd = "0123456789ABCDEF";
+                int hr = (hc >> 16) & 255;
+                int hg = (hc >> 8) & 255;
+                int hb = hc & 255;
+                string hStr = "#"
+                    + hd.Substring((hr >> 4) & 15, 1) + hd.Substring(hr & 15, 1)
+                    + hd.Substring((hg >> 4) & 15, 1) + hd.Substring(hg & 15, 1)
+                    + hd.Substring((hb >> 4) & 15, 1) + hd.Substring(hb & 15, 1);
+                coordSlot = coordSlot + " · " + hStr;
+            }
+            if (editorState.hasSelection && editorState.selW > 0 && editorState.selH > 0) {
+                coordSlot = coordSlot + " · 选区 " + Convert.ToString(editorState.selW) + "×" + Convert.ToString(editorState.selH);
+            }
+            sb.SetText(3, coordSlot);
+            if (activeNoticeText != null && activeNoticeText != "" && DateTime.GetCurrentUnixMilliseconds() < noticeExpireMs) {
+                sb.SetText(4, activeNoticeText);
+            } else {
+                activeNoticeText = "";
+                noticeExpireMs = 0L;
+                sb.SetText(4, appConfig.ActiveStatusLabel());
+            }
         }
     }
 
@@ -481,5 +1465,35 @@ class PsToolSelectAction {
 
     public void Invoke() {
         ZanPS.SelectTool(this.toolId);
+    }
+}
+
+class PsMenuTriggerAction {
+    string menuKey;
+    weak Button anchor;
+
+    public PsMenuTriggerAction(string menuKey, Button anchor) {
+        this.menuKey = menuKey;
+        this.anchor = anchor;
+    }
+
+    public void Invoke() {
+        Button b = this.anchor;
+        if (b == null) { return; }
+        ZanPS.OpenTopMenu(this.menuKey, b);
+    }
+}
+
+class PsDocTabAction {
+    int index;
+    bool isClose;
+
+    public PsDocTabAction(int index, bool isClose) {
+        this.index = index;
+        this.isClose = isClose;
+    }
+
+    public void Invoke() {
+        ZanPS.OnDocTabAction(this.index, this.isClose);
     }
 }

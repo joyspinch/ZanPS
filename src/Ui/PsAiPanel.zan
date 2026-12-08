@@ -1,0 +1,617 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+using Gui.Component;
+using Gui.Widget;
+using ZanPS.AiBridge;
+using ZanPS.Config;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+// AI 创作助手面板：多轮 ToolAgent 对话、生成式填充/扩图、多候选变体切换与协作取消。
+public class PsAiPanel {
+    public PsEditorState state;
+    public PsAppConfig config;
+    public PsCanvasControl canvas;
+    public PsPanelCb onMutated;
+    public PsPanelCb onOpenSettings;
+
+    public Panel root;
+    public Label aiModeBadge;
+    public Button cancelBtn;
+    public Control variantRow;
+    public Label variantLabel;
+    public ChatView chatView;
+    public List<ChatMessage> chatMsgs;
+    public Input aiPromptInput;
+
+    public PsAiConversation conversation;
+    private PsCancelToken activeCancel;
+    private PsImageGenResult lastGenResult;
+    private PsTileDocument lastGenDoc;
+    private PsDocSnapshot lastGenHistory;
+    private PsTileLayer lastGenLayer;
+    private byte[] lastGenMask;
+    private PsDocSnapshot requestHistory;
+    private PsTileLayer requestLayer;
+    private byte[] requestMask;
+    private int requestWidth;
+    private int requestHeight;
+    private bool aiBusy;
+    private bool alive;
+
+    public PsAiPanel(PsEditorState state, PsAppConfig config, PsCanvasControl canvas,
+                     PsPanelCb onMutated, PsPanelCb onOpenSettings) {
+        this.state = state;
+        this.config = config;
+        this.canvas = canvas;
+        this.onMutated = onMutated;
+        this.onOpenSettings = onOpenSettings;
+        this.chatMsgs = new List<ChatMessage>();
+        this.conversation = new PsAiConversation(24);
+        this.activeCancel = null;
+        this.lastGenResult = null;
+        this.lastGenDoc = null;
+        this.aiBusy = false;
+        this.alive = true;
+    }
+
+    private App HostApp() {
+        if (this.root != null) {
+            App a = this.root.FindApp();
+            if (a != null) { return a; }
+        }
+        if (this.canvas != null) {
+            return this.canvas.FindApp();
+        }
+        return null;
+    }
+
+    public Panel Build() {
+        this.root = new Panel();
+        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:6px;padding:6px;background:#262626;");
+
+        Control hdr = new Control("ai-header");
+        hdr.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;");
+        this.aiModeBadge = new Label { Text = this.config.ActiveStatusLabel(), Class = "secondary small" };
+        this.aiModeBadge.SetProp("style", "flex:1;min-width:0;");
+        this.cancelBtn = new Button("停止") { Class = "tiny danger", Tip = "立即中止当前 AI 生成/对话请求" };
+        this.cancelBtn.SetProp("style", "flex-shrink:0;");
+        this.cancelBtn.SetShown(false);
+        this.cancelBtn.Click.Add(this.OnCancelActive);
+        Button clearBtn = new Button("清空") { Class = "tiny ghost", Tip = "清空多轮对话记忆" };
+        clearBtn.SetProp("style", "flex-shrink:0;");
+        clearBtn.Click.Add(this.OnClearConversation);
+        Button cfgBtn = new Button("配置") { Class = "tiny secondary", Icon = "settings", Tip = "AI 账号与模型配置" };
+        cfgBtn.SetProp("style", "flex-shrink:0;");
+        cfgBtn.Click.Add(this.TriggerOpenSettings);
+        hdr.Add(this.aiModeBadge);
+        hdr.Add(this.cancelBtn);
+        hdr.Add(clearBtn);
+        hdr.Add(cfgBtn);
+        this.root.Add(hdr);
+
+        this.chatMsgs.Add(ChatMessage.Create("assistant",
+            "Zan Photo AI 助手就绪：支持多轮上下文修图、生成式填充、无缝扩图 (Outpaint) 与多候选变体切换。"));
+        this.chatView = new ChatView();
+        this.chatView.WithStyle(ChatStyle.Bubble());
+        this.chatView.WithBubbleWidth(920);
+        this.chatView.Bind(this.chatMsgs);
+        this.chatView.SetProp("style", "flex:1;min-height:110px;");
+        this.root.Add(this.chatView);
+
+        // 多候选变体切换条（仅在返回 n > 1 候选结果时显示，类似 PS Generative Fill 属性栏）
+        this.variantRow = new Control("ai-variant-row");
+        this.variantRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;padding:3px 6px;background:#1e1e1e;border:1px solid #3c3c3c;border-radius:3px;");
+        Button vPrev = new Button("◀") { Class = "tiny secondary", Tip = "上一个生成变体" };
+        vPrev.Click.Add(this.OnPrevVariant);
+        this.variantLabel = new Label { Text = "候选 1/1", Class = "small" };
+        this.variantLabel.SetProp("style", "flex:1;text-align:center;");
+        Button vNext = new Button("▶") { Class = "tiny secondary", Tip = "下一个生成变体" };
+        vNext.Click.Add(this.OnNextVariant);
+        this.variantRow.Add(vPrev);
+        this.variantRow.Add(this.variantLabel);
+        this.variantRow.Add(vNext);
+        this.variantRow.SetShown(false);
+        this.root.Add(this.variantRow);
+
+        Control quickRow = new Control("ai-quick-row");
+        quickRow.SetProp("style", "display:flex;flex-direction:row;gap:4px;");
+        Button q1 = new Button("智能抠图") { Class = "tiny secondary" };
+        q1.SetProp("style", "flex:1;");
+        q1.Click.Add(this.OnQuickCutout);
+        Button q2 = new Button("暖调润色") { Class = "tiny secondary" };
+        q2.SetProp("style", "flex:1;");
+        q2.Click.Add(this.OnQuickWarm);
+        Button q3 = new Button("✦ 填充") { Class = "tiny primary" };
+        q3.SetProp("style", "flex:1;");
+        q3.Click.Add(this.OnQuickGenFill);
+        Button q4 = new Button("✦ 扩图") { Class = "tiny secondary", Tip = "无损四周扩图 15% 并由 AI 无缝生成边缘" };
+        q4.SetProp("style", "flex:1;");
+        q4.Click.Add(this.OnQuickExpand);
+        quickRow.Add(q1);
+        quickRow.Add(q2);
+        quickRow.Add(q3);
+        quickRow.Add(q4);
+        this.root.Add(quickRow);
+
+        Control inputRow = new Control("ai-input-row");
+        inputRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        this.aiPromptInput = new Input("输入修图指令 (支持多轮上下文)...");
+        this.aiPromptInput.SetProp("style", "flex:1;min-width:0;");
+        this.aiPromptInput.Submit.Add(this.OnSendPrompt);
+        Button sendBtn = new Button("执行") { Class = "small primary" };
+        sendBtn.SetProp("style", "flex-shrink:0;min-width:48px;");
+        sendBtn.Click.Add(this.OnSendPrompt);
+        inputRow.Add(this.aiPromptInput);
+        inputRow.Add(sendBtn);
+        this.root.Add(inputRow);
+
+        return this.root;
+    }
+
+    void TriggerOpenSettings() {
+        if (this.onOpenSettings != null) { this.onOpenSettings(); }
+    }
+
+    void OnCancelActive() {
+        if (this.activeCancel != null) {
+            this.activeCancel.Cancel();
+        }
+        if (this.cancelBtn != null) { this.cancelBtn.SetShown(false); }
+        if (this.aiModeBadge != null) { this.aiModeBadge.Text = "正在中止..."; }
+    }
+
+    void OnClearConversation() {
+        if (this.conversation != null) {
+            this.conversation.Clear();
+        }
+        if (this.chatMsgs != null) {
+            this.chatMsgs.Clear();
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "已清空多轮对话记忆，可以开始新的修图指令。"));
+        }
+        if (this.chatView != null) { this.chatView.Invalidate(); }
+    }
+
+    static byte[] CaptureMask(PsTileDocument doc) {
+        if (doc == null || !doc.hasSelection || doc.selectionMask == 0) { return null; }
+        byte[] mask = new byte[doc.width * doc.height];
+        NativeMemory.Copy((nint)mask, doc.selectionMask, mask.Length);
+        return mask;
+    }
+
+    static bool SameMask(PsTileDocument doc, byte[] mask) {
+        bool hasMask = doc.hasSelection && doc.selectionMask != 0;
+        if (mask == null) { return !hasMask; }
+        if (!hasMask || mask.Length != doc.width * doc.height) { return false; }
+        Span<byte> current = new Span<byte>(doc.selectionMask, mask.Length);
+        for (int i = 0; i < mask.Length; i = i + 1) {
+            if (current[i] != mask[i]) { return false; }
+        }
+        return true;
+    }
+
+    void CaptureRequestState(PsTileDocument doc) {
+        this.requestHistory = doc != null && doc.historyIndex >= 0 ? doc.history[doc.historyIndex] : null;
+        this.requestLayer = doc != null ? doc.ActiveLayer() : null;
+        this.requestMask = PsAiPanel.CaptureMask(doc);
+        this.requestWidth = doc != null ? doc.width : 0;
+        this.requestHeight = doc != null ? doc.height : 0;
+    }
+
+    bool RequestStateMatches(PsTileDocument doc) {
+        return doc != null && doc.historyIndex >= 0 && doc.history[doc.historyIndex] == this.requestHistory
+            && doc.ActiveLayer() == this.requestLayer && doc.width == this.requestWidth && doc.height == this.requestHeight
+            && PsAiPanel.SameMask(doc, this.requestMask);
+    }
+
+    void ClearRequestState() {
+        this.requestHistory = null;
+        this.requestLayer = null;
+        this.requestMask = null;
+    }
+
+    void ClearLastGenResult() {
+        if (this.lastGenResult != null) {
+            this.lastGenResult.Dispose();
+            this.lastGenResult = null;
+        }
+        this.lastGenDoc = null;
+        this.lastGenHistory = null;
+        this.lastGenLayer = null;
+        this.lastGenMask = null;
+        if (this.variantRow != null) { this.variantRow.SetShown(false); }
+    }
+
+    void OnPrevVariant() { this.SwitchVariant(-1); }
+    void OnNextVariant() { this.SwitchVariant(1); }
+
+    void SwitchVariant(int delta) {
+        if (this.aiBusy || this.lastGenResult == null || this.canvas == null || this.canvas.doc == null
+            || this.canvas.doc != this.lastGenDoc) { return; }
+        PsTileDocument doc = this.canvas.doc;
+        if (doc.historyIndex < 0 || doc.history[doc.historyIndex] != this.lastGenHistory
+            || doc.ActiveLayer() != this.lastGenLayer || !PsAiPanel.SameMask(doc, this.lastGenMask) || this.canvas.HasPendingEdit()) {
+            this.ClearLastGenResult();
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "文档或选区已修改，候选切换已结束，保留当前编辑。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            return;
+        }
+        int cnt = this.lastGenResult.VariantCount();
+        if (cnt <= 1) { return; }
+        int nextIdx = (this.lastGenResult.activeVariantIndex + delta + cnt) % cnt;
+        ImageBuffer img = this.lastGenResult.variants[nextIdx];
+        if (img == null || img.IsEmpty) { return; }
+        bool applied = false;
+        if (this.lastGenResult.seamlessBlend) {
+            applied = doc.PasteGeneratedRegionSeamless(
+                this.lastGenResult.layerName + " #" + Convert.ToString(nextIdx + 1),
+                this.lastGenResult.historyTitle,
+                img.Pixels, img.Width, img.Height,
+                this.lastGenResult.boxX, this.lastGenResult.boxY,
+                this.lastGenResult.boxW, this.lastGenResult.boxH,
+                this.lastGenResult.useSelectionMask, 6, true, this.lastGenLayer);
+        } else {
+            applied = doc.PasteGeneratedRegionAsNewLayer(
+                this.lastGenResult.layerName + " #" + Convert.ToString(nextIdx + 1),
+                this.lastGenResult.historyTitle,
+                img.Pixels, img.Width, img.Height,
+                this.lastGenResult.boxX, this.lastGenResult.boxY,
+                this.lastGenResult.boxW, this.lastGenResult.boxH,
+                this.lastGenResult.useSelectionMask, true, this.lastGenLayer);
+        }
+        if (!applied) { return; }
+        this.lastGenResult.SelectVariant(nextIdx);
+        this.lastGenHistory = doc.history[doc.historyIndex];
+        this.canvas.CompositeRefresh();
+        if (this.variantLabel != null) {
+            this.variantLabel.Text = "候选 " + Convert.ToString(nextIdx + 1) + "/" + Convert.ToString(cnt);
+        }
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    public void RefreshStatusBadge() {
+        if (this.aiModeBadge != null && this.config != null && !this.aiBusy) {
+            this.aiModeBadge.Text = this.config.ActiveStatusLabel();
+        }
+        if (this.cancelBtn != null) {
+            this.cancelBtn.SetShown(this.aiBusy);
+        }
+    }
+
+    void OnQuickCutout() { this.RunContextualImageAction("ai_cutout", ""); }
+
+    void OnQuickWarm() {
+        if (this.canvas != null && this.canvas.doc != null) {
+            this.canvas.ClearLayerPreview(false);
+            if (this.state != null) {
+                this.state.transformPending = false;
+                this.state.cropPending = false;
+            }
+            this.canvas.doc.ApplyColorAdjustNamed(4, 8, 12, 26, "暖色调润色");
+            this.canvas.CompositeRefresh();
+            this.chatMsgs.Add(ChatMessage.Create("user", "暖色调润色"));
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "已通过 zanps_core 像素内核对当前图层（及选区）应用暖色调润色，并记入 Undo 历史。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            if (this.onMutated != null) { this.onMutated(); }
+            return;
+        }
+        this.SendAiCommand("整体微调暖色调并增加柔和对比度");
+    }
+
+    void OnQuickGenFill() {
+        if (this.state != null && this.state.hasSelection) {
+            this.RunContextualImageAction("gen_fill", "自然补全选区内容，保持周围光影、纹理与透视一致");
+        } else {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "请先使用矩形选框 (M)、套索 (L) 或魔棒 (W) 框选区域，底部选区悬浮条将自动弹出以输入生成式填充提示词。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+        }
+    }
+
+    void OnQuickExpand() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileDocument doc = this.canvas.doc;
+        int exW = Math.Max(32, doc.width * 15 / 100);
+        int exH = Math.Max(32, doc.height * 15 / 100);
+        if (!doc.PrepareOutpaintCanvas(exW, exH, exW, exH)) {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "画布已接近最大尺寸，无法继续扩图。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            return;
+        }
+        this.canvas.SyncDocumentSizeChange();
+        if (this.onMutated != null) { this.onMutated(); }
+        this.RunContextualImageAction("gen_expand", "");
+    }
+
+    public void RunContextualImageAction(string actionKind, string prompt) {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.aiBusy) {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "AI 正在处理上一个任务，可点击「停止」中止或稍候..."));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            return;
+        }
+
+        string userLabel = actionKind == "ai_erase"
+            ? "✦ AI 智能消除选区物体"
+            : (actionKind == "ai_cutout"
+                ? "✦ 智能抠图去背景"
+                : (actionKind == "gen_expand"
+                    ? "✦ AI 生成式扩图 (Outpaint)"
+                    : ("✦ 生成式填充：" + (prompt != null && prompt.Trim() != "" ? prompt.Trim() : "自动补全"))));
+        this.chatMsgs.Add(ChatMessage.Create("user", userLabel));
+
+        if (actionKind == "ai_cutout" && !PsImageGenService.IsImageConfigured(this.config)) {
+            this.canvas.ClearLayerPreview(false);
+            if (this.state != null) {
+                this.state.transformPending = false;
+                this.state.cropPending = false;
+            }
+            int kept = this.canvas.doc.CutoutSubjectToNewLayer("智能抠图", 32);
+            this.canvas.CompositeRefresh();
+            string okMsg = kept > 0
+                ? "已完成本地智能主体抠图（保留 " + Convert.ToString(kept) + " 个前景像素）并输出至新图层，可随时 Ctrl+Z 撤销。"
+                : "当前图层无可保留的非透明主体像素。";
+            this.chatMsgs.Add(ChatMessage.Create("assistant", okMsg));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            if (this.onMutated != null) { this.onMutated(); }
+            return;
+        }
+
+        if (!PsImageGenService.IsImageConfigured(this.config)) {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "尚未配置图像生成/重绘端点或登录官方账号，请点击「配置」完成设置。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            if (this.onMutated != null) { this.onMutated(); }
+            return;
+        }
+
+        if (actionKind == "gen_fill" && (prompt == null || prompt.Trim() == "")) {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "请在选区悬浮条或对话框中输入生成式填充描述词。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            return;
+        }
+
+        PsTileDocument targetDoc = this.canvas.doc;
+        PsImageEditPayload payload = actionKind == "gen_expand"
+            ? PsImageGenService.CaptureOutpaintPayload(targetDoc)
+            : PsImageGenService.CaptureSelectionPayload(targetDoc);
+        PsAppConfig cfgSnap = this.config != null ? this.config.Clone() : new PsAppConfig();
+        PsCancelToken tok = new PsCancelToken();
+        this.activeCancel = tok;
+        this.aiBusy = true;
+        if (this.cancelBtn != null) { this.cancelBtn.SetShown(true); }
+        int pendingIdx = this.chatMsgs.Count;
+        this.chatMsgs.Add(ChatMessage.Create("assistant", "正在调用图像生成/重绘服务（标准 multipart + 边界无缝融合）..."));
+        if (this.chatView != null) { this.chatView.Invalidate(); }
+        if (this.aiModeBadge != null) { this.aiModeBadge.Text = "AI 绘图中..."; }
+        App host = this.HostApp();
+        if (host != null) { host.RequestRedraw(); }
+
+        int nVariants = (actionKind == "gen_fill" || actionKind == "gen_expand") ? 3 : 1;
+        this.CaptureRequestState(targetDoc);
+        this.RunImageWorkerAsync(cfgSnap, actionKind, prompt, payload, nVariants, tok, targetDoc, pendingIdx);
+    }
+
+    async void RunImageWorkerAsync(
+        PsAppConfig cfgSnap, string actionKind, string prompt, PsImageEditPayload payload,
+        int nVariants, PsCancelToken tok, PsTileDocument targetDoc, int pendingIdx) {
+        App host = this.HostApp();
+        PsImageGenResult res = await PsImageGenService.RunImageActionAsync(
+            cfgSnap, actionKind, prompt, payload, nVariants, tok, false);
+        if (host != null) {
+            host.Post(() => { this.ApplyImageGenResult(res, targetDoc, pendingIdx); }, "PsAiPanel.ApplyImageGen");
+        } else if (res != null) {
+            res.Dispose();
+        }
+    }
+
+    void ApplyImageGenResult(PsImageGenResult res, PsTileDocument targetDoc, int pendingIdx) {
+        if (!this.alive) {
+            if (res != null) { res.Dispose(); }
+            return;
+        }
+        bool cancelled = this.activeCancel != null && this.activeCancel.IsCancelled();
+        bool stateMatches = this.canvas != null && this.canvas.doc == targetDoc && !this.canvas.HasPendingEdit() && this.RequestStateMatches(targetDoc);
+        this.ClearRequestState();
+        this.aiBusy = false;
+        this.activeCancel = null;
+        this.RefreshStatusBadge();
+
+        string reply = "";
+        bool retainForVariants = false;
+        if (cancelled || (res != null && res.cancelled)) {
+            reply = "已中止本次图像生成任务。";
+        } else if (res == null || !res.ok || res.resultImage == null || res.resultImage.IsEmpty) {
+            string err = (res != null && res.errorText != "") ? res.errorText : "图像生成返回空结果";
+            reply = "图像生成失败：" + err;
+        } else if (this.canvas == null || this.canvas.doc == null || this.canvas.doc != targetDoc) {
+            reply = "原文档标签已切换或关闭，已取消应用图像生成结果。";
+        } else if (!stateMatches) {
+            reply = "文档或选区已修改，未应用过期图像结果。";
+        } else {
+            this.canvas.ClearLayerPreview(false);
+            if (this.state != null) {
+                this.state.transformPending = false;
+                this.state.cropPending = false;
+            }
+            bool applied = false;
+            if (res.seamlessBlend) {
+                applied = this.canvas.doc.PasteGeneratedRegionSeamless(
+                    res.layerName, res.historyTitle,
+                    res.resultImage.Pixels, res.resultImage.Width, res.resultImage.Height,
+                    res.boxX, res.boxY, res.boxW, res.boxH, res.useSelectionMask, 6, true);
+            } else {
+                applied = this.canvas.doc.PasteGeneratedRegionAsNewLayer(
+                    res.layerName, res.historyTitle,
+                    res.resultImage.Pixels, res.resultImage.Width, res.resultImage.Height,
+                    res.boxX, res.boxY, res.boxW, res.boxH, res.useSelectionMask, true);
+            }
+            this.canvas.CompositeRefresh();
+            int vc = res.VariantCount();
+            if (!applied) {
+                reply = "无法应用生成结果。";
+            } else if (vc > 1) {
+                this.ClearLastGenResult();
+                this.lastGenResult = res;
+                this.lastGenDoc = targetDoc;
+                this.lastGenHistory = targetDoc.history[targetDoc.historyIndex];
+                this.lastGenLayer = targetDoc.ActiveLayer();
+                this.lastGenMask = PsAiPanel.CaptureMask(targetDoc);
+                retainForVariants = true;
+                if (this.variantLabel != null) {
+                    this.variantLabel.Text = "候选 1/" + Convert.ToString(vc);
+                }
+                if (this.variantRow != null) { this.variantRow.SetShown(true); }
+                reply = "已将结果无缝合成至新图层「" + res.layerName + "」（共 " + Convert.ToString(vc) + " 个候选变体，可用 ◀/▶ 即时切换）。";
+            } else {
+                reply = "已将结果无缝合成至新图层「" + res.layerName + "」（已记入 AI 历史记录）。";
+            }
+        }
+        if (res != null && !retainForVariants) { res.Dispose(); }
+
+        if (this.chatMsgs != null) {
+            if (pendingIdx >= 0 && pendingIdx < this.chatMsgs.Count) {
+                this.chatMsgs[pendingIdx] = ChatMessage.Create("assistant", reply);
+            } else {
+                this.chatMsgs.Add(ChatMessage.Create("assistant", reply));
+            }
+        }
+        if (this.chatView != null) { this.chatView.Invalidate(); }
+        if (this.onMutated != null) { this.onMutated(); }
+        App host = this.HostApp();
+        if (host != null) { host.RequestRedraw(); }
+    }
+
+    void OnSendPrompt() {
+        if (this.aiPromptInput == null) { return; }
+        string txt = this.aiPromptInput.Text.Get();
+        if (txt == null || txt == "") { return; }
+        this.aiPromptInput.Text = "";
+        this.SendAiCommand(txt);
+    }
+
+    public void SendAiCommand(string prompt) {
+        if (prompt == null || prompt.Trim() == "") { return; }
+        if (this.aiBusy) {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "AI 正在处理上一条修图指令，可点击「停止」中止或稍候..."));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            return;
+        }
+        this.chatMsgs.Add(ChatMessage.Create("user", prompt));
+
+        if (!PsAiService.IsChatConfigured(this.config)) {
+            string tip = this.config.aiMode == "official"
+                ? "当前处于官方账号模式但尚未登录，请点击「配置」登录官方账号。"
+                : "当前未配置自定义 API Key（本地模型如 Ollama 请填写 http://127.0.0.1:11434/v1），请点击「配置」完善。";
+            this.chatMsgs.Add(ChatMessage.Create("assistant", tip));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            if (this.onMutated != null) { this.onMutated(); }
+            return;
+        }
+
+        PsAppConfig cfgSnap = this.config != null ? this.config.Clone() : new PsAppConfig();
+        PsCancelToken tok = new PsCancelToken();
+        this.activeCancel = tok;
+        this.aiBusy = true;
+        if (this.cancelBtn != null) { this.cancelBtn.SetShown(true); }
+        int pendingIdx = this.chatMsgs.Count;
+        this.chatMsgs.Add(ChatMessage.Create("assistant", "正在规划并调用 Zan Photo AI 修图工具..."));
+        if (this.chatView != null) { this.chatView.Invalidate(); }
+        if (this.aiModeBadge != null) { this.aiModeBadge.Text = "AI 思考中..."; }
+        App host = this.HostApp();
+        if (host != null) { host.RequestRedraw(); }
+
+        PsTileDocument doc = this.canvas != null ? this.canvas.doc : null;
+        string sysPrompt = PsAiService.BuildSystemPrompt(doc, this.state);
+        this.CaptureRequestState(doc);
+        this.RunAiWorkerAsync(cfgSnap, prompt, sysPrompt, tok, doc, pendingIdx);
+    }
+
+    async void RunAiWorkerAsync(
+        PsAppConfig cfgSnap, string prompt, string sysPrompt, PsCancelToken tok, PsTileDocument targetDoc, int pendingIdx) {
+        App host = this.HostApp();
+        PsAiRunResult res = await PsAiService.RunPromptWithHistoryAsync(
+            cfgSnap, this.conversation, prompt, sysPrompt, tok);
+        if (host != null) {
+            host.Post(() => { this.ApplyAiRunResult(res, targetDoc, pendingIdx); }, "PsAiPanel.ApplyAi");
+        }
+    }
+
+    void ApplyAiRunResult(PsAiRunResult res, PsTileDocument targetDoc, int pendingIdx) {
+        if (!this.alive) { return; }
+        bool cancelled = this.activeCancel != null && this.activeCancel.IsCancelled();
+        bool stateMatches = this.canvas != null && this.canvas.doc == targetDoc && !this.canvas.HasPendingEdit() && this.RequestStateMatches(targetDoc);
+        this.ClearRequestState();
+        this.aiBusy = false;
+        this.activeCancel = null;
+        this.RefreshStatusBadge();
+
+        string msgText = "";
+        if (cancelled || (res != null && res.cancelled)) {
+            msgText = "已中止本次 AI 修图指令。";
+        } else if (res == null || !res.ok) {
+            string err = (res != null && res.errorText != "") ? res.errorText : "AI 请求失败";
+            msgText = "AI 执行失败：" + err;
+        } else if (targetDoc == null || this.canvas == null || this.canvas.doc != targetDoc) {
+            msgText = "原文档标签已切换或关闭，已取消应用 AI 修图操作。";
+        } else if (!stateMatches) {
+            msgText = "文档或选区已修改，未应用过期 AI 操作。";
+        } else {
+            this.canvas.ClearLayerPreview(false);
+            if (this.state != null) {
+                this.state.transformPending = false;
+                this.state.cropPending = false;
+            }
+            int applied = PsAiService.ApplyOpsToDocument(targetDoc, this.state, res.ops);
+            if (applied > 0) {
+                this.canvas.MarkSelectionDirty();
+                this.canvas.CompositeRefresh();
+            }
+            string noteBlock = "";
+            if (res.toolNotes != null && res.toolNotes.Count > 0) {
+                noteBlock = "已执行 " + Convert.ToString(res.toolNotes.Count) + " 步修图：\n";
+                for (int i = 0; i < res.toolNotes.Count; i = i + 1) {
+                    noteBlock = noteBlock + "• " + res.toolNotes[i] + "\n";
+                }
+            }
+            string reply = (res.replyText != null && res.replyText != "") ? res.replyText : "操作已完成并记入历史栈。";
+            msgText = noteBlock + reply;
+        }
+
+        if (this.chatMsgs != null) {
+            if (pendingIdx >= 0 && pendingIdx < this.chatMsgs.Count) {
+                this.chatMsgs[pendingIdx] = ChatMessage.Create("assistant", msgText);
+            } else {
+                this.chatMsgs.Add(ChatMessage.Create("assistant", msgText));
+            }
+        }
+        if (this.chatView != null) { this.chatView.Invalidate(); }
+        if (this.onMutated != null) { this.onMutated(); }
+        App host = this.HostApp();
+        if (host != null) { host.RequestRedraw(); }
+    }
+
+    public void DisposeResources() {
+        this.alive = false;
+        if (this.activeCancel != null) {
+            this.activeCancel.Cancel();
+            this.activeCancel = null;
+        }
+        this.ClearLastGenResult();
+        this.ClearRequestState();
+        if (this.aiPromptInput != null && this.aiPromptInput.Submit != null) {
+            this.aiPromptInput.Submit.Clear();
+            this.aiPromptInput = null;
+        }
+        PsUiCleanup.DetachControlTree(this.root);
+        this.onMutated = null;
+        this.onOpenSettings = null;
+        this.canvas = null;
+        this.state = null;
+        this.config = null;
+        this.chatView = null;
+        this.chatMsgs = null;
+        this.conversation = null;
+        this.root = null;
+    }
+}

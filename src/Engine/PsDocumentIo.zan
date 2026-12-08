@@ -47,8 +47,206 @@ public class PsDocumentIo {
         return doc;
     }
 
+    public static PsTileDocument NewBlankDocument(int w, int h, int bgArgb, int tileSize, int maxHistory) {
+        PsTileDocument doc = new PsTileDocument(w, h, tileSize, maxHistory);
+        PsTileLayer bg = doc.ActiveLayer();
+        if (bg != null) {
+            bg.name = "背景";
+            bg.FillAll(bgArgb);
+        }
+        while (doc.history.Count > 0) {
+            doc.history[0].Dispose();
+            doc.history.RemoveAt(0);
+        }
+        doc.historyIndex = -1;
+        doc.CommitHistory("新建画布 " + Convert.ToString(w) + "×" + Convert.ToString(h), false);
+        return doc;
+    }
+
+    static int LerpColor(int c0, int c1, int t, int maxT) {
+        if (maxT <= 0) { return c0; }
+        if (t <= 0) { return c0; }
+        if (t >= maxT) { return c1; }
+        int a0 = (c0 >> 24) & 255; int r0 = (c0 >> 16) & 255; int g0 = (c0 >> 8) & 255; int b0 = c0 & 255;
+        int a1 = (c1 >> 24) & 255; int r1 = (c1 >> 16) & 255; int g1 = (c1 >> 8) & 255; int b1 = c1 & 255;
+        int a = a0 + (a1 - a0) * t / maxT;
+        int r = r0 + (r1 - r0) * t / maxT;
+        int g = g0 + (g1 - g0) * t / maxT;
+        int b = b0 + (b1 - b0) * t / maxT;
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    static int MountainHeight(int x, int w, int baseY, int amp, int phase) {
+        int safeW = Math.Max(320, w);
+        int p1 = ((x * 540 / safeW + phase * 67) % 360);
+        int p2 = ((x * 1080 / safeW + phase * 131) % 360);
+        int t1 = p1 < 180 ? p1 : (360 - p1); // 0..180
+        int t2 = p2 < 180 ? p2 : (360 - p2); // 0..180
+        int h1 = t1 * amp / 180;
+        int h2 = t2 * (amp * 35 / 100) / 180;
+        return baseY - h1 - h2;
+    }
+
+    // 工作室默认演示合成作品：暮色山湖与太阳剪影（4 个真实分层，适合抠图/魔棒/滤镜/AI 生成演示）。
+    public static PsTileDocument NewStudioArtworkDocument(int w, int h, int tileSize, int maxHistory) {
+        PsTileDocument doc = new PsTileDocument(w, h, tileSize, maxHistory);
+        int horizonY = h * 64 / 100;
+
+        // 图层 0：暮色天空渐变 + 湖面倒影底色
+        PsTileLayer skyLayer = doc.ActiveLayer();
+        if (skyLayer != null) {
+            skyLayer.name = "暮色天空与湖面";
+            ImageBuffer sky = new ImageBuffer(w, h);
+            Span<int> px = new Span<int>(sky.Pixels, w * h);
+            int cTop = unchecked((int)0xFF0E162B);
+            int cMid = unchecked((int)0xFF2B3B6B);
+            int cHor = unchecked((int)0xFFD97254);
+            int cGold = unchecked((int)0xFFF5B774);
+            int cLakeTop = unchecked((int)0xFF3E3554);
+            int cLakeBot = unchecked((int)0xFF111829);
+            for (int y = 0; y < h; y = y + 1) {
+                int col = 0;
+                if (y < horizonY) {
+                    int midY = horizonY * 58 / 100;
+                    int horY = horizonY * 88 / 100;
+                    if (y < midY) {
+                        col = PsDocumentIo.LerpColor(cTop, cMid, y, midY);
+                    } else if (y < horY) {
+                        col = PsDocumentIo.LerpColor(cMid, cHor, y - midY, horY - midY);
+                    } else {
+                        col = PsDocumentIo.LerpColor(cHor, cGold, y - horY, horizonY - horY);
+                    }
+                } else {
+                    col = PsDocumentIo.LerpColor(cLakeTop, cLakeBot, y - horizonY, Math.Max(1, h - horizonY));
+                }
+                int row = y * w;
+                for (int x = 0; x < w; x = x + 1) {
+                    px[row + x] = col;
+                }
+            }
+            doc.CommitLayerFromBuffer(skyLayer, sky.Pixels);
+            sky.Dispose();
+        }
+
+        // 图层 1：暖阳与湖面光斑
+        doc.AddLayer("落日与水影");
+        PsTileLayer sunLayer = doc.ActiveLayer();
+        if (sunLayer != null) {
+            ImageBuffer sunBuf = new ImageBuffer(w, h);
+            sunBuf.Clear(0x00000000);
+            Span<int> px = new Span<int>(sunBuf.Pixels, w * h);
+            int sx = w * 54 / 100;
+            int sy = horizonY - Math.Max(46, h / 11);
+            int rCore = Math.Max(34, h / 14);
+            int rGlow = rCore * 3;
+            int y0 = Math.Max(0, sy - rGlow);
+            int y1 = Math.Min(horizonY, sy + rGlow);
+            int x0 = Math.Max(0, sx - rGlow);
+            int x1 = Math.Min(w - 1, sx + rGlow);
+            for (int y = y0; y < y1; y = y + 1) {
+                int dy = y - sy;
+                int row = y * w;
+                for (int x = x0; x <= x1; x = x + 1) {
+                    int dx = x - sx;
+                    int d2 = dx * dx + dy * dy;
+                    if (d2 <= rCore * rCore) {
+                        px[row + x] = unchecked((int)0xFFFFE19C);
+                    } else if (d2 <= rGlow * rGlow) {
+                        int d = (int)Math.Sqrt(d2);
+                        int a = (rGlow - d) * 140 / (rGlow - rCore);
+                        if (a > 0) {
+                            px[row + x] = (a << 24) | 0x00FF944D;
+                        }
+                    }
+                }
+            }
+            // 水面金色碎影
+            for (int y = horizonY + 4; y < h - 20; y = y + 6) {
+                int distY = y - horizonY;
+                int halfW = Math.Max(8, rCore - distY / 5);
+                if (halfW <= 0) { continue; }
+                int shimmer = ((y * 13) % 19) - 9;
+                int rx0 = Math.Max(0, sx - halfW + shimmer);
+                int rx1 = Math.Min(w - 1, sx + halfW + shimmer);
+                int alpha = Math.Max(24, 175 - distY * 140 / Math.Max(1, h - horizonY));
+                int col = (alpha << 24) | 0x00F6BD70;
+                int row = y * w;
+                for (int x = rx0; x <= rx1; x = x + 1) {
+                    px[row + x] = col;
+                }
+                if (y + 1 < h) {
+                    int row2 = (y + 1) * w;
+                    for (int x = rx0 + 2; x <= rx1 - 2; x = x + 1) {
+                        px[row2 + x] = col;
+                    }
+                }
+            }
+            doc.CommitLayerFromBuffer(sunLayer, sunBuf.Pixels);
+            sunBuf.Dispose();
+        }
+
+        // 图层 2：远山与近景剪影
+        doc.AddLayer("层峦剪影");
+        PsTileLayer mtnLayer = doc.ActiveLayer();
+        if (mtnLayer != null) {
+            ImageBuffer mtn = new ImageBuffer(w, h);
+            mtn.Clear(0x00000000);
+            Span<int> px = new Span<int>(mtn.Pixels, w * h);
+            int farBase = horizonY - h / 18;
+            int nearBase = horizonY + 2;
+            for (int x = 0; x < w; x = x + 1) {
+                int yFar = PsDocumentIo.MountainHeight(x, w, farBase, h / 6, 1);
+                if (yFar < 0) { yFar = 0; }
+                for (int y = yFar; y < horizonY; y = y + 1) {
+                    px[y * w + x] = unchecked((int)0xFF283352);
+                }
+                int yNear = PsDocumentIo.MountainHeight(x, w, nearBase, h / 9, 4);
+                if (yNear < 0) { yNear = 0; }
+                for (int y = yNear; y < horizonY; y = y + 1) {
+                    px[y * w + x] = unchecked((int)0xFF151C2E);
+                }
+            }
+            doc.CommitLayerFromBuffer(mtnLayer, mtn.Pixels);
+            mtn.Dispose();
+        }
+
+        // 图层 3：前景灯塔/几何主体（便于智能抠图/魔棒/画笔局部修饰）
+        doc.AddLayer("前景主体");
+        PsTileLayer subLayer = doc.ActiveLayer();
+        if (subLayer != null) {
+            ImageBuffer sub = new ImageBuffer(w, h);
+            sub.Clear(0x00000000);
+            int towerW = Math.Max(46, w / 22);
+            int towerH = Math.Max(140, h / 4);
+            int tx = w * 26 / 100;
+            int ty = horizonY - towerH + 14;
+            sub.FillRect(tx - towerW, horizonY - 18, towerW * 3, 28, unchecked((int)0xFF121826));
+            sub.FillRect(tx, ty, towerW, towerH, unchecked((int)0xFF1E293B));
+            sub.FillRect(tx + 4, ty + 4, towerW / 3, towerH - 8, unchecked((int)0xFF334155));
+            // 暖色灯窗
+            int winW = Math.Max(16, towerW - 14);
+            sub.FillRect(tx + (towerW - winW) / 2, ty + 14, winW, 24, unchecked((int)0xFFFDE68A));
+            sub.FillRect(tx - 6, ty - 10, towerW + 12, 12, unchecked((int)0xFF0F172A));
+            doc.CommitLayerFromBuffer(subLayer, sub.Pixels);
+            sub.Dispose();
+        }
+
+        while (doc.history.Count > 0) {
+            doc.history[0].Dispose();
+            doc.history.RemoveAt(0);
+        }
+        doc.historyIndex = -1;
+        doc.CommitHistory("打开示例工程 未命名-1.zps", false);
+        return doc;
+    }
+
     public static PsTileDocument ImportImageAsDocument(string path, int tileSize, int maxHistory) {
         if (path == null || path == "") { return null; }
+        string ext = Path.GetExtension(path);
+        string lower = ext != null ? ext.ToLower() : "";
+        if (lower == ".zps") { return ZpsCodec.Load(path, maxHistory); }
+        if (lower == ".psd") { return PsdCodec.Load(path, tileSize, maxHistory); }
+
         ImageBuffer img = ImageBuffer.FromFile(path);
         if (img == null || img.IsEmpty) {
             if (img != null) { img.Dispose(); }
@@ -73,12 +271,27 @@ public class PsDocumentIo {
 
     public static bool ExportComposite(PsTileDocument doc, string path, int quality) {
         if (doc == null || path == null || path == "") { return false; }
+        string ext = Path.GetExtension(path);
+        string lower = ext != null ? ext.ToLower() : "";
+        if (lower == ".psd") {
+            return PsdCodec.Save(doc, path);
+        }
+        if (lower == ".zps") {
+            return ZpsCodec.Save(doc, path);
+        }
         ImageBuffer buf = new ImageBuffer(doc.width, doc.height);
         if (buf.IsEmpty) {
             buf.Dispose();
             return false;
         }
         doc.CompositeToBuffer(buf.Pixels);
+        if (lower == ".png") {
+            byte[] png = PsNativeKernel.EncodePngToBytes(buf.Pixels, doc.width, doc.height);
+            buf.Dispose();
+            if (png == null || png.Length <= 0) { return false; }
+            File.WriteAllBytes(path, png);
+            return true;
+        }
         bool ok = buf.Save(path, quality);
         buf.Dispose();
         return ok;

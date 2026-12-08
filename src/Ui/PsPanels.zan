@@ -1,9 +1,7 @@
 using System;
-using System.Collections.Generic;
 using Gui;
 using Gui.Component;
 using Gui.Widget;
-using ZanPS.AiBridge;
 using ZanPS.Config;
 using ZanPS.Engine;
 
@@ -11,897 +9,148 @@ namespace ZanPS.Ui;
 
 public delegate void PsVoidCb();
 
-// 右侧停靠面板集合（图层面板、AI 创作助手、颜色与历史记录）及账号/模型配置弹窗。
+// 弱引用回调中继：避免 PsRightPanels 与子面板之间因绑定实例方法产生 ARC 强引用环。
+class PsPanelRelay {
+    weak PsRightPanels owner;
+    int kind; // 0 = OnPanelMutated, 1 = OpenSettings, 2 = OnConfigSaved, 3 = HandleVisualPropsChanged
+
+    public PsPanelRelay(PsRightPanels owner, int kind) {
+        this.owner = owner;
+        this.kind = kind;
+    }
+
+    public void Invoke() {
+        PsRightPanels p = this.owner;
+        if (p == null) { return; }
+        if (this.kind == 0) { p.HandlePanelMutated(); }
+        else if (this.kind == 1) { p.OpenSettings(); }
+        else if (this.kind == 2) { p.HandleConfigSaved(); }
+        else if (this.kind == 3) { p.HandleVisualPropsChanged(); }
+    }
+}
+
+// 右侧停靠面板门面：协调图层、调整、颜色与历史、AI 助手及配置弹窗 5 个独立子模块。
 public class PsRightPanels {
-    public PsEditorState state;
-    public PsAppConfig config;
-    public PsCanvasControl canvas;
+    public PsLayersPanel layersPanel;
+    public PsAdjustmentsPanel adjustPanel;
+    public PsColorHistoryPanel colorHistoryPanel;
+    public PsAiPanel aiPanel;
+    public PsSettingsModal settingsModalCtrl;
+    public PsImageSizeModal imageSizeModalCtrl;
     public PsVoidCb onRefreshAll;
 
-    // 图层面板控件
-    public Panel layersRoot;
-    public SelectBox blendModeBox;
-    public Slider opacitySlider;
-    public Label opacityValLabel;
-    public ScrollColumn layerListCol;
-    private bool syncingLayerUi;
-
-    // AI 助手面板控件
-    public Panel aiRoot;
-    public Label aiModeBadge;
-    public ChatView chatView;
-    public List<ChatMessage> chatMsgs;
-    public Input aiPromptInput;
-    private bool aiBusy;
-    private bool authBusy;
-    private bool alive;
-
-    // 颜色与历史面板控件
-    public Panel colorRoot;
-    public ColorPicker colorPicker;
-    public ScrollColumn historyCol;
-
-    // 设置弹窗
-    public Modal settingsModal;
-    public SelectBox modeSelect;
-    public Input officialAuthEndpointIn;
-    public Input officialEmailIn;
-    public Input officialPasswordIn;
-    public Input officialTokenIn;
-    public Input officialChatModelIn;
-    public Input officialImageModelIn;
-    public Input customChatEndpointIn;
-    public Input customChatKeyIn;
-    public Input customChatModelIn;
-    public Input customImageEndpointIn;
-    public Input customImageKeyIn;
-    public Input customImageModelIn;
-    public Label settingsFeedback;
-
     public PsRightPanels(PsEditorState state, PsAppConfig config, PsCanvasControl canvas, PsVoidCb onRefreshAll) {
-        this.state = state;
-        this.config = config;
-        this.canvas = canvas;
         this.onRefreshAll = onRefreshAll;
-        this.chatMsgs = new List<ChatMessage>();
-        this.syncingLayerUi = false;
-        this.aiBusy = false;
-        this.authBusy = false;
-        this.alive = true;
+        PsPanelRelay mutatedRelay = new PsPanelRelay(this, 0);
+        PsPanelRelay settingsRelay = new PsPanelRelay(this, 1);
+        PsPanelRelay savedRelay = new PsPanelRelay(this, 2);
+        PsPanelRelay visualRelay = new PsPanelRelay(this, 3);
+
+        this.layersPanel = new PsLayersPanel(canvas, mutatedRelay.Invoke);
+        this.layersPanel.onVisualPropsChanged = visualRelay.Invoke;
+        this.adjustPanel = new PsAdjustmentsPanel(canvas, mutatedRelay.Invoke);
+        this.colorHistoryPanel = new PsColorHistoryPanel(state, canvas, mutatedRelay.Invoke);
+        this.aiPanel = new PsAiPanel(state, config, canvas, mutatedRelay.Invoke, settingsRelay.Invoke);
+        this.settingsModalCtrl = new PsSettingsModal(config, savedRelay.Invoke);
+        this.imageSizeModalCtrl = new PsImageSizeModal(canvas, mutatedRelay.Invoke);
     }
 
-    private App HostApp() {
-        if (this.aiRoot != null) {
-            App a = this.aiRoot.FindApp();
-            if (a != null) { return a; }
-        }
-        if (this.canvas != null) {
-            App a2 = this.canvas.FindApp();
-            if (a2 != null) { return a2; }
-        }
-        if (this.settingsModal != null) {
-            return this.settingsModal.FindApp();
-        }
-        return null;
+    public ColorPicker colorPicker {
+        get { return this.colorHistoryPanel != null ? this.colorHistoryPanel.colorPicker : null; }
     }
 
-    public Panel BuildLayersPanel() {
-        this.layersRoot = new Panel();
-        this.layersRoot.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;");
-
-        Control topRow = new Control("layer-top-row");
-        topRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
-        this.blendModeBox = new SelectBox("混合模式");
-        this.blendModeBox.AddOption("正常 (Normal)");
-        this.blendModeBox.AddOption("正片叠底 (Multiply)");
-        this.blendModeBox.AddOption("滤色 (Screen)");
-        this.blendModeBox.AddOption("叠加 (Overlay)");
-        this.blendModeBox.AddOption("柔光 (Soft Light)");
-        this.blendModeBox.AddOption("变暗 (Darken)");
-        this.blendModeBox.AddOption("变亮 (Lighten)");
-        this.blendModeBox.SetProp("style", "flex:1;min-width:0;");
-        this.blendModeBox.Change.Add(this.OnLayerPropsChanged);
-        topRow.Add(this.blendModeBox);
-        this.layersRoot.Add(topRow);
-
-        Control opRow = new Control("layer-op-row");
-        opRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
-        Label opLbl = new Label { Text = "不透明度", Class = "secondary small" };
-        this.opacitySlider = new Slider(0, 100);
-        this.opacitySlider.Value = 100;
-        this.opacitySlider.SetProp("style", "flex:1;min-width:0;");
-        this.opacitySlider.Change.Add(this.OnLayerPropsChanged);
-        this.opacityValLabel = new Label { Text = "100%", Class = "small" };
-        opRow.Add(opLbl);
-        opRow.Add(this.opacitySlider);
-        opRow.Add(this.opacityValLabel);
-        this.layersRoot.Add(opRow);
-
-        this.layerListCol = new ScrollColumn();
-        this.layerListCol.SetProp("style", "flex:1;min-height:0;gap:4px;");
-        this.layersRoot.Add(this.layerListCol);
-
-        Control btnRow = new Control("layer-btn-row");
-        btnRow.SetProp("style", "display:flex;flex-direction:row;gap:4px;");
-        Button addBtn = new Button("+ 新建") { Class = "small secondary" };
-        addBtn.SetProp("style", "flex:1;");
-        addBtn.Click.Add(this.OnAddLayer);
-        Button dupBtn = new Button("复制") { Class = "small secondary" };
-        dupBtn.SetProp("style", "flex:1;");
-        dupBtn.Click.Add(this.OnDupLayer);
-        Button delBtn = new Button("删除") { Class = "small ghost" };
-        delBtn.SetProp("style", "flex:1;");
-        delBtn.Click.Add(this.OnDeleteLayer);
-        btnRow.Add(addBtn);
-        btnRow.Add(dupBtn);
-        btnRow.Add(delBtn);
-        this.layersRoot.Add(btnRow);
-
+    public void HandlePanelMutated() {
+        if (this.adjustPanel != null && this.adjustPanel.canvas != null && !this.adjustPanel.canvas.IsPreviewActive()) {
+            if (this.adjustPanel.HasNonDefaultControls()) {
+                this.adjustPanel.ResetSlidersOnly();
+            }
+        }
         this.RefreshLayers();
-        return this.layersRoot;
+        this.RefreshHistory();
+        this.RefreshHistogram();
+        this.RefreshColorReadout();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
     }
+
+    public void HandleVisualPropsChanged() {
+        this.RefreshHistogram();
+        this.RefreshColorReadout();
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public void ResetAdjustmentUi() {
+        if (this.adjustPanel != null) {
+            this.adjustPanel.ResetSlidersOnly();
+        }
+    }
+
+    public void RefreshHistogram() {
+        if (this.adjustPanel != null) { this.adjustPanel.RefreshHistogram(); }
+    }
+
+    public void RefreshColorReadout() {
+        if (this.colorHistoryPanel != null) { this.colorHistoryPanel.RefreshColorReadout(); }
+    }
+
+    public void HandleConfigSaved() {
+        if (this.aiPanel != null) { this.aiPanel.RefreshStatusBadge(); }
+        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    }
+
+    public Panel BuildLayersPanel() { return this.layersPanel.Build(); }
+    public Panel BuildAdjustmentsPanel() { return this.adjustPanel.Build(); }
+    public Panel BuildColorAndHistoryPanel() { return this.colorHistoryPanel.Build(); }
+    public Panel BuildAiPanel() { return this.aiPanel.Build(); }
+    public Modal BuildSettingsModal() { return this.settingsModalCtrl.Build(); }
+    public Modal BuildImageSizeModal() { return this.imageSizeModalCtrl.Build(); }
 
     public void RefreshLayers() {
-        if (this.layerListCol == null || this.canvas == null || this.canvas.doc == null) { return; }
-        PsTileDocument doc = this.canvas.doc;
-        this.layerListCol.RemoveAll();
-        for (int i = 0; i < doc.layers.Count; i = i + 1) {
-            PsTileLayer layer = doc.layers[i];
-            bool active = i == doc.activeLayerIndex;
-            Control row = new Control("layer-row");
-            string bg = active ? "background:var(--primary-subtle,#1e3a5f);" : "background:var(--bg-secondary,#262626);";
-            row.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;padding:6px 8px;border-radius:4px;" + bg);
-            string visText = layer.visible ? "眼" : "隐";
-            Button eyeBtn = new Button(visText) { Class = "tiny ghost" };
-            eyeBtn.SetProp("style", "flex-shrink:0;min-width:28px;padding:0;");
-            PsLayerRowAction eyeAct = new PsLayerRowAction(this, i, true);
-            eyeBtn.Click.Add(eyeAct.Invoke);
-
-            string tag = active ? "● " : "";
-            Button selBtn = new Button(tag + layer.name) { Class = "tiny ghost" };
-            selBtn.SetProp("style", "flex:1;min-width:0;justify-content:flex-start;");
-            PsLayerRowAction selAct = new PsLayerRowAction(this, i, false);
-            selBtn.Click.Add(selAct.Invoke);
-
-            Label opBadge = new Label { Text = Convert.ToString(layer.opacity) + "%", Class = "secondary small" };
-            opBadge.SetProp("style", "flex-shrink:0;");
-
-            row.Add(eyeBtn);
-            row.Add(selBtn);
-            row.Add(opBadge);
-            this.layerListCol.Add(row);
-        }
-        PsTileLayer cur = doc.ActiveLayer();
-        if (cur != null) {
-            this.syncingLayerUi = true;
-            if (this.opacitySlider != null) { this.opacitySlider.Value = cur.opacity; }
-            if (this.opacityValLabel != null) { this.opacityValLabel.Text = Convert.ToString(cur.opacity) + "%"; }
-            if (this.blendModeBox != null) {
-                this.blendModeBox.SelectedIndex = cur.blendMode;
-            }
-            this.syncingLayerUi = false;
-        }
-    }
-
-    void OnLayerPropsChanged() {
-        if (this.syncingLayerUi || this.canvas == null || this.canvas.doc == null) { return; }
-        PsTileLayer cur = this.canvas.doc.ActiveLayer();
-        if (cur == null) { return; }
-        if (this.opacitySlider != null) {
-            cur.opacity = this.opacitySlider.Value.Get();
-        }
-        if (this.blendModeBox != null && this.blendModeBox.SelectedText() != null && this.blendModeBox.SelectedText() != "") {
-            cur.blendMode = PsBlendMode.FromLabel(this.blendModeBox.SelectedText());
-        }
-        this.canvas.CompositeRefresh();
-        this.RefreshLayers();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-    }
-
-    public void SelectLayer(int idx) {
-        if (this.canvas == null || this.canvas.doc == null) { return; }
-        if (idx < 0 || idx >= this.canvas.doc.layers.Count) { return; }
-        this.canvas.doc.activeLayerIndex = idx;
-        this.RefreshLayers();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-    }
-
-    public void ToggleLayerVis(int idx) {
-        if (this.canvas == null || this.canvas.doc == null) { return; }
-        if (idx < 0 || idx >= this.canvas.doc.layers.Count) { return; }
-        this.canvas.doc.layers[idx].visible = !this.canvas.doc.layers[idx].visible;
-        this.canvas.CompositeRefresh();
-        this.RefreshLayers();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-    }
-
-    void OnAddLayer() {
-        if (this.canvas == null || this.canvas.doc == null) { return; }
-        int n = this.canvas.doc.layers.Count + 1;
-        this.canvas.doc.AddLayer("图层 " + Convert.ToString(n));
-        this.canvas.CompositeRefresh();
-        this.RefreshLayers();
-        this.RefreshHistory();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-    }
-
-    void OnDupLayer() {
-        if (this.canvas == null || this.canvas.doc == null) { return; }
-        if (this.canvas.doc.DuplicateActiveLayer()) {
-            this.canvas.CompositeRefresh();
-            this.RefreshLayers();
-            this.RefreshHistory();
-            if (this.onRefreshAll != null) { this.onRefreshAll(); }
-        }
-    }
-
-    void OnDeleteLayer() {
-        if (this.canvas == null || this.canvas.doc == null) { return; }
-        if (this.canvas.doc.DeleteActiveLayer()) {
-            this.canvas.CompositeRefresh();
-            this.RefreshLayers();
-            this.RefreshHistory();
-            if (this.onRefreshAll != null) { this.onRefreshAll(); }
-        }
-    }
-
-    public Panel BuildAiPanel() {
-        this.aiRoot = new Panel();
-        this.aiRoot.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;");
-
-        Control hdr = new Control("ai-header");
-        hdr.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
-        this.aiModeBadge = new Label { Text = this.config.ActiveStatusLabel(), Class = "secondary small" };
-        this.aiModeBadge.SetProp("style", "flex:1;min-width:0;");
-        Button cfgBtn = new Button("账号/配置") { Class = "tiny secondary" };
-        cfgBtn.SetProp("style", "flex-shrink:0;");
-        cfgBtn.Click.Add(this.OpenSettings);
-        hdr.Add(this.aiModeBadge);
-        hdr.Add(cfgBtn);
-        this.aiRoot.Add(hdr);
-
-        this.chatMsgs.Add(ChatMessage.Create("assistant",
-            "ZanPS AI 就绪：\n1.一键抠图去背景\n2.暖色调质感润色\n3.选区生成式填充"));
-        this.chatView = new ChatView();
-        this.chatView.WithStyle(ChatStyle.Bubble());
-        this.chatView.WithBubbleWidth(920);
-        this.chatView.Bind(this.chatMsgs);
-        this.chatView.SetProp("style", "flex:1;min-height:160px;");
-        this.aiRoot.Add(this.chatView);
-
-        Control quickRow = new Control("ai-quick-row");
-        quickRow.SetProp("style", "display:flex;flex-direction:row;flex-wrap:wrap;gap:4px;");
-        Button q1 = new Button("去背景") { Class = "tiny secondary" };
-        q1.Click.Add(this.OnQuickCutout);
-        Button q2 = new Button("暖色调") { Class = "tiny secondary" };
-        q2.Click.Add(this.OnQuickWarm);
-        Button q3 = new Button("生成填充") { Class = "tiny primary" };
-        q3.Click.Add(this.OnQuickGenFill);
-        quickRow.Add(q1);
-        quickRow.Add(q2);
-        quickRow.Add(q3);
-        this.aiRoot.Add(quickRow);
-
-        Control inputRow = new Control("ai-input-row");
-        inputRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:8px;");
-        this.aiPromptInput = new Input("描述修改或生成内容...");
-        this.aiPromptInput.SetProp("style", "flex:1;min-width:0;");
-        this.aiPromptInput.Submit.Add(this.OnSendPrompt);
-        Button sendBtn = new Button("执行") { Class = "small primary" };
-        sendBtn.SetProp("style", "flex-shrink:0;min-width:52px;");
-        sendBtn.Click.Add(this.OnSendPrompt);
-        inputRow.Add(this.aiPromptInput);
-        inputRow.Add(sendBtn);
-        this.aiRoot.Add(inputRow);
-
-        return this.aiRoot;
-    }
-
-    void OnQuickCutout() { this.RunContextualImageAction("ai_cutout", ""); }
-    void OnQuickWarm() {
-        if (this.canvas != null && this.canvas.doc != null) {
-            this.canvas.doc.ApplyColorAdjustActiveLayer(4, 8, 12, 26);
-            this.canvas.CompositeRefresh();
-            this.RefreshHistory();
-            this.chatMsgs.Add(ChatMessage.Create("user", "暖色调润色"));
-            this.chatMsgs.Add(ChatMessage.Create("assistant", "已通过 zanps_core 像素内核对当前图层（及选区）应用暖色调润色，并记入 Undo 历史。"));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-            if (this.onRefreshAll != null) { this.onRefreshAll(); }
-            return;
-        }
-        this.SendAiCommand("整体微调暖色调并增加柔和对比度");
-    }
-    void OnQuickGenFill() {
-        if (this.state.hasSelection) {
-            this.RunContextualImageAction("gen_fill", "自然补全选区内容，保持周围光影、纹理与透视一致");
-        } else {
-            this.chatMsgs.Add(ChatMessage.Create("assistant", "请先使用矩形选框 (M) 或魔棒 (W) 框选区域，底部选区悬浮条将自动弹出以输入生成式填充提示词。"));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-        }
-    }
-
-    public void RunContextualImageAction(string actionKind, string prompt) {
-        if (this.canvas == null || this.canvas.doc == null) { return; }
-        if (this.aiBusy) {
-            this.chatMsgs.Add(ChatMessage.Create("assistant", "AI 正在处理上一个任务，请稍候..."));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-            return;
-        }
-
-        string userLabel = actionKind == "ai_erase"
-            ? "✦ AI 智能消除选区物体"
-            : (actionKind == "ai_cutout"
-                ? "✦ 智能抠图去背景"
-                : ("✦ 生成式填充：" + (prompt != null && prompt.Trim() != "" ? prompt.Trim() : "自动补全")));
-        this.chatMsgs.Add(ChatMessage.Create("user", userLabel));
-
-        // 离线 / 未配图像端点时，智能抠图自动走本地边缘背景剥离算法
-        if (actionKind == "ai_cutout" && !PsImageGenService.IsImageConfigured(this.config)) {
-            int kept = this.canvas.doc.CutoutSubjectToNewLayer("智能抠图", 32);
-            this.canvas.CompositeRefresh();
-            this.RefreshLayers();
-            this.RefreshHistory();
-            string okMsg = kept > 0
-                ? "已完成本地智能主体抠图（保留 " + Convert.ToString(kept) + " 个前景像素）并输出至新图层，可随时 Ctrl+Z 撤销。"
-                : "当前图层无可保留的非透明主体像素。";
-            this.chatMsgs.Add(ChatMessage.Create("assistant", okMsg));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-            if (this.onRefreshAll != null) { this.onRefreshAll(); }
-            return;
-        }
-
-        if (!PsImageGenService.IsImageConfigured(this.config)) {
-            this.chatMsgs.Add(ChatMessage.Create("assistant", "尚未配置图像生成/重绘端点或登录官方账号，请点击「账号/配置」完成设置。"));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-            if (this.onRefreshAll != null) { this.onRefreshAll(); }
-            return;
-        }
-
-        if (actionKind == "gen_fill" && (prompt == null || prompt.Trim() == "")) {
-            this.chatMsgs.Add(ChatMessage.Create("assistant", "请在选区悬浮条或对话框中输入生成式填充描述词。"));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-            return;
-        }
-
-        PsImageEditPayload payload = PsImageGenService.CaptureSelectionPayload(this.canvas.doc);
-        this.aiBusy = true;
-        int pendingIdx = this.chatMsgs.Count;
-        this.chatMsgs.Add(ChatMessage.Create("assistant", "正在调用图像生成/重绘服务处理选区..."));
-        if (this.chatView != null) { this.chatView.Invalidate(); }
-        if (this.aiModeBadge != null) { this.aiModeBadge.Text = "AI 绘图中..."; }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
-
-        this.RunImageWorkerAsync(actionKind, prompt, payload, pendingIdx);
-    }
-
-    async void RunImageWorkerAsync(string actionKind, string prompt, PsImageEditPayload payload, int pendingIdx) {
-        App host = this.HostApp();
-        PsImageGenResult res = await PsImageGenService.RunImageActionAsync(this.config, actionKind, prompt, payload);
-        if (host != null) {
-            host.Post(() => { this.ApplyImageGenResult(res, pendingIdx); }, "PsRightPanels.ApplyImageGen");
-        } else {
-            res.Dispose();
-        }
-    }
-
-    void ApplyImageGenResult(PsImageGenResult res, int pendingIdx) {
-        if (!this.alive) {
-            if (res != null) { res.Dispose(); }
-            return;
-        }
-        this.aiBusy = false;
-        if (this.aiModeBadge != null && this.config != null) {
-            this.aiModeBadge.Text = this.config.ActiveStatusLabel();
-        }
-
-        string reply = "";
-        if (res == null || !res.ok || res.resultImage == null || res.resultImage.IsEmpty) {
-            string err = (res != null && res.errorText != "") ? res.errorText : "图像生成返回空结果";
-            reply = "图像生成失败：" + err;
-        } else if (this.canvas != null && this.canvas.doc != null) {
-            this.canvas.doc.PasteGeneratedRegionAsNewLayer(
-                res.layerName, res.historyTitle,
-                res.resultImage.Pixels, res.resultImage.Width, res.resultImage.Height,
-                res.boxX, res.boxY, res.boxW, res.boxH, res.useSelectionMask, true);
-            this.canvas.CompositeRefresh();
-            reply = "已将结果合成至新图层「" + res.layerName + "」（选区羽化融合，已记入 AI 历史记录）。";
-        }
-        if (res != null) { res.Dispose(); }
-
-        if (this.chatMsgs != null) {
-            if (pendingIdx >= 0 && pendingIdx < this.chatMsgs.Count) {
-                this.chatMsgs[pendingIdx] = ChatMessage.Create("assistant", reply);
-            } else {
-                this.chatMsgs.Add(ChatMessage.Create("assistant", reply));
-            }
-        }
-        if (this.chatView != null) { this.chatView.Invalidate(); }
-        this.RefreshLayers();
-        this.RefreshHistory();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
-    }
-
-    void OnSendPrompt() {
-        if (this.aiPromptInput == null) { return; }
-        string txt = this.aiPromptInput.Text.Get();
-        if (txt == null || txt == "") { return; }
-        this.aiPromptInput.Text = "";
-        this.SendAiCommand(txt);
-    }
-
-    public void SendAiCommand(string prompt) {
-        if (prompt == null || prompt.Trim() == "") { return; }
-        if (this.aiBusy) {
-            this.chatMsgs.Add(ChatMessage.Create("assistant", "AI 正在处理上一条修图指令，请稍候..."));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-            return;
-        }
-        this.chatMsgs.Add(ChatMessage.Create("user", prompt));
-
-        if (!PsAiService.IsChatConfigured(this.config)) {
-            string tip = this.config.aiMode == "official"
-                ? "当前处于官方账号模式但尚未登录，请点击「账号/配置」登录官方账号。"
-                : "当前未配置自定义 API Key（本地模型如 Ollama 请填写 http://127.0.0.1:11434/v1），请点击「账号/配置」完善。";
-            this.chatMsgs.Add(ChatMessage.Create("assistant", tip));
-            if (this.chatView != null) { this.chatView.Invalidate(); }
-            if (this.onRefreshAll != null) { this.onRefreshAll(); }
-            return;
-        }
-
-        this.aiBusy = true;
-        int pendingIdx = this.chatMsgs.Count;
-        this.chatMsgs.Add(ChatMessage.Create("assistant", "正在规划并调用 ZanPS AI 修图工具..."));
-        if (this.chatView != null) { this.chatView.Invalidate(); }
-        if (this.aiModeBadge != null) {
-            this.aiModeBadge.Text = "AI 思考中...";
-        }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
-
-        PsTileDocument doc = this.canvas != null ? this.canvas.doc : null;
-        string sysPrompt = PsAiService.BuildSystemPrompt(doc, this.state);
-        this.RunAiWorkerAsync(prompt, sysPrompt, pendingIdx);
-    }
-
-    async void RunAiWorkerAsync(string prompt, string sysPrompt, int pendingIdx) {
-        App host = this.HostApp();
-        PsAiRunResult res = await PsAiService.RunPromptAsync(this.config, prompt, sysPrompt);
-        if (host != null) {
-            host.Post(() => { this.ApplyAiRunResult(res, pendingIdx); }, "PsRightPanels.ApplyAi");
-        }
-    }
-
-    void ApplyAiRunResult(PsAiRunResult res, int pendingIdx) {
-        if (!this.alive) { return; }
-        this.aiBusy = false;
-        if (this.aiModeBadge != null && this.config != null) {
-            this.aiModeBadge.Text = this.config.ActiveStatusLabel();
-        }
-
-        string msgText = "";
-        if (res == null || !res.ok) {
-            string err = (res != null && res.errorText != "") ? res.errorText : "AI 请求失败";
-            msgText = "AI 执行失败：" + err;
-        } else {
-            PsTileDocument doc = this.canvas != null ? this.canvas.doc : null;
-            int applied = PsAiService.ApplyOpsToDocument(doc, this.state, res.ops);
-            if (applied > 0 && this.canvas != null) {
-                this.canvas.CompositeRefresh();
-            }
-            string noteBlock = "";
-            if (res.toolNotes != null && res.toolNotes.Count > 0) {
-                noteBlock = "已执行 " + Convert.ToString(res.toolNotes.Count) + " 步修图：\n";
-                for (int i = 0; i < res.toolNotes.Count; i = i + 1) {
-                    noteBlock = noteBlock + "• " + res.toolNotes[i] + "\n";
-                }
-            }
-            string reply = (res.replyText != null && res.replyText != "") ? res.replyText : "操作已完成并记入历史栈。";
-            msgText = noteBlock + reply;
-        }
-
-        if (this.chatMsgs != null) {
-            if (pendingIdx >= 0 && pendingIdx < this.chatMsgs.Count) {
-                this.chatMsgs[pendingIdx] = ChatMessage.Create("assistant", msgText);
-            } else {
-                this.chatMsgs.Add(ChatMessage.Create("assistant", msgText));
-            }
-        }
-        if (this.chatView != null) { this.chatView.Invalidate(); }
-        this.RefreshLayers();
-        this.RefreshHistory();
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
-    }
-
-    public Panel BuildColorAndHistoryPanel() {
-        this.colorRoot = new Panel();
-        this.colorRoot.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;");
-
-        this.colorPicker = new ColorPicker();
-        this.colorPicker.SetColor(this.state.fgColor);
-        this.colorPicker.Change.Add(this.OnColorPicked);
-        this.colorRoot.Add(this.colorPicker);
-
-        Control colorBtns = new Control("color-btns");
-        colorBtns.SetProp("style", "display:flex;flex-direction:row;gap:8px;");
-        Button swapBtn = new Button("交换前景/背景 (X)") { Class = "tiny secondary" };
-        swapBtn.SetProp("style", "flex:1;");
-        swapBtn.Click.Add(this.OnSwapColor);
-        Button resetBtn = new Button("默认黑白 (D)") { Class = "tiny ghost" };
-        resetBtn.SetProp("style", "flex:1;");
-        resetBtn.Click.Add(this.OnResetColor);
-        colorBtns.Add(swapBtn);
-        colorBtns.Add(resetBtn);
-        this.colorRoot.Add(colorBtns);
-
-        Label hLbl = new Label { Text = "历史记录 (Undo 栈)", Class = "secondary small" };
-        this.colorRoot.Add(hLbl);
-
-        this.historyCol = new ScrollColumn();
-        this.historyCol.SetProp("style", "flex:1;min-height:0;gap:4px;");
-        this.colorRoot.Add(this.historyCol);
-
-        this.RefreshHistory();
-        return this.colorRoot;
-    }
-
-    void OnColorPicked() {
-        if (this.colorPicker != null) {
-            this.state.fgColor = this.colorPicker.Value.Get();
-            if (this.onRefreshAll != null) { this.onRefreshAll(); }
-        }
-    }
-
-    void OnSwapColor() {
-        this.state.SwapColors();
-        if (this.colorPicker != null) { this.colorPicker.SetColor(this.state.fgColor); }
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-    }
-
-    void OnResetColor() {
-        this.state.ResetColors();
-        if (this.colorPicker != null) { this.colorPicker.SetColor(this.state.fgColor); }
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+        if (this.layersPanel != null) { this.layersPanel.Refresh(); }
     }
 
     public void RefreshHistory() {
-        if (this.historyCol == null || this.canvas == null || this.canvas.doc == null) { return; }
-        PsTileDocument doc = this.canvas.doc;
-        this.historyCol.RemoveAll();
-        for (int i = doc.history.Count - 1; i >= 0; i = i - 1) {
-            PsDocSnapshot snap = doc.history[i];
-            string prefix = snap.isAi ? "✦ " : (i == doc.historyIndex ? "● " : "• ");
-            string cls = i == doc.historyIndex ? "tiny secondary" : "tiny ghost";
-            Button hb = new Button(prefix + snap.actionName) { Class = cls };
-            hb.SetProp("style", "justify-content:flex-start;");
-            PsHistoryRowAction hAct = new PsHistoryRowAction(this, i);
-            hb.Click.Add(hAct.Invoke);
-            this.historyCol.Add(hb);
-        }
-    }
-
-    public void JumpHistory(int idx) {
-        if (this.canvas != null) {
-            this.canvas.JumpToHistory(idx);
-        }
-    }
-
-    public Modal BuildSettingsModal() {
-        this.settingsModal = new Modal("账号登录与 AI 模型配置");
-        this.settingsModal.ModalWidth = 600;
-        this.settingsModal.ModalHeight = 0;
-        this.settingsModal.SetProp("style", "position:absolute;left:0;top:0;right:0;bottom:0;");
-        this.settingsModal.NoOverlapCheck();
-
-        Panel contentWrap = new Panel();
-        contentWrap.SetProp("style", "display:flex;flex-direction:column;gap:8px;");
-
-        ScrollColumn body = new ScrollColumn();
-        body.SetProp("style", "height:320px;min-height:0;gap:8px;padding:4px;");
-
-        Label modeLbl = new Label { Text = "当前 AI 提供方式", Class = "small" };
-        this.modeSelect = new SelectBox("选择 AI 模式");
-        this.modeSelect.AddOption("官方账号（免配 Key，使用官方云端模型）");
-        this.modeSelect.AddOption("自定义 API（OpenAI 兼容 Chat + Images）");
-        this.modeSelect.SelectedIndex = this.config.aiMode == "official" ? 0 : 1;
-        body.Add(modeLbl);
-        body.Add(this.modeSelect);
-
-        Label offTitle = new Label { Text = "—— 官方账号登录 ——", Class = "secondary small" };
-        this.officialAuthEndpointIn = new Input("官方认证 Endpoint (如 https://api.zanps.example.com/v1)");
-        this.officialAuthEndpointIn.Text = this.config.official.authEndpoint;
-        this.officialEmailIn = new Input("官方账号邮箱");
-        this.officialEmailIn.Text = this.config.official.accountEmail;
-        this.officialPasswordIn = new Input("官方账号密码");
-        this.officialPasswordIn.password = true;
-        this.officialTokenIn = new Input("访问令牌 Token（登录成功自动填入）");
-        this.officialTokenIn.Text = this.config.official.accessToken;
-        this.officialChatModelIn = new Input("官方对话模型");
-        this.officialChatModelIn.Text = this.config.official.chatModel;
-        this.officialImageModelIn = new Input("官方生图/重绘模型");
-        this.officialImageModelIn.Text = this.config.official.imageModel;
-        body.Add(offTitle);
-        body.Add(this.officialAuthEndpointIn);
-        body.Add(this.officialEmailIn);
-        body.Add(this.officialPasswordIn);
-
-        Control offActionRow = new Control("off-auth-actions");
-        offActionRow.SetProp("style", "display:flex;flex-direction:row;gap:8px;");
-        Button loginBtn = new Button("登录官方账号") { Class = "tiny primary" };
-        loginBtn.Click.Add(this.OnOfficialLogin);
-        Button logoutBtn = new Button("退出登录") { Class = "tiny ghost" };
-        logoutBtn.Click.Add(this.OnOfficialLogout);
-        offActionRow.Add(loginBtn);
-        offActionRow.Add(logoutBtn);
-        body.Add(offActionRow);
-
-        body.Add(this.officialTokenIn);
-        body.Add(this.officialChatModelIn);
-        body.Add(this.officialImageModelIn);
-
-        Label cusTitle = new Label { Text = "—— 自定义模型 API ——", Class = "secondary small" };
-        this.customChatEndpointIn = new Input("Chat Endpoint (如 https://api.openai.com/v1)");
-        this.customChatEndpointIn.Text = this.config.custom.chatEndpoint;
-        this.customChatKeyIn = new Input("Chat API Key (sk-...，本地模型可留空)");
-        this.customChatKeyIn.Text = this.config.custom.chatApiKey;
-        this.customChatModelIn = new Input("Chat 模型名");
-        this.customChatModelIn.Text = this.config.custom.chatModel;
-        this.customImageEndpointIn = new Input("Image Endpoint");
-        this.customImageEndpointIn.Text = this.config.custom.imageEndpoint;
-        this.customImageKeyIn = new Input("Image API Key");
-        this.customImageKeyIn.Text = this.config.custom.imageApiKey;
-        this.customImageModelIn = new Input("Image 模型名");
-        this.customImageModelIn.Text = this.config.custom.imageModel;
-        body.Add(cusTitle);
-        body.Add(this.customChatEndpointIn);
-        body.Add(this.customChatKeyIn);
-        body.Add(this.customChatModelIn);
-        body.Add(this.customImageEndpointIn);
-        body.Add(this.customImageKeyIn);
-        body.Add(this.customImageModelIn);
-
-        this.settingsFeedback = new Label { Text = "配置将保存至本地 config/app.json（已被 .gitignore 忽略）", Class = "hint small" };
-        this.settingsFeedback.SetProp("style", "flex-shrink:0;padding:4px 0;");
-        contentWrap.Add(body);
-        contentWrap.Add(this.settingsFeedback);
-        this.settingsModal.Content(contentWrap);
-
-        Button testBtn = new Button("测试当前模型连接") { Class = "small secondary" };
-        testBtn.SetProp("style", "flex-shrink:0;");
-        testBtn.Click.Add(this.OnTestConnection);
-        Button closeBtn = new Button("关闭") { Class = "small ghost" };
-        closeBtn.SetProp("style", "flex-shrink:0;");
-        closeBtn.Click.Add(this.CloseSettings);
-        Button saveBtn = new Button("保存配置") { Class = "small primary" };
-        saveBtn.SetProp("style", "flex-shrink:0;");
-        saveBtn.Click.Add(this.OnSaveSettings);
-        this.settingsModal.Actions(new List<Control> { testBtn, closeBtn, saveBtn });
-
-        return this.settingsModal;
+        if (this.colorHistoryPanel != null) { this.colorHistoryPanel.RefreshHistory(); }
     }
 
     public void OpenSettings() {
-        if (this.config != null) {
-            if (this.modeSelect != null) {
-                this.modeSelect.SelectedIndex = this.config.aiMode == "official" ? 0 : 1;
-            }
-            if (this.officialAuthEndpointIn != null) { this.officialAuthEndpointIn.Text = this.config.official.authEndpoint; }
-            if (this.officialEmailIn != null) { this.officialEmailIn.Text = this.config.official.accountEmail; }
-            if (this.officialTokenIn != null) { this.officialTokenIn.Text = this.config.official.accessToken; }
-            if (this.officialChatModelIn != null) { this.officialChatModelIn.Text = this.config.official.chatModel; }
-            if (this.officialImageModelIn != null) { this.officialImageModelIn.Text = this.config.official.imageModel; }
-            if (this.customChatEndpointIn != null) { this.customChatEndpointIn.Text = this.config.custom.chatEndpoint; }
-            if (this.customChatKeyIn != null) { this.customChatKeyIn.Text = this.config.custom.chatApiKey; }
-            if (this.customChatModelIn != null) { this.customChatModelIn.Text = this.config.custom.chatModel; }
-            if (this.customImageEndpointIn != null) { this.customImageEndpointIn.Text = this.config.custom.imageEndpoint; }
-            if (this.customImageKeyIn != null) { this.customImageKeyIn.Text = this.config.custom.imageApiKey; }
-            if (this.customImageModelIn != null) { this.customImageModelIn.Text = this.config.custom.imageModel; }
-        }
-        if (this.settingsModal != null) {
-            this.settingsModal.Show();
-        }
+        if (this.settingsModalCtrl != null) { this.settingsModalCtrl.Open(); }
     }
 
-    void CloseSettings() {
-        if (this.settingsModal != null) {
-            this.settingsModal.Hide();
-        }
+    public void OpenImageSize() {
+        if (this.imageSizeModalCtrl != null) { this.imageSizeModalCtrl.OpenMode(false); }
     }
 
-    void OnOfficialLogin() {
-        if (this.authBusy) { return; }
-        this.SyncInputsToConfig();
-        string endpoint = this.config.official.authEndpoint;
-        string email = this.config.official.accountEmail;
-        string pwd = this.officialPasswordIn != null ? this.officialPasswordIn.Text.Get() : "";
-        this.authBusy = true;
-        if (this.settingsFeedback != null) {
-            this.settingsFeedback.Text = "正在连接官方账号认证服务...";
-        }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
-        this.LoginWorkerAsync(endpoint, email, pwd);
+    public void OpenCanvasSize() {
+        if (this.imageSizeModalCtrl != null) { this.imageSizeModalCtrl.OpenMode(true); }
     }
 
-    async void LoginWorkerAsync(string endpoint, string email, string password) {
-        App host = this.HostApp();
-        PsOfficialLoginResult res = await PsAiService.LoginOfficialAsync(endpoint, email, password);
-        if (host != null) {
-            host.Post(() => { this.ApplyOfficialLoginResult(res); }, "PsRightPanels.Login");
-        }
+    public void OpenNewBlank() {
+        if (this.imageSizeModalCtrl != null) { this.imageSizeModalCtrl.OpenNewBlank(); }
     }
 
-    void ApplyOfficialLoginResult(PsOfficialLoginResult res) {
-        if (!this.alive) { return; }
-        this.authBusy = false;
-        if (res == null || !res.ok) {
-            if (this.settingsFeedback != null) {
-                this.settingsFeedback.Text = res != null ? res.errorText : "登录失败";
-            }
-            App hostErr = this.HostApp();
-            if (hostErr != null) { hostErr.RequestRedraw(); }
-            return;
-        }
-        this.config.aiMode = "official";
-        this.config.official.accessToken = res.accessToken;
-        this.config.official.displayName = res.displayName;
-        this.config.official.plan = res.plan;
-        if (res.chatModel != "") { this.config.official.chatModel = res.chatModel; }
-        if (res.imageModel != "") { this.config.official.imageModel = res.imageModel; }
-        this.config.Save();
-
-        if (this.modeSelect != null) { this.modeSelect.SelectedIndex = 0; }
-        if (this.officialTokenIn != null) { this.officialTokenIn.Text = res.accessToken; }
-        if (this.officialPasswordIn != null) { this.officialPasswordIn.Text = ""; }
-        if (this.officialChatModelIn != null) { this.officialChatModelIn.Text = this.config.official.chatModel; }
-        if (this.officialImageModelIn != null) { this.officialImageModelIn.Text = this.config.official.imageModel; }
-        if (this.aiModeBadge != null) { this.aiModeBadge.Text = this.config.ActiveStatusLabel(); }
-        if (this.settingsFeedback != null) {
-            this.settingsFeedback.Text = "官方账号登录成功：" + res.displayName + " (" + res.plan + ")";
-        }
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
+    public void SetNewCanvasHandler(PsNewCanvasCb cb) {
+        if (this.imageSizeModalCtrl != null) { this.imageSizeModalCtrl.onNewCanvasRequested = cb; }
     }
 
-    void OnOfficialLogout() {
-        this.config.official.accessToken = "";
-        this.config.official.displayName = "未登录";
-        this.config.official.plan = "free";
-        if (this.officialTokenIn != null) { this.officialTokenIn.Text = ""; }
-        if (this.officialPasswordIn != null) { this.officialPasswordIn.Text = ""; }
-        this.config.Save();
-        if (this.aiModeBadge != null) { this.aiModeBadge.Text = this.config.ActiveStatusLabel(); }
-        if (this.settingsFeedback != null) { this.settingsFeedback.Text = "已退出官方账号并清除本地 Token"; }
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    public void SetNoticeHandler(PsAdjNoticeCb cb) {
+        if (this.adjustPanel != null) { this.adjustPanel.onNotice = cb; }
     }
 
-    void OnTestConnection() {
-        if (this.authBusy) { return; }
-        this.SyncInputsToConfig();
-        if (!PsAiService.IsChatConfigured(this.config)) {
-            if (this.settingsFeedback != null) {
-                this.settingsFeedback.Text = "请先登录官方账号或填写自定义 Endpoint / API Key";
-            }
-            return;
-        }
-        this.authBusy = true;
-        if (this.settingsFeedback != null) {
-            this.settingsFeedback.Text = "正在测试当前模型连接...";
-        }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
-        this.TestConnectionWorkerAsync();
+    public void RunContextualImageAction(string actionKind, string prompt) {
+        if (this.aiPanel != null) { this.aiPanel.RunContextualImageAction(actionKind, prompt); }
     }
 
-    async void TestConnectionWorkerAsync() {
-        App host = this.HostApp();
-        string result = await PsAiService.TestCustomConnectionAsync(this.config);
-        if (host != null) {
-            host.Post(() => { this.ApplyTestResult(result); }, "PsRightPanels.TestConn");
-        }
-    }
-
-    void ApplyTestResult(string result) {
-        if (!this.alive) { return; }
-        this.authBusy = false;
-        if (this.settingsFeedback != null) {
-            if (result != null && result.StartsWith("OK:")) {
-                this.settingsFeedback.Text = "连接测试通过 — 模型 " + result.Substring(3) + " 响应正常";
-            } else {
-                string detail = (result != null && result.StartsWith("ERR:")) ? result.Substring(4) : "连接测试失败";
-                this.settingsFeedback.Text = "连接测试失败：" + detail;
-            }
-        }
-        App host = this.HostApp();
-        if (host != null) { host.RequestRedraw(); }
-    }
-
-    void SyncInputsToConfig() {
-        if (this.modeSelect != null && this.modeSelect.SelectedText() != null && this.modeSelect.SelectedText().StartsWith("官方")) {
-            this.config.aiMode = "official";
-        } else if (this.modeSelect != null && this.modeSelect.SelectedText() != null && this.modeSelect.SelectedText().StartsWith("自定义")) {
-            this.config.aiMode = "custom";
-        }
-        if (this.officialAuthEndpointIn != null) { this.config.official.authEndpoint = this.officialAuthEndpointIn.Text.Get(); }
-        if (this.officialEmailIn != null) { this.config.official.accountEmail = this.officialEmailIn.Text.Get(); }
-        if (this.config.official.accessToken == "" && this.config.official.accountEmail != "") {
-            this.config.official.displayName = this.config.official.accountEmail;
-        }
-        if (this.officialTokenIn != null) { this.config.official.accessToken = this.officialTokenIn.Text.Get(); }
-        if (this.officialChatModelIn != null) { this.config.official.chatModel = this.officialChatModelIn.Text.Get(); }
-        if (this.officialImageModelIn != null) { this.config.official.imageModel = this.officialImageModelIn.Text.Get(); }
-
-        if (this.customChatEndpointIn != null) { this.config.custom.chatEndpoint = this.customChatEndpointIn.Text.Get(); }
-        if (this.customChatKeyIn != null) { this.config.custom.chatApiKey = this.customChatKeyIn.Text.Get(); }
-        if (this.customChatModelIn != null) { this.config.custom.chatModel = this.customChatModelIn.Text.Get(); }
-        if (this.customImageEndpointIn != null) { this.config.custom.imageEndpoint = this.customImageEndpointIn.Text.Get(); }
-        if (this.customImageKeyIn != null) { this.config.custom.imageApiKey = this.customImageKeyIn.Text.Get(); }
-        if (this.customImageModelIn != null) { this.config.custom.imageModel = this.customImageModelIn.Text.Get(); }
-    }
-
-    void OnSaveSettings() {
-        this.SyncInputsToConfig();
-        this.config.Save();
-        if (this.aiModeBadge != null) {
-            this.aiModeBadge.Text = this.config.ActiveStatusLabel();
-        }
-        if (this.settingsFeedback != null) {
-            this.settingsFeedback.Text = "已保存到 config/app.json — 当前状态：" + this.config.ActiveStatusLabel();
-        }
-        if (this.onRefreshAll != null) { this.onRefreshAll(); }
+    public void SendAiCommand(string prompt) {
+        if (this.aiPanel != null) { this.aiPanel.SendAiCommand(prompt); }
     }
 
     public void DisposeResources() {
-        this.alive = false;
         this.onRefreshAll = null;
-        this.canvas = null;
-        this.state = null;
-        this.config = null;
-        this.chatView = null;
-        this.chatMsgs = null;
-        this.layersRoot = null;
-        this.aiRoot = null;
-        this.colorRoot = null;
-        this.settingsModal = null;
-    }
-}
-
-public class PsHistoryRowAction {
-    weak PsRightPanels owner;
-    int index;
-
-    public PsHistoryRowAction(PsRightPanels owner, int index) {
-        this.owner = owner;
-        this.index = index;
-    }
-
-    public void Invoke() {
-        PsRightPanels p = this.owner;
-        if (p == null) { return; }
-        p.JumpHistory(this.index);
-    }
-}
-
-public class PsLayerRowAction {
-    weak PsRightPanels owner;
-    int index;
-    bool toggleVis;
-
-    public PsLayerRowAction(PsRightPanels owner, int index, bool toggleVis) {
-        this.owner = owner;
-        this.index = index;
-        this.toggleVis = toggleVis;
-    }
-
-    public void Invoke() {
-        PsRightPanels p = this.owner;
-        if (p == null) { return; }
-        if (this.toggleVis) { p.ToggleLayerVis(this.index); }
-        else { p.SelectLayer(this.index); }
+        if (this.layersPanel != null) { this.layersPanel.DisposeResources(); this.layersPanel = null; }
+        if (this.adjustPanel != null) { this.adjustPanel.DisposeResources(); this.adjustPanel = null; }
+        if (this.colorHistoryPanel != null) { this.colorHistoryPanel.DisposeResources(); this.colorHistoryPanel = null; }
+        if (this.aiPanel != null) { this.aiPanel.DisposeResources(); this.aiPanel = null; }
+        if (this.settingsModalCtrl != null) { this.settingsModalCtrl.DisposeResources(); this.settingsModalCtrl = null; }
+        if (this.imageSizeModalCtrl != null) { this.imageSizeModalCtrl.DisposeResources(); this.imageSizeModalCtrl = null; }
     }
 }

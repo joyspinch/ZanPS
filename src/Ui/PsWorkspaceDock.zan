@@ -1,0 +1,113 @@
+using System;
+using Gui;
+using Gui.Widget;
+
+namespace ZanPS.Ui;
+
+// Flex 工作区停靠壳：基于标准 SplitPanel + Tabs 组织左侧画布与右侧双段检查器（替代已移除的旧式 DockHost）。
+public class PsWorkspaceDock {
+    public SplitPanel rootSplit;
+    public SplitPanel rightSplit;
+    public Tabs topTabs;
+    public Tabs bottomTabs;
+    private bool rightVisible;
+    private int savedCanvasWidth;
+
+    public PsWorkspaceDock(Control canvasHost, Control aiPanel, Control adjustPanel,
+                           Control colorPanel, Control layersPanel, int rightWidthPx) {
+        this.rightVisible = true;
+        int initCanvasW = Math.Max(640, 1316 - rightWidthPx);
+        this.savedCanvasWidth = initCanvasW;
+
+        this.rootSplit = new SplitPanel(SplitPanel.Vertical(), initCanvasW);
+        this.rootSplit.MinSizes(420, 280);
+        this.rootSplit.SetProp("style", "flex:1;min-width:0;min-height:0;");
+
+        Panel leftPane = this.rootSplit.First();
+        leftPane.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#1e1e1e;");
+        if (canvasHost != null) {
+            leftPane.Add(canvasHost);
+        }
+
+        Panel rightPane = this.rootSplit.Second();
+        rightPane.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#262626;border-left:1px solid #191919;");
+
+        this.rightSplit = new SplitPanel(SplitPanel.Horizontal(), 380);
+        this.rightSplit.MinSizes(180, 180);
+        this.rightSplit.SetProp("style", "flex:1;min-width:0;min-height:0;");
+
+        this.topTabs = new Tabs(Tabs.Card(), Tabs.Horizontal());
+        this.topTabs.Size = "small";
+        this.topTabs.SetProp("style", "flex:1;min-width:0;min-height:0;");
+        this.topTabs.Add("AI 创作助手", false);
+        this.topTabs.Add("调整", false);
+        this.topTabs.Add("颜色与历史", false);
+        if (aiPanel != null) { this.topTabs.Page(0).Add(aiPanel); }
+        if (adjustPanel != null) { this.topTabs.Page(1).Add(adjustPanel); }
+        if (colorPanel != null) { this.topTabs.Page(2).Add(colorPanel); }
+        this.topTabs.Select(0);
+
+        Panel upper = this.rightSplit.First();
+        upper.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#262626;");
+        upper.Add(this.topTabs);
+
+        this.bottomTabs = new Tabs(Tabs.Card(), Tabs.Horizontal());
+        this.bottomTabs.Size = "small";
+        this.bottomTabs.SetProp("style", "flex:1;min-width:0;min-height:0;");
+        this.bottomTabs.Add("图层", false);
+        if (layersPanel != null) { this.bottomTabs.Page(0).Add(layersPanel); }
+        this.bottomTabs.Select(0);
+
+        Panel lower = this.rightSplit.Second();
+        lower.SetProp("style", "display:flex;flex-direction:column;min-width:0;min-height:0;background:#262626;");
+        lower.Add(this.bottomTabs);
+
+        rightPane.Add(this.rightSplit);
+    }
+
+    public Control Root() {
+        return this.rootSplit;
+    }
+
+    public void Show(string id) {
+        if (!this.rightVisible && this.rootSplit != null) {
+            this.rightVisible = true;
+            this.rootSplit.Second().SetShown(true);
+            this.rootSplit.SetSize(this.savedCanvasWidth);
+        }
+        this.Focus(id);
+    }
+
+    public void Focus(string id) {
+        if (id == null) { return; }
+        if (id == "ai" && this.topTabs != null) {
+            this.topTabs.Select(0);
+        } else if (id == "adjust" && this.topTabs != null) {
+            this.topTabs.Select(1);
+        } else if (id == "color" && this.topTabs != null) {
+            this.topTabs.Select(2);
+        } else if (id == "layers" && this.bottomTabs != null) {
+            this.bottomTabs.Select(0);
+        }
+    }
+
+    public void ToggleRightPanel() {
+        if (this.rootSplit == null) { return; }
+        if (this.rightVisible) {
+            this.savedCanvasWidth = this.rootSplit.Size();
+            this.rightVisible = false;
+            this.rootSplit.Second().SetShown(false);
+        } else {
+            this.rightVisible = true;
+            this.rootSplit.Second().SetShown(true);
+            this.rootSplit.SetSize(this.savedCanvasWidth);
+        }
+    }
+
+    public void DisposeResources() {
+        this.topTabs = null;
+        this.bottomTabs = null;
+        this.rightSplit = null;
+        this.rootSplit = null;
+    }
+}

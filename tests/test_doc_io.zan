@@ -14,6 +14,9 @@ class DocumentIoTests {
     }
 
     static void Main() {
+        if (!Directory.Exists("_scratch")) {
+            Directory.CreateDirectory("_scratch");
+        }
         PsTileDocument doc = PsDocumentIo.NewDemoDocument(256, 192, 128, 10);
         AssertTrue(doc.layers.Count == 2, "demo document should have 2 layers");
 
@@ -49,10 +52,524 @@ class DocumentIoTests {
         AssertTrue(reBmp != null && reBmp.width == 256 && reBmp.height == 192, "re-import BMP");
         if (reBmp != null) { reBmp.Dispose(); }
 
+        // Multi-layer .psd export & import (Unicode name, blend mode, opacity, visibility, alphaLocked, User Layer Mask)
+        doc.layers[0].name = "前景润色层";
+        doc.layers[0].blendMode = PsBlendMode.Multiply();
+        doc.layers[0].opacity = 80;
+        doc.layers[0].alphaLocked = true;
+        doc.activeLayerIndex = 0;
+        AssertTrue(doc.AddLayerMaskActiveLayer(), "add mask to layer 0");
+        doc.PaintBrushDab(32, 32, 8, 1000, unchecked((int)0xFF000000), 255, false); // mask hole at (32,32) = 0
+        doc.layers[0].editingMask = false;
+        doc.layers[1].name = "背景层";
+        string psdPath = "_scratch/test_export.psd";
+        string zpsPath = "_scratch/test_export.zps";
+        string tgaPath = "_scratch/test_export.tga";
+        AssertTrue(PsDocumentIo.ExportComposite(doc, psdPath, 100), "export multi-layer PSD");
+        AssertTrue(PsDocumentIo.ExportComposite(doc, zpsPath, 100), "export native ZPS");
+        AssertTrue(PsDocumentIo.ExportComposite(doc, tgaPath, 100), "export TGA");
+
+        AssertTrue(PsDocumentIo.ExportComposite(doc, zpsPath, 100), "overwrite an existing ZPS using atomic replacement");
+        string directoryTarget = Path.GetFullPath("_scratch/test_directory.psd");
+        if (File.Exists(directoryTarget) && !Directory.ExistsOnDisk(directoryTarget)) { File.Delete(directoryTarget); }
+        if (!Directory.ExistsOnDisk(directoryTarget)) { Directory.CreateDirectory(directoryTarget); }
+        AssertTrue(!PsdCodec.Save(doc, directoryTarget) && Directory.ExistsOnDisk(directoryTarget), "failed replacement leaves target intact");
+
+        // Keep the merged data intact while making the layer count unsupported.
+        byte[] psdBytes = File.ReadAllBytes(psdPath);
+        int layerSection = 26;
+        for (int section = 0; section < 2; section = section + 1) {
+            int length = (psdBytes[layerSection] << 24) | (psdBytes[layerSection + 1] << 16)
+                | (psdBytes[layerSection + 2] << 8) | psdBytes[layerSection + 3];
+            layerSection = layerSection + 4 + length;
+        }
+        psdBytes[layerSection + 8] = 2;
+        psdBytes[layerSection + 9] = 1;
+        string mergedPath = "_scratch/test_merged_only.psd";
+        File.WriteAllBytes(mergedPath, psdBytes);
+        PsTileDocument merged = PsDocumentIo.ImportImageAsDocument(mergedPath, 128, 10);
+        AssertTrue(merged != null && merged.psdCompositeOnly && merged.layers.Count == 1
+            && merged.width == 256 && merged.height == 192, "PSD merged-only fallback is explicitly marked");
+        AssertTrue(!PsDocumentIo.ExportComposite(merged, mergedPath, 100), "merged-only document cannot overwrite a PSD");
+        byte[] preserved = File.ReadAllBytes(mergedPath);
+        bool unchanged = preserved.Length == psdBytes.Length;
+        for (int i = 0; unchanged && i < psdBytes.Length; i = i + 1) {
+            unchanged = preserved[i] == psdBytes[i];
+        }
+        AssertTrue(unchanged, "original PSD is byte-for-byte intact");
+        AssertTrue(PsDocumentIo.ExportComposite(merged, "_scratch/test_merged_copy.zps", 100), "merged PSD can be saved as a ZPS copy");
+        if (merged != null) { merged.Dispose(); }
+
+        // Verify multi-layer PSD reload preserves all layers, Unicode names, blend mode, opacity, pixels & User Layer Mask
+        PsTileDocument rePsd = PsDocumentIo.ImportImageAsDocument(psdPath, 128, 10);
+        AssertTrue(rePsd != null, "re-import multi-layer PSD");
+        if (rePsd != null) {
+            AssertTrue(rePsd.layers.Count == 2, "PSD layer count preserved");
+            AssertTrue(rePsd.layers[0].name == "前景润色层", "PSD Unicode layer name preserved");
+            AssertTrue(rePsd.layers[0].blendMode == PsBlendMode.Multiply(), "PSD blend mode preserved");
+            AssertTrue(rePsd.layers[0].opacity == 80, "PSD opacity preserved");
+            AssertTrue(rePsd.layers[0].alphaLocked, "PSD alphaLocked preserved");
+            AssertTrue(rePsd.layers[0].maskBuf != null && rePsd.layers[0].maskBuf.ptr != 0, "PSD channel -2 mask preserved");
+            Span<byte> psdM = new Span<byte>(rePsd.layers[0].maskBuf.ptr, 256 * 192);
+            AssertTrue((psdM[32 * 256 + 32] & 255) == 0 && (psdM[0] & 255) == 255, "PSD mask hole & revealed pixels exact");
+            nint pbuf = NativeMemory.Alloc(256 * 192 * 4);
+            rePsd.MaterializeLayer(rePsd.layers[0], pbuf);
+            int ppx = rePsd.ReadCompositePixel(64, 64, pbuf);
+            AssertTrue(ppx == unchecked((int)0xFF22C55E), "PSD layer pixel exact roundtrip");
+            NativeMemory.Free(pbuf);
+            rePsd.Dispose();
+        }
+
+        // Verify ZPS2 reload preserves layers + selection mask + layer mask + clippedToBelow
+        doc.SelectRect(30, 40, 50, 60);
+        doc.layers[0].clippedToBelow = true;
+        AssertTrue(PsDocumentIo.ExportComposite(doc, zpsPath, 100), "export ZPS with selection and clip flag");
+        PsTileDocument reZps = PsDocumentIo.ImportImageAsDocument(zpsPath, 128, 10);
+        AssertTrue(reZps != null, "re-import ZPS");
+        if (reZps != null) {
+            AssertTrue(reZps.layers.Count == 2, "ZPS layer count preserved");
+            AssertTrue(reZps.layers[0].name == "前景润色层", "ZPS layer name preserved");
+            AssertTrue(reZps.layers[0].clippedToBelow && !reZps.layers[1].clippedToBelow, "ZPS2 clippedToBelow preserved");
+            AssertTrue(reZps.layers[0].maskBuf != null && reZps.layers[0].maskBuf.ptr != 0, "ZPS2 layer mask preserved");
+            Span<byte> zpsM = new Span<byte>(reZps.layers[0].maskBuf.ptr, 256 * 192);
+            AssertTrue((zpsM[32 * 256 + 32] & 255) == 0 && (zpsM[0] & 255) == 255, "ZPS2 mask hole & revealed pixels exact");
+            AssertTrue(reZps.hasSelection, "ZPS selection preserved");
+            List<int> sbox = reZps.SelectionBounds();
+            AssertTrue(sbox[0] == 30 && sbox[1] == 40 && sbox[2] == 50 && sbox[3] == 60, "ZPS selection bounds preserved");
+            reZps.Dispose();
+        }
+
+        PsTileDocument reTga = PsDocumentIo.ImportImageAsDocument(tgaPath, 128, 10);
+        AssertTrue(reTga != null && reTga.width == 256 && reTga.height == 192, "re-import TGA");
+        if (reTga != null) { reTga.Dispose(); }
+
+        // Verify flattened / zero-layer 8-bit Grayscale PSD loads via Merged Image Data fallback
+        string flatPsdPath = "_scratch/test_flat_gray.psd";
+        int fw = 8;
+        int fh = 8;
+        byte[] flatBytes = new byte[26 + 4 + 4 + 4 + 2 + fw * fh];
+        // Header: 8BPS, v1, 1 channel, 8x8, 8-bit, colorMode=1 (Grayscale)
+        flatBytes[0] = (byte)56; flatBytes[1] = (byte)66; flatBytes[2] = (byte)80; flatBytes[3] = (byte)83;
+        flatBytes[5] = (byte)1;
+        flatBytes[13] = (byte)1;
+        flatBytes[17] = (byte)fh;
+        flatBytes[21] = (byte)fw;
+        flatBytes[23] = (byte)8;
+        flatBytes[25] = (byte)1;
+        // 3 empty section lengths (all 0) + compression=0 (raw) + gray=180 pixels
+        int pixOff = 26 + 12 + 2;
+        for (int i = 0; i < fw * fh; i = i + 1) {
+            flatBytes[pixOff + i] = (byte)180;
+        }
+        File.WriteAllBytes(flatPsdPath, flatBytes);
+        PsTileDocument reFlatPsd = PsDocumentIo.ImportImageAsDocument(flatPsdPath, 128, 10);
+        AssertTrue(reFlatPsd != null && reFlatPsd.width == 8 && reFlatPsd.height == 8, "flattened grayscale PSD fallback loads");
+        if (reFlatPsd != null) {
+            nint gbuf = NativeMemory.Alloc(8 * 8 * 4);
+            reFlatPsd.CompositeToBuffer(gbuf);
+            AssertTrue(reFlatPsd.ReadCompositePixel(2, 2, gbuf) == unchecked((int)0xFFB4B4B4), "flattened grayscale PSD pixel exact");
+            NativeMemory.Free(gbuf);
+            reFlatPsd.Dispose();
+        }
+        File.Delete(flatPsdPath);
+
+        // Verify corrupted ZPS2 with out-of-bounds tile index / nonNull is rejected cleanly with zero leaks
+        PsTileDocument docZ = PsDocumentIo.NewBlankDocument(32, 32, unchecked((int)0xFF334455), 32, 8);
+        docZ.layers[0].name = "bg";
+        string corruptZps = "_scratch/test_corrupt.zps";
+        AssertTrue(PsDocumentIo.ExportComposite(docZ, corruptZps, 100), "export baseline ZPS for corruption test");
+        docZ.Dispose();
+        byte[] zBytes = File.ReadAllBytes(corruptZps);
+        AssertTrue(zBytes != null && zBytes.Length > 50, "baseline ZPS non-empty");
+        if (zBytes != null && zBytes.Length > 50) {
+            // Offset 46 is tile 0 tx (I32LE): set to 99 (> cols=1)
+            zBytes[46] = (byte)99;
+            File.WriteAllBytes(corruptZps, zBytes);
+            PsTileDocument badTx = PsDocumentIo.ImportImageAsDocument(corruptZps, 32, 8);
+            AssertTrue(badTx == null, "corrupt ZPS with out-of-bounds tile tx rejected");
+            // Offset 42 is nonNull (I32LE): set to 9999 (> maxTiles=1)
+            zBytes[46] = (byte)0;
+            zBytes[42] = (byte)255;
+            zBytes[43] = (byte)38;
+            File.WriteAllBytes(corruptZps, zBytes);
+            PsTileDocument badCnt = PsDocumentIo.ImportImageAsDocument(corruptZps, 32, 8);
+            AssertTrue(badCnt == null, "corrupt ZPS with out-of-bounds nonNull rejected");
+
+            // Offset 54 is tile 0 plane 0 clen (I32LE): set to INT_MIN (0x80000000) to guard signed negation overflow
+            if (zBytes.Length >= 58) {
+                zBytes[42] = (byte)1;
+                zBytes[43] = (byte)0;
+                zBytes[54] = (byte)0;
+                zBytes[55] = (byte)0;
+                zBytes[56] = (byte)0;
+                zBytes[57] = (byte)128;
+                File.WriteAllBytes(corruptZps, zBytes);
+                PsTileDocument badIntMin = PsDocumentIo.ImportImageAsDocument(corruptZps, 32, 8);
+                AssertTrue(badIntMin == null, "corrupt ZPS with INT_MIN clen rejected");
+            }
+        }
+        File.Delete(corruptZps);
+
+        // Verify corrupted PSD with negative colorModeLen is rejected cleanly with zero leaks
+        string corruptPsdPath = "_scratch/test_corrupt_len.psd";
+        flatBytes[26] = (byte)255;
+        flatBytes[27] = (byte)255;
+        flatBytes[28] = (byte)255;
+        flatBytes[29] = (byte)255;
+        File.WriteAllBytes(corruptPsdPath, flatBytes);
+        PsTileDocument badPsd = PsDocumentIo.ImportImageAsDocument(corruptPsdPath, 128, 10);
+        AssertTrue(badPsd == null, "corrupt PSD with negative colorModeLen rejected");
+        File.Delete(corruptPsdPath);
+
+        // Verify extended blend modes (ColorDodge / Difference / LinearDodge / Color / Luminosity) round-trip cleanly in PSD
+        PsTileDocument docBmPsd = PsDocumentIo.NewBlankDocument(32, 32, unchecked((int)0xFF808080), 32, 8);
+        docBmPsd.AddLayer("diffLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.Difference();
+        docBmPsd.AddLayer("dodgeLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.ColorDodge();
+        docBmPsd.AddLayer("addLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.LinearDodge();
+        docBmPsd.AddLayer("colorLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.Color();
+        docBmPsd.AddLayer("lumLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.Luminosity();
+        docBmPsd.AddLayer("vividLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.VividLight();
+        docBmPsd.AddLayer("hardMixLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.HardMix();
+        docBmPsd.AddLayer("darkerColorLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.DarkerColor();
+        docBmPsd.AddLayer("dissolveLayer");
+        docBmPsd.layers[0].blendMode = PsBlendMode.Dissolve();
+        string bmPsdPath = "_scratch/test_ext_blend.psd";
+        AssertTrue(PsDocumentIo.ExportComposite(docBmPsd, bmPsdPath, 100), "export PSD with complete 27 blend modes");
+        docBmPsd.Dispose();
+        PsTileDocument reBmPsd = PsDocumentIo.ImportImageAsDocument(bmPsdPath, 32, 8);
+        AssertTrue(reBmPsd != null && reBmPsd.layers.Count == 10, "reload PSD with complete 27 blend layers");
+        if (reBmPsd != null) {
+            AssertTrue(reBmPsd.layers[0].blendMode == PsBlendMode.Dissolve(), "PSD Dissolve blend mode preserved");
+            AssertTrue(reBmPsd.layers[1].blendMode == PsBlendMode.DarkerColor(), "PSD DarkerColor blend mode preserved");
+            AssertTrue(reBmPsd.layers[2].blendMode == PsBlendMode.HardMix(), "PSD HardMix blend mode preserved");
+            AssertTrue(reBmPsd.layers[3].blendMode == PsBlendMode.VividLight(), "PSD VividLight blend mode preserved");
+            AssertTrue(reBmPsd.layers[4].blendMode == PsBlendMode.Luminosity(), "PSD Luminosity blend mode preserved");
+            AssertTrue(reBmPsd.layers[5].blendMode == PsBlendMode.Color(), "PSD Color blend mode preserved");
+            AssertTrue(reBmPsd.layers[6].blendMode == PsBlendMode.LinearDodge(), "PSD LinearDodge blend mode preserved");
+            AssertTrue(reBmPsd.layers[7].blendMode == PsBlendMode.ColorDodge(), "PSD ColorDodge blend mode preserved");
+            AssertTrue(reBmPsd.layers[8].blendMode == PsBlendMode.Difference(), "PSD Difference blend mode preserved");
+            reBmPsd.Dispose();
+        }
+        File.Delete(bmPsdPath);
+
+        // Verify ZPS2 FX01 trailing block preserves non-destructive layer fx fields
+        PsTileDocument docFxZps = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFFFFFFFF), 32, 8);
+        docFxZps.AddLayer("fxLayer");
+        docFxZps.layers[0].FillAll(unchecked((int)0xFF31A8FF));
+        docFxZps.SetLayerEffectsActiveLayer(
+            true, unchecked((int)0xFF112233), 65, 6, -4, 10,
+            true, unchecked((int)0xFFEF4444), 4, 90);
+        string fxZpsPath = "_scratch/test_fx01.zps";
+        AssertTrue(PsDocumentIo.ExportComposite(docFxZps, fxZpsPath, 100), "export ZPS2 with FX01 effects");
+        docFxZps.Dispose();
+        PsTileDocument reFxZps = PsDocumentIo.ImportImageAsDocument(fxZpsPath, 32, 8);
+        AssertTrue(reFxZps != null && reFxZps.layers.Count == 2, "reload ZPS2 with FX01");
+        if (reFxZps != null) {
+            PsTileLayer fxL = reFxZps.layers[0];
+            AssertTrue(fxL.fxShadowEnabled && fxL.fxShadowOpacity == 65 && fxL.fxShadowOffX == 6 && fxL.fxShadowOffY == -4 && fxL.fxShadowBlur == 10, "ZPS2 FX01 drop shadow preserved");
+            AssertTrue(fxL.fxStrokeEnabled && fxL.fxStrokeSize == 4 && fxL.fxStrokeOpacity == 90 && fxL.fxStrokeColor == unchecked((int)0xFFEF4444), "ZPS2 FX01 outer stroke preserved");
+            AssertTrue(!reFxZps.layers[1].HasFx(), "ZPS2 FX01 base layer remains without fx");
+            reFxZps.Dispose();
+        }
+        File.Delete(fxZpsPath);
+
+        // Verify ZPS2 AJ01 trailing block preserves adjustment layer alongside FX01
+        PsTileDocument docAdjZps = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF80A0C0), 32, 8);
+        docAdjZps.SetLayerEffectsActiveLayer(
+            true, unchecked((int)0xFF000000), 50, 2, 2, 4,
+            false, unchecked((int)0xFFFFFFFF), 1, 100);
+        docAdjZps.AddAdjustmentLayer(PsAdjKind.Hsl(), 25, 40, -10, 0, "adjHsl");
+        string adjZpsPath = "_scratch/test_aj01.zps";
+        AssertTrue(PsDocumentIo.ExportComposite(docAdjZps, adjZpsPath, 100), "export ZPS2 with FX01 + AJ01");
+        docAdjZps.Dispose();
+        PsTileDocument reAdjZps = PsDocumentIo.ImportImageAsDocument(adjZpsPath, 32, 8);
+        AssertTrue(reAdjZps != null && reAdjZps.layers.Count == 2, "reload ZPS2 with FX01 + AJ01");
+        if (reAdjZps != null) {
+            PsTileLayer ajL = reAdjZps.layers[0];
+            PsTileLayer baseL = reAdjZps.layers[1];
+            AssertTrue(ajL.IsAdjustment() && ajL.adjKind == PsAdjKind.Hsl() && ajL.adjP1 == 25 && ajL.adjP2 == 40 && ajL.adjP3 == -10,
+                "ZPS2 AJ01 adjustment layer params preserved");
+            AssertTrue(!baseL.IsAdjustment() && baseL.HasFx() && baseL.fxShadowBlur == 4,
+                "ZPS2 FX01 base layer effects preserved alongside AJ01");
+            reAdjZps.Dispose();
+        }
+        File.Delete(adjZpsPath);
+
+        // Verify ZPS2 FX02 trailing block preserves Fill Opacity, Blend If & FX v2 alongside FX01 + AJ01
+        PsTileDocument docFx2Zps = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF303030), 32, 8);
+        docFx2Zps.AddLayer("fx2Layer");
+        docFx2Zps.layers[0].FillAll(unchecked((int)0xFFDD4422));
+        docFx2Zps.layers[0].blendMode = PsBlendMode.PinLight();
+        docFx2Zps.SetLayerEffectsActiveLayer(true, unchecked((int)0xFF000000), 60, 3, 4, 6, false, unchecked((int)0xFFFFFFFF), 2, 100);
+        docFx2Zps.SetLayerAdvancedBlendActiveLayer(45, 32, 220, 16, 240, 12);
+        docFx2Zps.SetLayerFxExtraActiveLayer(
+            true, unchecked((int)0xFFFFFF80), 85, 14,
+            true, unchecked((int)0xFF102030), 55, -2, 5, 7,
+            true, unchecked((int)0xFF22CC88), 75);
+        docFx2Zps.AddAdjustmentLayer(PsAdjKind.Color(), 5, 10, 15, 0, "adjTop");
+        string fx2ZpsPath = "_scratch/test_fx02.zps";
+        AssertTrue(PsDocumentIo.ExportComposite(docFx2Zps, fx2ZpsPath, 100), "export ZPS2 with FX01 + AJ01 + FX02");
+        docFx2Zps.Dispose();
+        PsTileDocument reFx2Zps = PsDocumentIo.ImportImageAsDocument(fx2ZpsPath, 32, 8);
+        AssertTrue(reFx2Zps != null && reFx2Zps.layers.Count == 3, "reload ZPS2 with FX02");
+        if (reFx2Zps != null) {
+            PsTileLayer lFx2 = reFx2Zps.layers[1];
+            AssertTrue(lFx2.blendMode == PsBlendMode.PinLight(), "ZPS2 FX02 PinLight blend mode preserved");
+            AssertTrue(lFx2.fillOpacity == 45 && lFx2.blendIfSrcLo == 32 && lFx2.blendIfSrcHi == 220
+                    && lFx2.blendIfDstLo == 16 && lFx2.blendIfDstHi == 240 && lFx2.blendIfFeather == 12,
+                "ZPS2 FX02 Fill Opacity & Blend If preserved");
+            AssertTrue(lFx2.fxGlowEnabled && lFx2.fxGlowOpacity == 85 && lFx2.fxGlowRadius == 14
+                    && lFx2.fxInnerShadowEnabled && lFx2.fxInnerShadowOffX == -2 && lFx2.fxInnerShadowBlur == 7
+                    && lFx2.fxColorOverlayEnabled && lFx2.fxColorOverlayOpacity == 75,
+                "ZPS2 FX02 OuterGlow, InnerShadow & ColorOverlay preserved");
+            reFx2Zps.Dispose();
+        }
+        File.Delete(fx2ZpsPath);
+
+        // Verify ZPS2 GP01 (Layer Groups) + TX01 (Live Text Layers) + AJ01 (11 Adjustment kinds) round-trip
+        PsTileDocument docS33Zps = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF222222), 32, 8);
+        docS33Zps.AddTextLayer("HELLO", 6, 8, 18, unchecked((int)0xFFFFCC33), true, 1, 2, 130);
+        docS33Zps.AddAdjustmentLayer(PsAdjKind.GradientMap(),
+            unchecked((int)0xFF0A145A), unchecked((int)0xFF8C28A0), unchecked((int)0xFFFADC78), 55, "gradMap33");
+        docS33Zps.GroupRange(0, 1, "标题组33", false);
+        docS33Zps.ToggleGroupExpanded(0);
+        string s33ZpsPath = "_scratch/test_s33_gp_tx.zps";
+        AssertTrue(PsDocumentIo.ExportComposite(docS33Zps, s33ZpsPath, 100), "export ZPS2 with GP01 + TX01 + AJ01(11)");
+        docS33Zps.Dispose();
+        PsTileDocument reS33 = PsDocumentIo.ImportImageAsDocument(s33ZpsPath, 32, 8);
+        AssertTrue(reS33 != null && reS33.layers.Count == 5, "reload ZPS2 with Group Start/End + Adj11 + Text + Base");
+        if (reS33 != null) {
+            AssertTrue(reS33.layers[0].IsGroupStart() && !reS33.layers[0].groupExpanded && !reS33.layers[0].groupPassThrough,
+                "ZPS2 GP01 group header flags preserved");
+            AssertTrue(reS33.layers[1].IsAdjustment() && reS33.layers[1].adjKind == PsAdjKind.GradientMap() && reS33.layers[1].adjP4 == 55,
+                "ZPS2 AJ01 GradientMap (kind 11) preserved");
+            PsTileLayer txL = reS33.layers[2];
+            AssertTrue(txL.IsText() && txL.textContent == "HELLO" && txL.textFontSize == 18
+                    && txL.textBold && txL.textAlign == 1 && txL.textLetterSpacing == 2 && txL.textLineHeightPct == 130,
+                "ZPS2 TX01 live editable text layer metadata preserved");
+            AssertTrue(reS33.layers[3].IsGroupEnd(), "ZPS2 GP01 group end divider preserved");
+            reS33.Dispose();
+        }
+        File.Delete(s33ZpsPath);
+
+        // Stage 35 ZPS2 round-trip: CH01 (Alpha Channels) + PA01 (Saved Vector Paths)
+        PsTileDocument docS35Zps = new PsTileDocument(32, 32, 32, 8);
+        docS35Zps.SelectRect(4, 6, 12, 10);
+        AssertTrue(docS35Zps.SaveSelectionAsChannel("主体蒙版") == 0, "save Alpha Channel for ZPS2");
+        docS35Zps.ClearSelection();
+        List<int> pxsZ = new List<int>(); pxsZ.Add(2); pxsZ.Add(20); pxsZ.Add(20);
+        List<int> pysZ = new List<int>(); pysZ.Add(2); pysZ.Add(2); pysZ.Add(18);
+        AssertTrue(docS35Zps.SavePath("三角路径", pxsZ, pysZ, true) == 0, "save Path for ZPS2");
+        string s35ZpsPath = "_scratch/test_s35_ch_pa.zps";
+        AssertTrue(ZpsCodec.Save(docS35Zps, s35ZpsPath), "save ZPS2 with CH01 + PA01");
+        docS35Zps.Dispose();
+        PsTileDocument reS35 = PsDocumentIo.ImportImageAsDocument(s35ZpsPath, 32, 8);
+        AssertTrue(reS35 != null && reS35.alphaChannels.Count == 1 && reS35.savedPaths.Count == 1,
+            "reload ZPS2 preserves CH01 Alpha Channel and PA01 Saved Path");
+        if (reS35 != null) {
+            AssertTrue(reS35.alphaChannels[0].name == "主体蒙版" && reS35.LoadChannelToSelection(0),
+                "ZPS2 CH01 channel name and mask restored");
+            List<int> rBox = reS35.SelectionBounds();
+            AssertTrue(rBox[0] == 4 && rBox[1] == 6 && rBox[2] == 12 && rBox[3] == 10,
+                "ZPS2 CH01 mask pixel bounds exact");
+            AssertTrue(reS35.savedPaths[0].name == "三角路径" && reS35.savedPaths[0].closed && reS35.savedPaths[0].xs.Count == 3,
+                "ZPS2 PA01 saved path vertices and closed flag restored");
+            reS35.Dispose();
+        }
+        File.Delete(s35ZpsPath);
+
+        // Stage 36 ZPS2 round-trip: GD01 (Guides)
+        PsTileDocument docS36Zps = new PsTileDocument(64, 64, 32, 8);
+        docS36Zps.AddGuide(true, 16);
+        docS36Zps.AddGuide(false, 48);
+        string s36ZpsPath = "_scratch/test_s36_gd01.zps";
+        AssertTrue(ZpsCodec.Save(docS36Zps, s36ZpsPath), "save ZPS2 with GD01 guides");
+        docS36Zps.Dispose();
+        PsTileDocument reS36 = PsDocumentIo.ImportImageAsDocument(s36ZpsPath, 32, 8);
+        AssertTrue(reS36 != null && reS36.guides.Count == 2, "reload ZPS2 preserves GD01 guides");
+        if (reS36 != null) {
+            AssertTrue(reS36.guides[0].isVertical && reS36.guides[0].posPx == 16
+                    && !reS36.guides[1].isVertical && reS36.guides[1].posPx == 48,
+                "ZPS2 GD01 guide orientation and pixel positions exact");
+            reS36.Dispose();
+        }
+        File.Delete(s36ZpsPath);
+
+        // Stage 37 ZPS2 round-trip: SO01 (Smart Object immutable source + transform + smart filters)
+        PsTileDocument docS37Zps = new PsTileDocument(32, 32, 32, 8);
+        docS37Zps.SelectRect(8, 8, 16, 16);
+        docS37Zps.FillSelectionOrLayer(unchecked((int)0xFF20DC40), "绿块37");
+        docS37Zps.ClearSelection();
+        AssertTrue(docS37Zps.ConvertActiveLayerToSmartObject(), "convert Smart Object for ZPS2");
+        AssertTrue(docS37Zps.SetSmartTransformActiveLayer(50, 50, 15, 2, -1), "transform Smart Object");
+        AssertTrue(docS37Zps.SetSmartFiltersActiveLayer(2, 40, 20, 15), "apply Smart Filters");
+        string s37ZpsPath = "_scratch/test_s37_so01.zps";
+        AssertTrue(ZpsCodec.Save(docS37Zps, s37ZpsPath), "save ZPS2 with SO01 smart object");
+        docS37Zps.Dispose();
+        PsTileDocument reS37 = PsDocumentIo.ImportImageAsDocument(s37ZpsPath, 32, 8);
+        AssertTrue(reS37 != null && reS37.layers.Count == 1 && reS37.layers[0].IsSmartObject(),
+            "reload ZPS2 preserves SO01 Smart Object");
+        if (reS37 != null) {
+            PsTileLayer rl = reS37.layers[0];
+            AssertTrue(rl.smartScaleX == 50 && rl.smartAngleDeg == 15 && rl.smartBlurRadius == 2
+                    && rl.smartSharpenAmount == 40 && rl.smartClarity == 20 && rl.smartVignette == 15,
+                "ZPS2 SO01 transform and smart filter params exact");
+            AssertTrue(reS37.SetSmartTransformActiveLayer(100, 100, 0, 0, 0)
+                    && reS37.SetSmartFiltersActiveLayer(0, 0, 0, 0),
+                "Reloaded ZPS2 Smart Object can reset to 100% non-destructively");
+            nint s37Comp = NativeMemory.Alloc(32 * 32 * 4);
+            reS37.CompositeToBuffer(s37Comp);
+            AssertTrue(((reS37.ReadCompositePixel(12, 12, s37Comp) >> 8) & 0xFF) > 200,
+                "Reloaded ZPS2 Smart Object recovered original green pixel losslessly");
+            NativeMemory.Free(s37Comp);
+            reS37.Dispose();
+        }
+        File.Delete(s37ZpsPath);
+
+        // Stage 41 ZPS2 round-trip: TX02 (fontFamily/italic/warp) + FX03 (Bevel & Emboss + Gradient Overlay)
+        PsTileDocument docS41Zps = new PsTileDocument(96, 64, 64, 8);
+        AssertTrue(docS41Zps.AddTextLayer("赞图海报", 12, 16, 22, unchecked((int)0xFFFFFFFF), true, 0, 0, 125) >= 0, "add text for TX02");
+        AssertTrue(docS41Zps.SetTextFontStyleActiveLayer("Segoe UI", true), "set Segoe UI italic");
+        AssertTrue(docS41Zps.SetTextWarpActiveLayer(2, 60), "set Wave warp");
+        AssertTrue(docS41Zps.SetLayerFxV3ActiveLayer(
+            true, 75, 5, 120, unchecked((int)0xFFFFFFFF), 80, unchecked((int)0xFF000000), 70,
+            true, unchecked((int)0xFFFFAA00), unchecked((int)0xFFFF2244), 30, 90), "set FX03 bevel+grad");
+        string s41ZpsPath = "_scratch/test_s41_tx02_fx03.zps";
+        AssertTrue(ZpsCodec.Save(docS41Zps, s41ZpsPath), "save ZPS2 with TX02 + FX03");
+        docS41Zps.Dispose();
+        PsTileDocument reS41 = PsDocumentIo.ImportImageAsDocument(s41ZpsPath, 64, 8);
+        AssertTrue(reS41 != null && reS41.layers.Count == 2, "reload ZPS2 with TX02 + FX03");
+        if (reS41 != null) {
+            PsTileLayer rl = reS41.layers[0];
+            AssertTrue(rl.IsText() && rl.textItalic && rl.textFontFamily == "Segoe UI" && rl.textWarpStyle == 2 && rl.textWarpBend == 60,
+                "ZPS2 TX02 preserves fontFamily, italic, warpStyle, warpBend");
+            AssertTrue(rl.fxBevelEnabled && rl.fxBevelDepth == 75 && rl.fxBevelSize == 5 && rl.fxBevelAngleDeg == 120
+                    && rl.fxGradOverlayEnabled && rl.fxGradAngleDeg == 30 && rl.fxGradOpacity == 90,
+                "ZPS2 FX03 preserves Bevel & Emboss and Gradient Overlay params");
+            reS41.Dispose();
+        }
+        File.Delete(s41ZpsPath);
+
+        // Stage 43 PSD Commercial Interop: Layer Groups (lsct), Clipping Mask, Fill Opacity (iOpa), and ZIP+Prediction (comp=3)
+        PsTileDocument docS43Psd = PsDocumentIo.NewBlankDocument(32, 32, unchecked((int)0xFF203040), 32, 8);
+        docS43Psd.AddLayer("剪贴图层");
+        docS43Psd.layers[0].FillAll(unchecked((int)0xFFCC4422));
+        docS43Psd.layers[0].clippedToBelow = true;
+        docS43Psd.layers[0].fillOpacity = 60;
+        docS43Psd.GroupRange(0, 0, "商业编组", false);
+        docS43Psd.ToggleGroupExpanded(0); // closed folder, Normal isolated group
+        string s43PsdPath = "_scratch/test_s43_pro.psd";
+        AssertTrue(PsDocumentIo.ExportComposite(docS43Psd, s43PsdPath, 100), "export PSD with lsct group + clipping + iOpa");
+        docS43Psd.Dispose();
+        PsTileDocument reS43Psd = PsDocumentIo.ImportImageAsDocument(s43PsdPath, 32, 8);
+        AssertTrue(reS43Psd != null && reS43Psd.layers.Count == 4, "reload PSD with group start + clipped layer + group end + base");
+        if (reS43Psd != null) {
+            AssertTrue(reS43Psd.layers[0].IsGroupStart() && reS43Psd.layers[0].name == "商业编组"
+                    && !reS43Psd.layers[0].groupExpanded && !reS43Psd.layers[0].groupPassThrough,
+                "PSD lsct group header (closed + isolated) preserved");
+            AssertTrue(reS43Psd.layers[1].clippedToBelow && reS43Psd.layers[1].fillOpacity >= 59 && reS43Psd.layers[1].fillOpacity <= 61,
+                "PSD clipping flag and iOpa fillOpacity preserved");
+            AssertTrue(reS43Psd.layers[2].IsGroupEnd(), "PSD lsct bounding divider preserved");
+            reS43Psd.Dispose();
+        }
+        File.Delete(s43PsdPath);
+
+        // Verify PSD ZIP with horizontal prediction (compression=3) channel decode
+        int zw = 16;
+        int zh = 8;
+        int zPlaneLen = zw * zh;
+        nint rawPred = NativeMemory.Alloc(zPlaneLen);
+        nint zOut = NativeMemory.Alloc(zPlaneLen + 64);
+        Span<byte> rpSp = new Span<byte>(rawPred, zPlaneLen);
+        for (int zy = 0; zy < zh; zy = zy + 1) {
+            int row = zy * zw;
+            int prev = 0;
+            for (int zx = 0; zx < zw; zx = zx + 1) {
+                int val = (zx * 12 + zy * 5) & 255;
+                rpSp[row + zx] = (byte)((val - prev) & 255);
+                prev = val;
+            }
+        }
+        int zCompLen = PsNativeKernel.ZlibCompress(rawPred, zPlaneLen, zOut, zPlaneLen + 64);
+        AssertTrue(zCompLen > 6, "compress predicted PSD channel plane");
+        // Build minimal 1-layer RGB PSD where R/G/B/A channels all use compression=3 (ZIP+Prediction)
+        int chDataLen = 2 + zCompLen;
+        int layerRecLen = 18 + 4 * 6 + 16 + 4 + 4 + 4; // rect+chInfo+blend+extra(mask0+range0+pascal4)
+        int layerInfoBody = 2 + layerRecLen + 4 * chDataLen;
+        int layerInfoPad = (layerInfoBody & 1);
+        int layerMaskSecBody = 4 + layerInfoBody + layerInfoPad + 4;
+        int totalZipPsd = 26 + 4 + 4 + 4 + layerMaskSecBody + 2 + 3 * zPlaneLen;
+        byte[] zipPsd = new byte[totalZipPsd];
+        zipPsd[0] = 56; zipPsd[1] = 66; zipPsd[2] = 80; zipPsd[3] = 83; // 8BPS
+        zipPsd[5] = 1; // v1
+        zipPsd[13] = 3; // 3 channels (RGB)
+        zipPsd[17] = (byte)zh;
+        zipPsd[21] = (byte)zw;
+        zipPsd[23] = 8; // 8-bit
+        zipPsd[25] = 3; // RGB
+        int wp = 26 + 4 + 4; // colorModeLen=0, imageResourcesLen=0
+        zipPsd[wp] = (byte)((layerMaskSecBody >> 24) & 255); zipPsd[wp + 1] = (byte)((layerMaskSecBody >> 16) & 255);
+        zipPsd[wp + 2] = (byte)((layerMaskSecBody >> 8) & 255); zipPsd[wp + 3] = (byte)(layerMaskSecBody & 255);
+        wp = wp + 4;
+        int liLen = layerInfoBody + layerInfoPad;
+        zipPsd[wp] = (byte)((liLen >> 24) & 255); zipPsd[wp + 1] = (byte)((liLen >> 16) & 255);
+        zipPsd[wp + 2] = (byte)((liLen >> 8) & 255); zipPsd[wp + 3] = (byte)(liLen & 255);
+        wp = wp + 4;
+        zipPsd[wp] = 0; zipPsd[wp + 1] = 1; wp = wp + 2; // layer count = 1
+        // top=0, left=0, bot=zh, right=zw
+        zipPsd[wp + 11] = (byte)zh; zipPsd[wp + 15] = (byte)zw;
+        zipPsd[wp + 16] = 0; zipPsd[wp + 17] = 4; wp = wp + 18; // 4 channels: -1, 0, 1, 2
+        int[] zChIds = new int[] { -1, 0, 1, 2 };
+        for (int ci = 0; ci < 4; ci = ci + 1) {
+            int cid = zChIds[ci];
+            zipPsd[wp] = (byte)((cid >> 8) & 255); zipPsd[wp + 1] = (byte)(cid & 255);
+            zipPsd[wp + 2] = (byte)((chDataLen >> 24) & 255); zipPsd[wp + 3] = (byte)((chDataLen >> 16) & 255);
+            zipPsd[wp + 4] = (byte)((chDataLen >> 8) & 255); zipPsd[wp + 5] = (byte)(chDataLen & 255);
+            wp = wp + 6;
+        }
+        // 8BIM norm, opacity=255, clip=0, flags=0, filler=0, extraLen=12
+        zipPsd[wp] = 56; zipPsd[wp + 1] = 66; zipPsd[wp + 2] = 73; zipPsd[wp + 3] = 77;
+        zipPsd[wp + 4] = 110; zipPsd[wp + 5] = 111; zipPsd[wp + 6] = 114; zipPsd[wp + 7] = 109;
+        zipPsd[wp + 8] = 255; zipPsd[wp + 15] = 12;
+        wp = wp + 16 + 12; // skip empty maskLen(4)+rangeLen(4)+pascalName(4)
+        for (int ci = 0; ci < 4; ci = ci + 1) {
+            zipPsd[wp] = 0; zipPsd[wp + 1] = 3; wp = wp + 2; // compression = 3 (ZIP + Prediction)
+            NativeMemory.Copy((nint)zipPsd + (nint)wp, zOut, zCompLen);
+            wp = wp + zCompLen;
+        }
+        NativeMemory.Free(rawPred);
+        NativeMemory.Free(zOut);
+        string zipPsdPath = "_scratch/test_s43_zip3.psd";
+        File.WriteAllBytes(zipPsdPath, zipPsd);
+        PsTileDocument reZipPsd = PsDocumentIo.ImportImageAsDocument(zipPsdPath, 32, 8);
+        AssertTrue(reZipPsd != null && reZipPsd.layers.Count == 1, "reload PSD with ZIP+Prediction (comp=3) channels");
+        if (reZipPsd != null) {
+            nint zMat = NativeMemory.Alloc(zw * zh * 4);
+            reZipPsd.MaterializeLayer(reZipPsd.layers[0], zMat);
+            int p52 = reZipPsd.ReadCompositePixel(5, 2, zMat);
+            int expectV = (5 * 12 + 2 * 5) & 255;
+            AssertTrue(((p52 >> 16) & 255) == expectV && ((p52 >> 8) & 255) == expectV && (p52 & 255) == expectV,
+                "PSD ZIP+Prediction horizontal delta reconstruction exact");
+            NativeMemory.Free(zMat);
+            reZipPsd.Dispose();
+        }
+        File.Delete(zipPsdPath);
+
         File.Delete(pngPath);
         File.Delete(jpgPath);
         File.Delete(bmpPath);
+        File.Delete(psdPath);
+        File.Delete(zpsPath);
+        File.Delete(tgaPath);
         doc.Dispose();
-        Console.WriteLine("All ZanPS DocumentIo PNG/JPG/BMP round-trip tests passed with zero leaks.");
+        Console.WriteLine("All ZanPS DocumentIo PNG/JPG/BMP/TGA/PSD/ZPS round-trip tests passed with zero leaks.");
     }
 }

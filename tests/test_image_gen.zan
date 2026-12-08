@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Interop;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Text;
 using System.Threading;
 using ZanPS.AiBridge;
 using ZanPS.Config;
@@ -12,8 +13,15 @@ namespace ZanPS.Tests;
 
 class ImageGenTests {
     static int editsCalls = 0;
+    static int multipartEditsCalls = 0;
+    static int legacyJsonEditsCalls = 0;
     static int genCalls = 0;
     static int assetCalls = 0;
+    static int cdnCalls = 0;
+    static string lastSameOriginAuth = "";
+    static string lastCdnAuth = "";
+    static string genMode = "same_origin";
+    static bool returnMultiVariants = false;
 
     static void AssertTrue(bool cond, string msg) {
         if (!cond) {
@@ -25,16 +33,55 @@ class ImageGenTests {
     static byte[] MakeSolidPng(int w, int h, int argb) {
         ImageBuffer buf = new ImageBuffer(w, h);
         buf.Clear(argb);
-        byte[] bytes = buf.ToPngBytes();
+        byte[] bytes = PsNativeKernel.EncodePngToBytes(buf.Pixels, w, h);
         buf.Dispose();
         return bytes;
+    }
+
+    static bool BytesContainAscii(byte[] hay, int hayLen, string needle) {
+        if (hay == null || needle == null || needle.Length == 0 || hayLen < needle.Length) { return false; }
+        byte[] nd = Encoding.GetBytes(needle);
+        int nLen = nd.Length;
+        int limit = hayLen - nLen;
+        for (int i = 0; i <= limit; i = i + 1) {
+            bool match = true;
+            for (int j = 0; j < nLen; j = j + 1) {
+                if (hay[i + j] != nd[j]) { match = false; break; }
+            }
+            if (match) { return true; }
+        }
+        return false;
     }
 
     static async HttpResponse HandleReq(HttpRequest req) {
         if (req.method == "POST" && req.path == "/v1/images/edits") {
             ImageGenTests.editsCalls = ImageGenTests.editsCalls + 1;
-            if (!req.body.Contains("image_b64") || !req.body.Contains("mask_b64")) {
-                return HttpResponse.BadRequest("missing image_b64 or mask_b64");
+            string ct = req.contentType != null ? req.contentType : "";
+            if (ct.Contains("multipart/form-data")) {
+                ImageGenTests.multipartEditsCalls = ImageGenTests.multipartEditsCalls + 1;
+                byte[] rawBody = req.body != null ? Encoding.GetBytes(req.body) : null;
+                int rawLen = rawBody != null ? rawBody.Length : 0;
+                if (rawBody == null
+                    || !ImageGenTests.BytesContainAscii(rawBody, rawLen, "filename=\"image.png\"")
+                    || !ImageGenTests.BytesContainAscii(rawBody, rawLen, "filename=\"mask.png\"")
+                    || !ImageGenTests.BytesContainAscii(rawBody, rawLen, "name=\"size\"")) {
+                    return HttpResponse.BadRequest("invalid multipart/form-data fields");
+                }
+            } else {
+                ImageGenTests.legacyJsonEditsCalls = ImageGenTests.legacyJsonEditsCalls + 1;
+                if (req.body == null || !req.body.Contains("image_b64") || !req.body.Contains("mask_b64")) {
+                    return HttpResponse.BadRequest("missing image_b64 or mask_b64");
+                }
+            }
+            if (ImageGenTests.returnMultiVariants) {
+                byte[] p0 = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFF10B981));
+                byte[] p1 = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFF3B82F6));
+                byte[] p2 = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFFF59E0B));
+                string b0 = Convert.ToBase64String(p0);
+                string b1 = Convert.ToBase64String(p1);
+                string b2 = Convert.ToBase64String(p2);
+                return HttpResponse.Json(
+                    "{\"data\":[{\"b64_json\":\"" + b0 + "\"},{\"b64_json\":\"" + b1 + "\"},{\"b64_json\":\"" + b2 + "\"}]}");
             }
             byte[] png = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFF10B981));
             string b64 = Convert.ToBase64String(png);
@@ -43,16 +90,36 @@ class ImageGenTests {
 
         if (req.method == "POST" && req.path == "/v1/images/generations") {
             ImageGenTests.genCalls = ImageGenTests.genCalls + 1;
+            if (ImageGenTests.genMode == "data_uri") {
+                byte[] png = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFF38BDF8));
+                string b64 = Convert.ToBase64String(png);
+                return HttpResponse.Json("{\"data\":[{\"url\":\"data:image/png;base64," + b64 + "\"}]}");
+            }
+            if (ImageGenTests.genMode == "cross_origin") {
+                string cdnUrl = "http://127.0.0.1:18937/cdn/fill.png";
+                return HttpResponse.Json("{\"data\":[{\"url\":\"" + cdnUrl + "\"}]}");
+            }
             string url = "http://127.0.0.1:18936/assets/fill.png";
             return HttpResponse.Json("{\"data\":[{\"url\":\"" + url + "\"}]}");
         }
 
         if (req.method == "GET" && req.path == "/assets/fill.png") {
             ImageGenTests.assetCalls = ImageGenTests.assetCalls + 1;
+            ImageGenTests.lastSameOriginAuth = req.authorization != null ? req.authorization : "";
             byte[] png = ImageGenTests.MakeSolidPng(128, 128, unchecked((int)0xFFF59E0B));
             return HttpResponse.Bytes(png, png.Length, "image/png");
         }
 
+        return HttpResponse.NotFound();
+    }
+
+    static async HttpResponse HandleCdnReq(HttpRequest req) {
+        if (req.method == "GET" && req.path == "/cdn/fill.png") {
+            ImageGenTests.cdnCalls = ImageGenTests.cdnCalls + 1;
+            ImageGenTests.lastCdnAuth = req.authorization != null ? req.authorization : "";
+            byte[] png = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFFA855F7));
+            return HttpResponse.Bytes(png, png.Length, "image/png");
+        }
         return HttpResponse.NotFound();
     }
 
@@ -62,6 +129,9 @@ class ImageGenTests {
         HttpServer server = new HttpServer("127.0.0.1", port);
         server.OnRequest(ImageGenTests.HandleReq);
         server.Start();
+        HttpServer cdnServer = new HttpServer("127.0.0.1", 18937);
+        cdnServer.OnRequest(ImageGenTests.HandleCdnReq);
+        cdnServer.Start();
         await Task.Delay(60);
 
         PsAppConfig cfg = new PsAppConfig();
@@ -72,18 +142,28 @@ class ImageGenTests {
 
         AssertTrue(PsImageGenService.IsImageConfigured(cfg), "image config valid");
 
-        // 1. Selection-masked Generative Fill (/images/edits + b64_json)
+        // 0. Standard API size mapping check
+        int[] szSq = PsImageGenService.ChooseStandardApiSize(64, 64);
+        int[] szLand = PsImageGenService.ChooseStandardApiSize(320, 160);
+        int[] szPort = PsImageGenService.ChooseStandardApiSize(160, 320);
+        AssertTrue(szSq[0] == 512 && szSq[1] == 512, "small square maps to 512x512");
+        AssertTrue(szLand[0] == 1536 && szLand[1] == 1024, "landscape maps to 1536x1024");
+        AssertTrue(szPort[0] == 1024 && szPort[1] == 1536, "portrait maps to 1024x1536");
+
+        // 1. Selection-masked Generative Fill (standard RFC 7578 multipart/form-data /images/edits + b64_json)
         PsTileDocument doc = PsDocumentIo.NewDemoDocument(256, 192, 128, 20);
         doc.SelectRect(64, 48, 64, 64);
         PsImageEditPayload payload = PsImageGenService.CaptureSelectionPayload(doc);
         AssertTrue(payload.hasMask, "selection mask captured");
+        AssertTrue(payload.apiW == 512 && payload.apiH == 512, "selection mapped to 512x512");
         AssertTrue(payload.imagePng != null && payload.imagePng.Length > 20, "cropped composite PNG encoded");
         AssertTrue(payload.maskPng != null && payload.maskPng.Length > 20, "edit mask PNG encoded");
 
         PsImageGenResult fillRes = await PsImageGenService.RunImageActionAsync(
             cfg, "gen_fill", "发光翡翠晶体", payload);
-        AssertTrue(fillRes.ok, "gen_fill ok: " + fillRes.errorText);
-        AssertTrue(ImageGenTests.editsCalls == 1, "/images/edits called once");
+        AssertTrue(fillRes.ok, "gen_fill multipart ok: " + fillRes.errorText);
+        AssertTrue(ImageGenTests.editsCalls == 1 && ImageGenTests.multipartEditsCalls == 1,
+            "/images/edits called once with multipart/form-data");
 
         int layersBefore = doc.layers.Count;
         doc.PasteGeneratedRegionAsNewLayer(
@@ -105,6 +185,44 @@ class ImageGenTests {
         AssertTrue(doc.Undo(), "undo generative fill");
         AssertTrue(doc.layers.Count == layersBefore, "undo removed AI layer cleanly");
 
+        // 1b. Legacy JSON edits fallback mode still supported when requested
+        PsImageGenResult legacyRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_fill", "兼容旧接口填充", payload, 1, null, true);
+        AssertTrue(legacyRes.ok && ImageGenTests.legacyJsonEditsCalls == 1, "legacyJsonEdits mode ok");
+        legacyRes.Dispose();
+
+        // 1c. Multi-candidate variants (n=3) + Generative Expand Outpainting + Seamless Blend
+        ImageGenTests.returnMultiVariants = true;
+        PsTileDocument expDoc = new PsTileDocument(64, 64, 64, 10);
+        expDoc.FillSelectionOrLayer(unchecked((int)0xFF285896), "底图");
+        AssertTrue(expDoc.PrepareOutpaintCanvas(16, 8, 16, 8), "PrepareOutpaintCanvas ok");
+        PsImageEditPayload expPayload = PsImageGenService.CaptureOutpaintPayload(expDoc);
+        AssertTrue(expPayload.hasMask && expPayload.boxW == 96 && expPayload.boxH == 80,
+            "CaptureOutpaintPayload captured expanded 96x80 canvas + mask");
+        PsImageGenResult expRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_expand", "", expPayload, 3, null, false);
+        AssertTrue(expRes.ok && expRes.VariantCount() == 3, "gen_expand returned 3 candidate variants");
+        ImageBuffer v1 = expRes.SelectVariant(1);
+        AssertTrue(v1 != null && expRes.activeVariantIndex == 1 && expRes.resultImage == v1,
+            "SelectVariant(1) switches active candidate cleanly");
+        expDoc.PasteGeneratedRegionSeamless(
+            expRes.layerName, expRes.historyTitle,
+            expRes.resultImage.Pixels, expRes.resultImage.Width, expRes.resultImage.Height,
+            expRes.boxX, expRes.boxY, expRes.boxW, expRes.boxH, expRes.useSelectionMask, 4, true);
+        expRes.Dispose();
+        expDoc.Dispose();
+        ImageGenTests.returnMultiVariants = false;
+
+        // 1d. Cooperative CancelToken aborts cleanly before hitting server
+        PsCancelToken tok = new PsCancelToken();
+        tok.Cancel();
+        int callsBeforeCancel = ImageGenTests.editsCalls;
+        PsImageGenResult cancelRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_fill", "取消测试", payload, 1, tok, false);
+        AssertTrue(!cancelRes.ok && cancelRes.cancelled && ImageGenTests.editsCalls == callsBeforeCancel,
+            "cancelled PsCancelToken aborts immediately without sending request");
+        cancelRes.Dispose();
+
         // 2. Unmasked full-canvas generation (/images/generations + URL download)
         doc.ClearSelection();
         PsImageEditPayload fullPayload = PsImageGenService.CaptureSelectionPayload(doc);
@@ -114,6 +232,24 @@ class ImageGenTests {
             cfg, "gen_fill", "金色暖阳背景", fullPayload);
         AssertTrue(urlRes.ok, "url generation ok: " + urlRes.errorText);
         AssertTrue(ImageGenTests.genCalls == 1 && ImageGenTests.assetCalls == 1, "generations + asset URL fetched");
+        AssertTrue(ImageGenTests.lastSameOriginAuth == "Bearer sk-img-test", "same-origin asset receives auth header");
+
+        // 2b. data:image/png;base64,... URI returned in url field (Stage 17)
+        ImageGenTests.genMode = "data_uri";
+        PsImageGenResult dataUriRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_fill", "冰蓝光效", fullPayload);
+        AssertTrue(dataUriRes.ok, "data_uri generation ok: " + dataUriRes.errorText);
+        AssertTrue(dataUriRes.resultImage != null && dataUriRes.resultImage.Width == 64, "data_uri decoded 64x64 image");
+        dataUriRes.Dispose();
+
+        // 2c. Cross-origin CDN URL omits Authorization header (Stage 17)
+        ImageGenTests.genMode = "cross_origin";
+        PsImageGenResult cdnRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_fill", "紫罗兰背景", fullPayload);
+        AssertTrue(cdnRes.ok, "cross_origin CDN download ok: " + cdnRes.errorText);
+        AssertTrue(ImageGenTests.cdnCalls == 1, "cross_origin CDN fetched once");
+        AssertTrue(ImageGenTests.lastCdnAuth == "", "cross-origin CDN must NOT receive Authorization header");
+        cdnRes.Dispose();
         doc.PasteGeneratedRegionAsNewLayer(
             urlRes.layerName, urlRes.historyTitle,
             urlRes.resultImage.Pixels, urlRes.resultImage.Width, urlRes.resultImage.Height,
@@ -144,7 +280,9 @@ class ImageGenTests {
 
         server.Stop();
         server.Dispose();
-        Console.WriteLine("All ZanPS ImageGen + Cutout + URL/b64 tests passed with zero leaks.");
+        cdnServer.Stop();
+        cdnServer.Dispose();
+        Console.WriteLine("All ZanPS ImageGen (multipart/outpaint/variants/cancel) + Cutout tests passed with zero leaks.");
         return 0;
     }
 }

@@ -3,20 +3,45 @@ using System.Collections.Generic;
 
 namespace ZanPS.Engine;
 
-// 对齐 Adobe Photoshop 工具栏习惯与快捷键。
+// 工具定义、编辑器状态与多文档会话模型（纯领域层，无 UI 依赖）。
 public class PsToolId {
     public static string Move() { return "move"; }         // V
     public static string Marquee() { return "marquee"; }   // M
+    public static string EllipseMarquee() { return "ellipse"; } // O
     public static string Lasso() { return "lasso"; }       // L
     public static string Wand() { return "wand"; }         // W (魔棒/AI主体选择)
     public static string Crop() { return "crop"; }         // C
     public static string Eyedropper() { return "eyedropper"; } // I
     public static string Brush() { return "brush"; }       // B
+    public static string SpotHeal() { return "spotheal"; } // J
+    public static string DodgeBurn() { return "dodgeburn"; } // Y
+    public static string Sponge() { return "sponge"; }     // 海绵 (饱和/去饱和)
+    public static string Retouch() { return "retouch"; }   // R (模糊/锐化/涂抹)
+    public static string CloneStamp() { return "clone"; }  // S
     public static string Eraser() { return "eraser"; }     // E
     public static string Fill() { return "fill"; }         // G
+    public static string Gradient() { return "gradient"; } // K
+    public static string Shape() { return "shape"; }       // U (矢量形状)
+    public static string Liquify() { return "liquify"; }   // Q (液化变形)
+    public static string Pen() { return "pen"; }           // P (钢笔路径)
     public static string Text() { return "text"; }         // T
     public static string Hand() { return "hand"; }         // H (或 Space 临时)
     public static string Zoom() { return "zoom"; }         // Z
+}
+
+public class PsSymmetryMode {
+    public static int Off() { return 0; }
+    public static int Vertical() { return 1; }
+    public static int Horizontal() { return 2; }
+    public static int Quad() { return 3; }
+    public static int Radial6() { return 4; }
+    public static string Label(int mode) {
+        if (mode == 1) { return "垂直镜像"; }
+        if (mode == 2) { return "水平镜像"; }
+        if (mode == 3) { return "四象限对称"; }
+        if (mode == 4) { return "6瓣曼陀罗"; }
+        return "关闭对称";
+    }
 }
 
 public class PsToolInfo {
@@ -34,18 +59,28 @@ public class PsToolInfo {
 
     public static List<PsToolInfo> StandardTools() {
         List<PsToolInfo> list = new List<PsToolInfo>();
-        list.Add(new PsToolInfo(PsToolId.Move(), "移动", "V", "move"));
-        list.Add(new PsToolInfo(PsToolId.Marquee(), "矩形选框", "M", "square"));
-        list.Add(new PsToolInfo(PsToolId.Lasso(), "套索", "L", "edit-3"));
-        list.Add(new PsToolInfo(PsToolId.Wand(), "AI魔棒", "W", "star"));
-        list.Add(new PsToolInfo(PsToolId.Crop(), "裁剪", "C", "crop"));
-        list.Add(new PsToolInfo(PsToolId.Eyedropper(), "吸管", "I", "droplet"));
-        list.Add(new PsToolInfo(PsToolId.Brush(), "画笔", "B", "edit-2"));
-        list.Add(new PsToolInfo(PsToolId.Eraser(), "橡皮擦", "E", "delete"));
-        list.Add(new PsToolInfo(PsToolId.Fill(), "油漆桶", "G", "layers"));
-        list.Add(new PsToolInfo(PsToolId.Text(), "文字", "T", "type"));
-        list.Add(new PsToolInfo(PsToolId.Hand(), "抓手", "H", "hand"));
-        list.Add(new PsToolInfo(PsToolId.Zoom(), "缩放", "Z", "zoom-in"));
+        list.Add(new PsToolInfo(PsToolId.Move(), "移动工具", "V", "<path d='M5 3l14 9l-6 2l-2 6z'/>"));
+        list.Add(new PsToolInfo(PsToolId.Marquee(), "矩形选框", "M", "<rect x='4' y='5' width='16' height='14' stroke-dasharray='3 2'/>"));
+        list.Add(new PsToolInfo(PsToolId.EllipseMarquee(), "椭圆选框", "O", "<ellipse cx='12' cy='12' rx='8' ry='6' stroke-dasharray='3 2'/>"));
+        list.Add(new PsToolInfo(PsToolId.Lasso(), "套索工具", "L", "<path d='M12 4c4.5 0 8 2.8 8 6.2c0 3.5-3.5 6.3-8 6.3s-8-2.8-8-6.3c0-3.4 3.5-6.2 8-6.2z'/><path d='M9 16.5c-2 1-3 2.6-2 4.2'/>"));
+        list.Add(new PsToolInfo(PsToolId.Wand(), "魔棒 / AI选择", "W", "wand"));
+        list.Add(new PsToolInfo(PsToolId.Crop(), "裁剪工具", "C", "crop"));
+        list.Add(new PsToolInfo(PsToolId.Eyedropper(), "吸管工具", "I", "color-picker"));
+        list.Add(new PsToolInfo(PsToolId.Brush(), "画笔工具", "B", "brush"));
+        list.Add(new PsToolInfo(PsToolId.SpotHeal(), "污点修复", "J", "<path d='M5 19l9-9l3 3l-9 9H5z'/><path d='M16 4l4 4l-2 2l-4-4z'/>"));
+        list.Add(new PsToolInfo(PsToolId.DodgeBurn(), "减淡/加深", "Y", "<circle cx='11' cy='10' r='5'/><path d='M14.5 13.5L20 19'/>"));
+        list.Add(new PsToolInfo(PsToolId.Sponge(), "海绵工具", "N", "<circle cx='12' cy='12' r='7'/><circle cx='9.5' cy='10' r='1'/><circle cx='14' cy='9.5' r='1'/><circle cx='11.5' cy='14' r='1'/>"));
+        list.Add(new PsToolInfo(PsToolId.Retouch(), "模糊/锐化/涂抹", "R", "droplet"));
+        list.Add(new PsToolInfo(PsToolId.CloneStamp(), "仿制图章", "S", "<path d='M8 15h8v3H8z'/><path d='M10 15v-2.5c0-1.5-2-2.5-2-4.5a4 4 0 0 1 8 0c0 2-2 3-2 4.5V15'/><path d='M6 20h12'/>"));
+        list.Add(new PsToolInfo(PsToolId.Eraser(), "橡皮擦", "E", "eraser"));
+        list.Add(new PsToolInfo(PsToolId.Fill(), "油漆桶", "G", "bucket-droplet"));
+        list.Add(new PsToolInfo(PsToolId.Gradient(), "渐变工具", "K", "<rect x='4' y='5' width='16' height='14' rx='2'/><path d='M4 15l6-6l4 4l6-6'/>"));
+        list.Add(new PsToolInfo(PsToolId.Shape(), "矢量形状", "U", "<rect x='4' y='5' width='11' height='11' rx='2'/><circle cx='16' cy='15' r='4.5'/>"));
+        list.Add(new PsToolInfo(PsToolId.Liquify(), "液化变形", "Q", "<path d='M4 12c3-5 5-5 8 0s5 5 8 0'/><path d='M4 17c3-4 5-4 8 0s5 4 8 0'/>"));
+        list.Add(new PsToolInfo(PsToolId.Pen(), "钢笔路径", "P", "<path d='M12 19l7-7l3 3l-7 7l-3-3z'/><path d='M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z'/><path d='M2 2l7.586 7.586'/><circle cx='11' cy='11' r='2'/>"));
+        list.Add(new PsToolInfo(PsToolId.Text(), "文字工具", "T", "cursor-text"));
+        list.Add(new PsToolInfo(PsToolId.Hand(), "抓手工具", "H", "hand-stop"));
+        list.Add(new PsToolInfo(PsToolId.Zoom(), "缩放工具", "Z", "zoom-in"));
         return list;
     }
 
@@ -104,15 +139,53 @@ public class PsEditorState {
     public int cursorDocX;
     public int cursorDocY;
     public bool cursorInside;
+    public bool hoverValid;
+    public int hoverColor;
     public bool hasSelection;
     public int selX;
     public int selY;
     public int selW;
     public int selH;
+    public int selectionOp; // 0 = 新选区, 1 = 并集(+), 2 = 差集(-), 3 = 交集(∩)
+    public bool showRulers;
+    public bool twoColumnToolbox;
+    public int wandTolerance;
+    public int fillTolerance;
+    public string textContent;
+    public int textSize;
+    public bool cropPending;
+    public int cropX;
+    public int cropY;
+    public int cropW;
+    public int cropH;
+    public bool transformPending;
+    public int transformScaleX;
+    public int transformScaleY;
+    public int transformAngle;
+    public int transformTx;
+    public int transformTy;
+    public bool cloneSourceSet;
+    public int cloneSourceX;
+    public int cloneSourceY;
+    public int gradientMode; // 0 = 线性前景->背景, 1 = 径向前景->透明
+    public int dodgeBurnMode; // 0 = 减淡(提亮), 1 = 加深(压暗)
+    public int retouchMode; // 0 = 模糊, 1 = 锐化, 2 = 涂抹
+    public int retouchStrength; // 1..100
+    public int colorRangeFuzziness; // 10..200
+    public int shapeKind; // 0 = 矩形/圆角, 1 = 椭圆, 2 = 直线
+    public int shapeRadius; // 0..64 圆角半径
+    public int shapeStrokeWidth; // 0..24 描边宽度 (0=纯填充)
+    public bool shapeNewLayer; // 是否新建形状图层
+    public int liquifyMode; // 0 = 向前变形, 1 = 膨胀, 2 = 收缩
+    public bool penClosed; // 钢笔路径是否闭合
+    public int penStrokeWidth; // 钢笔描边线宽 1..32
+    public bool spongeSaturate; // 海绵工具模式: false=去色, true=加色
+    public int symmetryMode; // 0=关, 1=垂直, 2=水平, 3=四象限, 4=6瓣曼陀罗
     public List<PsLayerMeta> layers;
     public int activeLayerIndex;
     public List<PsHistoryEntry> history;
     public int historyIndex;
+    public List<int> recentColors;
 
     public PsEditorState() {
         this.docName = "未命名-1.zps";
@@ -128,11 +201,48 @@ public class PsEditorState {
         this.cursorDocX = 0;
         this.cursorDocY = 0;
         this.cursorInside = false;
+        this.hoverValid = false;
+        this.hoverColor = 0;
         this.hasSelection = false;
         this.selX = 0;
         this.selY = 0;
         this.selW = 0;
         this.selH = 0;
+        this.selectionOp = 0;
+        this.showRulers = true;
+        this.twoColumnToolbox = false;
+        this.wandTolerance = 28;
+        this.fillTolerance = 24;
+        this.textContent = "Zan Photo";
+        this.textSize = 44;
+        this.cropPending = false;
+        this.cropX = 0;
+        this.cropY = 0;
+        this.cropW = 0;
+        this.cropH = 0;
+        this.transformPending = false;
+        this.transformScaleX = 100;
+        this.transformScaleY = 100;
+        this.transformAngle = 0;
+        this.transformTx = 0;
+        this.transformTy = 0;
+        this.cloneSourceSet = false;
+        this.cloneSourceX = 0;
+        this.cloneSourceY = 0;
+        this.gradientMode = 0;
+        this.dodgeBurnMode = 0;
+        this.retouchMode = 0;
+        this.retouchStrength = 55;
+        this.colorRangeFuzziness = 48;
+        this.shapeKind = 0;
+        this.shapeRadius = 12;
+        this.shapeStrokeWidth = 0;
+        this.shapeNewLayer = true;
+        this.liquifyMode = 0;
+        this.penClosed = true;
+        this.penStrokeWidth = 3;
+        this.spongeSaturate = false;
+        this.symmetryMode = 0;
         this.layers = new List<PsLayerMeta>();
         PsLayerMeta bg = new PsLayerMeta("layer-0", "背景");
         PsLayerMeta l1 = new PsLayerMeta("layer-1", "图层 1 (AI 润色)");
@@ -142,6 +252,32 @@ public class PsEditorState {
         this.history = new List<PsHistoryEntry>();
         this.history.Add(new PsHistoryEntry("新建画布 1280×800", "初始", false));
         this.historyIndex = 0;
+        this.recentColors = new List<int>();
+        this.recentColors.Add(unchecked((int)0xFF18181B));
+        this.recentColors.Add(unchecked((int)0xFFFFFFFF));
+        this.recentColors.Add(unchecked((int)0xFFEF4444));
+        this.recentColors.Add(unchecked((int)0xFF38BDF8));
+        this.recentColors.Add(unchecked((int)0xFF22C55E));
+        this.recentColors.Add(unchecked((int)0xFFF59E0B));
+    }
+
+    public void RecordRecentColor(int argb) {
+        if (this.recentColors == null) {
+            this.recentColors = new List<int>();
+        }
+        int col = argb | unchecked((int)0xFF000000);
+        if (this.recentColors.Count > 0 && this.recentColors[0] == col) {
+            return;
+        }
+        for (int i = this.recentColors.Count - 1; i >= 0; i = i - 1) {
+            if (this.recentColors[i] == col) {
+                this.recentColors.RemoveAt(i);
+            }
+        }
+        this.recentColors.Insert(0, col);
+        while (this.recentColors.Count > 6) {
+            this.recentColors.RemoveAt(this.recentColors.Count - 1);
+        }
     }
 
     public void SwapColors() {
@@ -153,5 +289,59 @@ public class PsEditorState {
     public void ResetColors() {
         this.fgColor = 0xFF000000;
         this.bgColor = 0xFFFFFFFF;
+    }
+}
+
+// 内部像素剪贴板：支持选区/图层跨文档标签页复制、剪切与粘贴（原生内存由宿主 Dispose 释放）。
+public class PsPixelClipboard {
+    public nint pixels;
+    public int width;
+    public int height;
+    public int offsetX;
+    public int offsetY;
+    public string sourceName;
+    public bool hasData;
+
+    public PsPixelClipboard() {
+        this.pixels = 0;
+        this.width = 0;
+        this.height = 0;
+        this.offsetX = 0;
+        this.offsetY = 0;
+        this.sourceName = "";
+        this.hasData = false;
+    }
+
+    public void Clear() {
+        if (this.pixels != 0) {
+            NativeMemory.Free(this.pixels);
+            this.pixels = 0;
+        }
+        this.width = 0;
+        this.height = 0;
+        this.offsetX = 0;
+        this.offsetY = 0;
+        this.sourceName = "";
+        this.hasData = false;
+    }
+
+    public bool SetPixels(nint srcPixels, int w, int h, int offX, int offY, string name) {
+        if (srcPixels == 0 || w <= 0 || h <= 0) { return false; }
+        this.Clear();
+        int bytes = w * h * 4;
+        this.pixels = NativeMemory.Alloc(bytes);
+        if (this.pixels == 0) { return false; }
+        NativeMemory.Copy(this.pixels, srcPixels, bytes);
+        this.width = w;
+        this.height = h;
+        this.offsetX = offX;
+        this.offsetY = offY;
+        this.sourceName = name != null ? name : "";
+        this.hasData = true;
+        return true;
+    }
+
+    public void Dispose() {
+        this.Clear();
     }
 }

@@ -1,0 +1,743 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using Gui;
+using Gui.Backend;
+using Gui.Widget;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+public delegate void PsSwatchVoidCb();
+
+// Zan Photo Studio 暗色工作室主题 CSS 与品牌微件集合：
+// 1. PsThemeSupport: 兜底注入炭灰 + 钴蓝样式表
+// 2. PsBrandBadgeControl: 左上角 [ZP] 蓝框深底徽标
+// 3. PsColorSwatchControl: 左下角工具箱交叠前景色/背景色块（含复位黑白与交换双箭头热点）
+// 4. PsLayerThumbControl: 图层行 32×24 实时像素缩略图（透明棋盘格 + 瓦片下采样）
+public class PsThemeSupport {
+    public static string StudioCss() {
+        return
+            ":root {\n" +
+            "  --primary: #1473e6;\n" +
+            "  --primary-hover: #2680eb;\n" +
+            "  --primary-pressed: #0d66d0;\n" +
+            "  --primary-subtle: #1e3758;\n" +
+            "  --bg-primary: #262626;\n" +
+            "  --bg-secondary: #323232;\n" +
+            "  --bg-tertiary: #3c3c3c;\n" +
+            "  --bg-hover: #444444;\n" +
+            "  --bg-active: #1b1b1b;\n" +
+            "  --border-primary: #474747;\n" +
+            "  --border-secondary: #383838;\n" +
+            "  --border-focus: #2680eb;\n" +
+            "  --divider: #1c1c1c;\n" +
+            "  --text-primary: #e3e3e3;\n" +
+            "  --text-secondary: #b0b0b0;\n" +
+            "  --text-tertiary: #888888;\n" +
+            "}\n" +
+            "button { border-radius: 3; }\n" +
+            "button.primary:not(.outline):not(.ghost):not(.text) { background: #1473e6; border: 1 #2680eb; color: #ffffff; }\n" +
+            "button.primary:not(.outline):not(.ghost):not(.text):hover { background: #2680eb; }\n" +
+            "button.secondary { background: #363636; border: 1 #454545; color: #e3e3e3; }\n" +
+            "button.secondary:hover { background: #424242; border: 1 #555555; }\n" +
+            "button.ghost { background: transparent; border: 0; color: #d0d0d0; }\n" +
+            "button.ghost:hover { background: #3a3a3a; color: #ffffff; }\n" +
+            "button.ps-menu-btn { background: transparent; border: 0; border-radius: 2; padding: 2 7; color: #dcdcdc; }\n" +
+            "button.ps-menu-btn:hover { background: #3d3d3d; color: #ffffff; }\n" +
+            "button.ps-tool-btn { background: transparent; border: 1 transparent; border-radius: 3; color: #cccccc; }\n" +
+            "button.ps-tool-btn:hover { background: #383838; border: 1 #4a4a4a; color: #ffffff; }\n" +
+            "button.ps-tool-active { background: #1b1b1b; border: 1 #555555; border-radius: 3; color: #ffffff; }\n" +
+            "button.ps-tab-active { background: #2c2c2c; border-top: 2 #2680eb; border-left: 1 #3a3a3a; border-right: 1 #3a3a3a; border-bottom: 0; border-radius: 0; color: #f0f0f0; }\n" +
+            "button.ps-tab-idle { background: #1e1e1e; border: 0; border-radius: 0; color: #8c8c8c; }\n" +
+            "button.ps-tab-idle:hover { background: #272727; color: #cfcfcf; }\n" +
+            "contextmenu, richmenupanel { background: #2c2c2c; border: 1 #484848; border-radius: 3; color: #e3e3e3; }\n" +
+            "input, textarea, select { background: #1c1c1c; border: 1 #3e3e3e; border-radius: 3; color: #e3e3e3; }\n" +
+            "input:focus, textarea:focus, select:focus { background: #1a1a1a; border-color: #2680eb; }\n" +
+            "input:disabled, textarea:disabled, select:disabled { background: #222222; color: #606060; }\n";
+    }
+}
+
+public class PsBrandBadgeControl : Control {
+    public PsBrandBadgeControl() {
+        this.InitControl("psbrand");
+        this.Tip = "Zan Photo Studio";
+    }
+
+    public override void OnMeasure(App app) {
+        int s = app != null ? app.Scale(22) : 22;
+        int h = app != null ? app.Scale(20) : 20;
+        this.prefW = s;
+        this.prefH = h;
+    }
+
+    public override void OnPaint(App app) {
+        if (app == null || app.canvas == null) { return; }
+        Canvas c = app.canvas;
+        int r = app.Scale(4);
+        c.FillRoundRect(this.bx, this.by, this.bw, this.bh, r, unchecked((int)0xFF001E36));
+        c.DrawRoundRect(this.bx, this.by, this.bw, this.bh, r, unchecked((int)0xFF31A8FF), 1);
+        int fs = app.Scale(11);
+        int tw = Canvas.MeasureText("ZP", fs);
+        int tx = this.bx + (this.bw - tw) / 2;
+        int ty = Canvas.CenterTextY(this.by, this.bh, fs);
+        c.DrawTextBold(tx, ty, "ZP", unchecked((int)0xFF31A8FF), fs);
+    }
+}
+
+public class PsColorSwatchControl : Control {
+    public PsEditorState state;
+    public PsSwatchVoidCb onSwap;
+    public PsSwatchVoidCb onReset;
+    public PsSwatchVoidCb onPickColor;
+
+    public PsColorSwatchControl(PsEditorState state) {
+        this.InitControl("psswatch");
+        this.state = state;
+        this.Tip = "前景色 / 背景色 (X 交换, D 默认黑白)";
+    }
+
+    public override int PointerCursor() { return 0; }
+
+    public override void OnMeasure(App app) {
+        int s = app != null ? app.Scale(36) : 36;
+        this.prefW = s;
+        this.prefH = s;
+    }
+
+    public override void OnPointerDown(RoutedEventArgs e) {
+        base.OnPointerDown(e);
+        int lx = e.x - this.bx;
+        int ly = e.y - this.by;
+        int halfW = this.bw / 2;
+        int halfH = this.bh / 2;
+        if (lx >= halfW && ly < halfH) {
+            if (this.onSwap != null) { this.onSwap(); }
+            return;
+        }
+        if (lx < halfW && ly >= halfH + this.bh / 8) {
+            if (this.onReset != null) { this.onReset(); }
+            return;
+        }
+        if (this.onPickColor != null) { this.onPickColor(); }
+    }
+
+    public override void OnPaint(App app) {
+        if (app == null || app.canvas == null || this.state == null) { return; }
+        Canvas c = app.canvas;
+        int box = Math.Max(12, this.bw * 44 / 100);
+        int fgX = this.bx + app.Scale(2);
+        int fgY = this.by + app.Scale(2);
+        int bgX = this.bx + this.bw - box - app.Scale(2);
+        int bgY = this.by + this.bh - box - app.Scale(2);
+
+        // 右上角交换双箭头 (⇄)
+        int swX = this.bx + this.bw - app.Scale(11);
+        int swY = this.by + app.Scale(3);
+        int arm = app.Scale(6);
+        int arrowCol = unchecked((int)0xFFB8B8B8);
+        c.DrawLine(swX, swY + arm / 2, swX + arm, swY + arm / 2, arrowCol, 1);
+        c.DrawLine(swX + arm, swY + arm / 2, swX + arm, swY + arm, arrowCol, 1);
+        c.DrawLine(swX + arm - 2, swY + 1, swX + arm, swY + arm / 2, arrowCol, 1);
+
+        // 左下角默认黑白小块 (D)
+        int mini = Math.Max(5, app.Scale(6));
+        int mX = this.bx + app.Scale(2);
+        int mY = this.by + this.bh - mini - app.Scale(2);
+        c.FillRect(mX + mini / 2, mY - mini / 2, mini, mini, unchecked((int)0xFFFFFFFF));
+        c.DrawRect(mX + mini / 2, mY - mini / 2, mini, mini, unchecked((int)0xFF1A1A1A), 1);
+        c.FillRect(mX, mY, mini, mini, unchecked((int)0xFF111111));
+        c.DrawRect(mX, mY, mini, mini, unchecked((int)0xFF999999), 1);
+
+        // 背景色方块（右下）
+        int bgCol = this.state.bgColor | unchecked((int)0xFF000000);
+        c.FillRect(bgX, bgY, box, box, bgCol);
+        c.DrawRect(bgX, bgY, box, box, unchecked((int)0xFF121212), 1);
+        c.DrawRect(bgX + 1, bgY + 1, box - 2, box - 2, unchecked((int)0xFFCCCCCC), 1);
+
+        // 前景色方块（左上交叠）
+        int fgCol = this.state.fgColor | unchecked((int)0xFF000000);
+        c.FillRect(fgX, fgY, box, box, fgCol);
+        c.DrawRect(fgX, fgY, box, box, unchecked((int)0xFF121212), 1);
+        c.DrawRect(fgX + 1, fgY + 1, box - 2, box - 2, unchecked((int)0xFFEEEEEE), 1);
+    }
+}
+
+public class PsLayerThumbControl : Control {
+    private string memKey;
+    private string maskKey;
+    private bool hasImage;
+    private bool hasMask;
+    private bool editingMask;
+    private int adjKind;
+
+    public PsLayerThumbControl(PsTileDocument doc, PsTileLayer layer, string keyTag) {
+        this.InitControl("psthumb");
+        string tag = keyTag != null ? keyTag : "0";
+        this.memKey = "mem:ps_lthumb_" + tag;
+        this.maskKey = "mem:ps_lmask_" + tag;
+        this.hasImage = false;
+        this.hasMask = false;
+        this.editingMask = false;
+        this.adjKind = 0;
+        this.UpdateFromLayer(doc, layer);
+    }
+
+    public void UpdateFromLayer(PsTileDocument doc, PsTileLayer layer) {
+        if (doc == null || layer == null) {
+            this.hasImage = false;
+            this.hasMask = false;
+            this.editingMask = false;
+            this.adjKind = 0;
+            return;
+        }
+        this.adjKind = layer.adjKind;
+        if (this.adjKind > 0) {
+            this.hasImage = false;
+        } else {
+            int tw = 32;
+            int th = 24;
+            ImageBuffer tmp = new ImageBuffer(tw, th);
+            if (!tmp.IsEmpty) {
+                doc.SampleLayerThumbnail(layer, tmp.Pixels, tw, th);
+                this.hasImage = tmp.RegisterAsImageKey(this.memKey);
+            }
+            tmp.Dispose();
+        }
+
+        this.editingMask = layer.editingMask;
+        if (layer.maskBuf != null && layer.maskBuf.ptr != 0) {
+            int mw = 20;
+            int mh = 24;
+            ImageBuffer mTmp = new ImageBuffer(mw, mh);
+            if (!mTmp.IsEmpty) {
+                doc.SampleLayerMaskThumbnail(layer, mTmp.Pixels, mw, mh);
+                this.hasMask = mTmp.RegisterAsImageKey(this.maskKey);
+            }
+            mTmp.Dispose();
+        } else {
+            this.hasMask = false;
+        }
+    }
+
+    public override void OnMeasure(App app) {
+        this.prefW = app != null ? app.Scale(this.hasMask ? 58 : 34) : (this.hasMask ? 58 : 34);
+        this.prefH = app != null ? app.Scale(26) : 26;
+    }
+
+    public override void OnPaint(App app) {
+        if (app == null || app.canvas == null) { return; }
+        Canvas c = app.canvas;
+        int x = this.bx;
+        int y = this.by;
+        int h = this.bh;
+        int pxW = this.hasMask ? Math.Max(20, this.bw * 34 / 58) : this.bw;
+
+        if (this.adjKind > 0) {
+            c.FillRect(x, y, pxW, h, unchecked((int)0xFF1D2430));
+            int ix = x + 2;
+            int iy = y + 2;
+            int iw = Math.Max(4, pxW - 4);
+            int ih = Math.Max(4, h - 4);
+            if (this.adjKind == 1) {
+                // 色彩/明暗：暖金与冷蓝上下分割
+                c.FillRect(ix, iy, iw, ih / 2, unchecked((int)0xFFF59E0B));
+                c.FillRect(ix, iy + ih / 2, iw, ih - ih / 2, unchecked((int)0xFF2563EB));
+            } else if (this.adjKind == 2) {
+                // HSL：三原色条纹
+                int w3 = Math.Max(1, iw / 3);
+                c.FillRect(ix, iy, w3, ih, unchecked((int)0xFFEF4444));
+                c.FillRect(ix + w3, iy, w3, ih, unchecked((int)0xFF22C55E));
+                c.FillRect(ix + w3 * 2, iy, iw - w3 * 2, ih, unchecked((int)0xFF3B82F6));
+            } else if (this.adjKind == 3) {
+                // 反相：对角黑白分割
+                c.FillRect(ix, iy, iw, ih, unchecked((int)0xFF18181B));
+                for (int r = 0; r < ih; r = r + 1) {
+                    int span = iw - (r * iw / Math.Max(1, ih));
+                    if (span > 0) {
+                        c.FillRect(ix, iy + r, span, 1, unchecked((int)0xFFF4F4F5));
+                    }
+                }
+            } else if (this.adjKind == 4) {
+                // 黑白：左白右黑
+                c.FillRect(ix, iy, iw / 2, ih, unchecked((int)0xFFE5E7EB));
+                c.FillRect(ix + iw / 2, iy, iw - iw / 2, ih, unchecked((int)0xFF27272A));
+            } else {
+                // 阈值：阶跃黑白 + 钴蓝分割线
+                c.FillRect(ix, iy, iw / 2, ih, unchecked((int)0xFFFFFFFF));
+                c.FillRect(ix + iw / 2, iy, iw - iw / 2, ih, unchecked((int)0xFF09090B));
+                c.FillRect(ix + iw / 2, iy, 1, ih, unchecked((int)0xFF31A8FF));
+            }
+            int adjBorder = (this.hasMask && !this.editingMask) ? unchecked((int)0xFF2680EB) : unchecked((int)0xFF31A8FF);
+            c.DrawRect(x, y, pxW, h, adjBorder, 1);
+        } else {
+            // 透明棋盘格缩略底纹
+            c.FillRect(x, y, pxW, h, unchecked((int)0xFF2B2B2B));
+            int cell = Math.Max(3, app.Scale(4));
+            for (int cy = 0; cy < h; cy = cy + cell) {
+                int ch = Math.Min(cell, h - cy);
+                int r = cy / cell;
+                for (int cx = 0; cx < pxW; cx = cx + cell) {
+                    int cw = Math.Min(cell, pxW - cx);
+                    if (((r + cx / cell) & 1) == 0) {
+                        c.FillRect(x + cx, y + cy, cw, ch, unchecked((int)0xFF444444));
+                    }
+                }
+            }
+
+            if (this.hasImage) {
+                c.BlitImage(this.memKey, x + 1, y + 1, pxW - 2, h - 2, 0, 0, 32, 24);
+            }
+            int pxBorder = (this.hasMask && !this.editingMask) ? unchecked((int)0xFF2680EB) : unchecked((int)0xFF555555);
+            c.DrawRect(x, y, pxW, h, pxBorder, 1);
+        }
+
+        if (this.hasMask) {
+            int gap = Math.Max(2, app.Scale(3));
+            int mx = x + pxW + gap;
+            int mw = Math.Max(10, this.bw - pxW - gap);
+            c.FillRect(mx, y, mw, h, unchecked((int)0xFF1A1A1A));
+            c.BlitImage(this.maskKey, mx + 1, y + 1, mw - 2, h - 2, 0, 0, 20, 24);
+            int mBorder = this.editingMask ? unchecked((int)0xFF2680EB) : unchecked((int)0xFF666666);
+            c.DrawRect(mx, y, mw, h, mBorder, 1);
+        }
+    }
+}
+
+public class PsHistogramControl : Control {
+    private int[] binsR;
+    private int[] binsG;
+    private int[] binsB;
+    private int[] binsL;
+    private double maxPeakSqrt;
+    private bool hasSamples;
+
+    public PsHistogramControl() {
+        this.InitControl("pshist");
+        this.binsR = new int[64];
+        this.binsG = new int[64];
+        this.binsB = new int[64];
+        this.binsL = new int[64];
+        this.maxPeakSqrt = 1.0;
+        this.hasSamples = false;
+        this.Tip = "实时 RGB / 亮度直方图（反映当前复合画面与调色预览）";
+    }
+
+    public void UpdateFromPixels(nint argbPtr, int pixelCount) {
+        for (int i = 0; i < 64; i = i + 1) {
+            this.binsR[i] = 0;
+            this.binsG[i] = 0;
+            this.binsB[i] = 0;
+            this.binsL[i] = 0;
+        }
+        this.hasSamples = false;
+        this.maxPeakSqrt = 1.0;
+        if (argbPtr == 0 || pixelCount <= 0) { return; }
+
+        Span<int> px = new Span<int>(argbPtr, pixelCount);
+        int step = pixelCount > 16384 ? (pixelCount / 16384) : 1;
+        int sampled = 0;
+        for (int i = 0; i < pixelCount; i = i + step) {
+            int p = px[i];
+            int a = (p >> 24) & 255;
+            if (a == 0) { continue; }
+            int r = (p >> 16) & 255;
+            int g = (p >> 8) & 255;
+            int b = p & 255;
+            int lum = (77 * r + 150 * g + 29 * b) >> 8;
+            int br = r >> 2;
+            int bg = g >> 2;
+            int bb = b >> 2;
+            int bl = lum >> 2;
+            this.binsR[br] = this.binsR[br] + 1;
+            this.binsG[bg] = this.binsG[bg] + 1;
+            this.binsB[bb] = this.binsB[bb] + 1;
+            this.binsL[bl] = this.binsL[bl] + 1;
+            sampled = sampled + 1;
+        }
+        if (sampled <= 0) { return; }
+
+        int peak = 1;
+        for (int i = 0; i < 64; i = i + 1) {
+            if (this.binsR[i] > peak) { peak = this.binsR[i]; }
+            if (this.binsG[i] > peak) { peak = this.binsG[i]; }
+            if (this.binsB[i] > peak) { peak = this.binsB[i]; }
+            if (this.binsL[i] > peak) { peak = this.binsL[i]; }
+        }
+        this.maxPeakSqrt = Math.Sqrt((double)peak);
+        if (this.maxPeakSqrt < 1.0) { this.maxPeakSqrt = 1.0; }
+        this.hasSamples = true;
+    }
+
+    public override void OnMeasure(App app) {
+        this.prefW = app != null ? app.Scale(220) : 220;
+        this.prefH = app != null ? app.Scale(50) : 50;
+    }
+
+    public override void OnPaint(App app) {
+        if (app == null || app.canvas == null) { return; }
+        Canvas c = app.canvas;
+        int x = this.bx;
+        int y = this.by;
+        int w = this.bw;
+        int h = this.bh;
+        if (w < 8 || h < 8) { return; }
+
+        c.FillRect(x, y, w, h, unchecked((int)0xFF151515));
+        int gridCol = unchecked((int)0xFF262626);
+        c.FillRect(x + w / 4, y + 1, 1, h - 2, gridCol);
+        c.FillRect(x + w / 2, y + 1, 1, h - 2, gridCol);
+        c.FillRect(x + w * 3 / 4, y + 1, 1, h - 2, gridCol);
+
+        int innerW = w - 2;
+        int innerH = h - 4;
+        int baseY = y + h - 2;
+        if (this.hasSamples && innerW > 0 && innerH > 0) {
+            for (int i = 0; i < 64; i = i + 1) {
+                int x0 = x + 1 + i * innerW / 64;
+                int x1 = x + 1 + (i + 1) * innerW / 64;
+                int bwBar = Math.Max(1, x1 - x0);
+
+                int hR = (int)(Math.Sqrt((double)this.binsR[i]) / this.maxPeakSqrt * (double)innerH + 0.5);
+                int hG = (int)(Math.Sqrt((double)this.binsG[i]) / this.maxPeakSqrt * (double)innerH + 0.5);
+                int hB = (int)(Math.Sqrt((double)this.binsB[i]) / this.maxPeakSqrt * (double)innerH + 0.5);
+                int hL = (int)(Math.Sqrt((double)this.binsL[i]) / this.maxPeakSqrt * (double)innerH + 0.5);
+
+                if (hR > 0) { c.FillRect(x0, baseY - hR, bwBar, hR, unchecked((int)0x50EF4444)); }
+                if (hG > 0) { c.FillRect(x0, baseY - hG, bwBar, hG, unchecked((int)0x5022C55E)); }
+                if (hB > 0) { c.FillRect(x0, baseY - hB, bwBar, hB, unchecked((int)0x503B82F6)); }
+                if (hL > 0) {
+                    c.FillRect(x0, baseY - hL, bwBar, hL, unchecked((int)0x38E5E7EB));
+                    c.FillRect(x0, baseY - hL, bwBar, 1, unchecked((int)0xCCE5E7EB));
+                }
+            }
+        }
+        int fs = Math.Max(9, app.Scale(10));
+        c.DrawText(x + 5, y + 3, "RGB 直方图", unchecked((int)0xFF8C8C8C), fs);
+        c.DrawRect(x, y, w, h, unchecked((int)0xFF353535), 1);
+    }
+}
+
+// 交互式 5 节点 Tone Curve 曲线编辑器：支持 RGB 主通道与 R/G/B 单通道单调三次样条插值。
+public class PsCurveEditorControl : Control {
+    public int activeChannel; // 0=RGB, 1=R, 2=G, 3=B
+    public PsSwatchVoidCb onChanged;
+
+    private int[] ptsRgb;
+    private int[] ptsR;
+    private int[] ptsG;
+    private int[] ptsB;
+    private int dragNodeIdx;
+
+    public PsCurveEditorControl() {
+        this.InitControl("pscurve");
+        this.activeChannel = 0;
+        this.dragNodeIdx = -1;
+        this.ptsRgb = new int[] { 0, 64, 128, 192, 255 };
+        this.ptsR = new int[] { 0, 64, 128, 192, 255 };
+        this.ptsG = new int[] { 0, 64, 128, 192, 255 };
+        this.ptsB = new int[] { 0, 64, 128, 192, 255 };
+        this.Tip = "拖拽曲线节点调整阴影 / 中间调 / 高光映射";
+    }
+
+    int[] ChannelPoints(int ch) {
+        if (ch == 1) { return this.ptsR; }
+        if (ch == 2) { return this.ptsG; }
+        if (ch == 3) { return this.ptsB; }
+        return this.ptsRgb;
+    }
+
+    static bool IsLinearPoints(int[] p) {
+        return p[0] == 0 && p[1] == 64 && p[2] == 128 && p[3] == 192 && p[4] == 255;
+    }
+
+    public bool IsIdentity() {
+        return PsCurveEditorControl.IsLinearPoints(this.ptsRgb)
+            && PsCurveEditorControl.IsLinearPoints(this.ptsR)
+            && PsCurveEditorControl.IsLinearPoints(this.ptsG)
+            && PsCurveEditorControl.IsLinearPoints(this.ptsB);
+    }
+
+    public void SetChannel(int ch) {
+        if (ch < 0 || ch > 3) { ch = 0; }
+        this.activeChannel = ch;
+        this.Invalidate();
+    }
+
+    public void ResetAll() {
+        int[] def = new int[] { 0, 64, 128, 192, 255 };
+        for (int i = 0; i < 5; i = i + 1) {
+            this.ptsRgb[i] = def[i];
+            this.ptsR[i] = def[i];
+            this.ptsG[i] = def[i];
+            this.ptsB[i] = def[i];
+        }
+        this.dragNodeIdx = -1;
+        this.Invalidate();
+    }
+
+    // 曲线预设：0=线性归零, 1=S型对比, 2=胶片褪色(抬黑场+柔和青红), 3=提亮暗部
+    public void ApplyPreset(int presetKind) {
+        this.ResetAll();
+        if (presetKind == 1) {
+            this.ptsRgb[1] = 48;
+            this.ptsRgb[2] = 128;
+            this.ptsRgb[3] = 208;
+        } else if (presetKind == 2) {
+            this.ptsRgb[0] = 22;
+            this.ptsRgb[1] = 70;
+            this.ptsRgb[2] = 132;
+            this.ptsRgb[3] = 190;
+            this.ptsRgb[4] = 242;
+            this.ptsR[3] = 198;
+            this.ptsB[0] = 16;
+            this.ptsB[4] = 244;
+        } else if (presetKind == 3) {
+            this.ptsRgb[1] = 88;
+            this.ptsRgb[2] = 152;
+            this.ptsRgb[3] = 208;
+        }
+        this.Invalidate();
+    }
+
+    static void BuildSingleCurveLut(int[] p, int[] outLut) {
+        double[] d = new double[4];
+        for (int k = 0; k < 4; k = k + 1) {
+            d[k] = (double)(p[k + 1] - p[k]);
+        }
+        double[] m = new double[5];
+        m[0] = d[0];
+        m[4] = d[3];
+        for (int k = 1; k < 4; k = k + 1) {
+            if (d[k - 1] * d[k] <= 0.0) {
+                m[k] = 0.0;
+            } else {
+                m[k] = 2.0 * d[k - 1] * d[k] / (d[k - 1] + d[k]);
+            }
+        }
+        int[] knotX = new int[] { 0, 64, 128, 192, 255 };
+        for (int x = 0; x < 256; x = x + 1) {
+            int seg = 0;
+            if (x >= 192) { seg = 3; }
+            else if (x >= 128) { seg = 2; }
+            else if (x >= 64) { seg = 1; }
+            double span = (double)(knotX[seg + 1] - knotX[seg]);
+            double t = ((double)(x - knotX[seg])) / span;
+            double t2 = t * t;
+            double t3 = t2 * t;
+            double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+            double h10 = t3 - 2.0 * t2 + t;
+            double h01 = -2.0 * t3 + 3.0 * t2;
+            double h11 = t3 - t2;
+            double y = h00 * (double)p[seg] + h10 * m[seg] + h01 * (double)p[seg + 1] + h11 * m[seg + 1];
+            int iy = (int)(y + 0.5);
+            if (iy < 0) { iy = 0; }
+            if (iy > 255) { iy = 255; }
+            outLut[x] = iy;
+        }
+    }
+
+    public void FillCompositeLuts(nint lutRPtr, nint lutGPtr, nint lutBPtr) {
+        int[] master = new int[256];
+        int[] chR = new int[256];
+        int[] chG = new int[256];
+        int[] chB = new int[256];
+        PsCurveEditorControl.BuildSingleCurveLut(this.ptsRgb, master);
+        PsCurveEditorControl.BuildSingleCurveLut(this.ptsR, chR);
+        PsCurveEditorControl.BuildSingleCurveLut(this.ptsG, chG);
+        PsCurveEditorControl.BuildSingleCurveLut(this.ptsB, chB);
+        if (lutRPtr != 0) {
+            Span<byte> sr = new Span<byte>(lutRPtr, 256);
+            for (int i = 0; i < 256; i = i + 1) { sr[i] = (byte)chR[master[i]]; }
+        }
+        if (lutGPtr != 0) {
+            Span<byte> sg = new Span<byte>(lutGPtr, 256);
+            for (int i = 0; i < 256; i = i + 1) { sg[i] = (byte)chG[master[i]]; }
+        }
+        if (lutBPtr != 0) {
+            Span<byte> sb = new Span<byte>(lutBPtr, 256);
+            for (int i = 0; i < 256; i = i + 1) { sb[i] = (byte)chB[master[i]]; }
+        }
+    }
+
+    public override void OnMeasure(App app) {
+        this.prefW = app != null ? app.Scale(220) : 220;
+        this.prefH = app != null ? app.Scale(88) : 88;
+    }
+
+    void UpdateNodeAtPointer(int px, int py) {
+        if (this.dragNodeIdx < 0 || this.dragNodeIdx > 4 || this.bh <= 8) { return; }
+        int pad = 6;
+        int innerH = Math.Max(16, this.bh - pad * 2);
+        int relY = py - (this.by + pad);
+        int val = 255 - relY * 255 / innerH;
+        if (val < 0) { val = 0; }
+        if (val > 255) { val = 255; }
+        int[] pts = this.ChannelPoints(this.activeChannel);
+        if (pts[this.dragNodeIdx] != val) {
+            pts[this.dragNodeIdx] = val;
+            this.Invalidate();
+            if (this.onChanged != null) { this.onChanged(); }
+        }
+    }
+
+    public override void OnPointerDown(RoutedEventArgs e) {
+        base.OnPointerDown(e);
+        if (this.bw <= 12 || this.bh <= 12) { return; }
+        int pad = 6;
+        int innerW = Math.Max(16, this.bw - pad * 2);
+        int lx = e.x - (this.bx + pad);
+        int[] knotX = new int[] { 0, 64, 128, 192, 255 };
+        int bestIdx = 2;
+        int bestDist = 999999;
+        for (int i = 0; i < 5; i = i + 1) {
+            int nx = knotX[i] * innerW / 255;
+            int d = lx >= nx ? (lx - nx) : (nx - lx);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        this.dragNodeIdx = bestIdx;
+        App a = this.FindApp();
+        if (a != null) { a.CapturePointer(this, true); }
+        this.UpdateNodeAtPointer(e.x, e.y);
+    }
+
+    public override void OnPointerMove(RoutedEventArgs e) {
+        base.OnPointerMove(e);
+        if (this.dragNodeIdx >= 0) {
+            this.UpdateNodeAtPointer(e.x, e.y);
+        }
+    }
+
+    public override void OnPointerUp(RoutedEventArgs e) {
+        base.OnPointerUp(e);
+        this.dragNodeIdx = -1;
+        App a = this.FindApp();
+        if (a != null) { a.ReleasePointerCapture(); }
+    }
+
+    void PaintChannelCurve(Canvas c, int[] pts, int x0, int y0, int innerW, int innerH, int color, int thickness) {
+        int[] lut = new int[256];
+        PsCurveEditorControl.BuildSingleCurveLut(pts, lut);
+        int prevX = x0;
+        int prevY = y0 + innerH - lut[0] * innerH / 255;
+        for (int i = 4; i <= 255; i = i + 4) {
+            int cx = x0 + i * innerW / 255;
+            int cy = y0 + innerH - lut[i] * innerH / 255;
+            c.DrawLine(prevX, prevY, cx, cy, color, thickness);
+            prevX = cx;
+            prevY = cy;
+        }
+        int lastX = x0 + innerW;
+        int lastY = y0 + innerH - lut[255] * innerH / 255;
+        c.DrawLine(prevX, prevY, lastX, lastY, color, thickness);
+    }
+
+    public override void OnPaint(App app) {
+        if (app == null || app.canvas == null) { return; }
+        Canvas c = app.canvas;
+        int x = this.bx;
+        int y = this.by;
+        int w = this.bw;
+        int h = this.bh;
+        if (w < 16 || h < 16) { return; }
+
+        c.FillRect(x, y, w, h, unchecked((int)0xFF151515));
+        int pad = 6;
+        int x0 = x + pad;
+        int y0 = y + pad;
+        int innerW = Math.Max(8, w - pad * 2);
+        int innerH = Math.Max(8, h - pad * 2);
+
+        // 4x4 曲线辅助网格与对角参考基准线
+        int gridCol = unchecked((int)0xFF262626);
+        for (int q = 1; q <= 3; q = q + 1) {
+            c.FillRect(x0 + innerW * q / 4, y0, 1, innerH, gridCol);
+            c.FillRect(x0, y0 + innerH * q / 4, innerW, 1, gridCol);
+        }
+        c.DrawLine(x0, y0 + innerH, x0 + innerW, y0, unchecked((int)0xFF3A3A3A), 1);
+
+        // 非激活通道弱显示
+        if (this.activeChannel != 1 && !PsCurveEditorControl.IsLinearPoints(this.ptsR)) {
+            this.PaintChannelCurve(c, this.ptsR, x0, y0, innerW, innerH, unchecked((int)0x66EF4444), 1);
+        }
+        if (this.activeChannel != 2 && !PsCurveEditorControl.IsLinearPoints(this.ptsG)) {
+            this.PaintChannelCurve(c, this.ptsG, x0, y0, innerW, innerH, unchecked((int)0x6622C55E), 1);
+        }
+        if (this.activeChannel != 3 && !PsCurveEditorControl.IsLinearPoints(this.ptsB)) {
+            this.PaintChannelCurve(c, this.ptsB, x0, y0, innerW, innerH, unchecked((int)0x663B82F6), 1);
+        }
+        if (this.activeChannel != 0 && !PsCurveEditorControl.IsLinearPoints(this.ptsRgb)) {
+            this.PaintChannelCurve(c, this.ptsRgb, x0, y0, innerW, innerH, unchecked((int)0x66E5E7EB), 1);
+        }
+
+        int lineCol = unchecked((int)0xFFE5E7EB);
+        if (this.activeChannel == 1) { lineCol = unchecked((int)0xFFEF4444); }
+        else if (this.activeChannel == 2) { lineCol = unchecked((int)0xFF22C55E); }
+        else if (this.activeChannel == 3) { lineCol = unchecked((int)0xFF60A5FA); }
+
+        int[] activePts = this.ChannelPoints(this.activeChannel);
+        this.PaintChannelCurve(c, activePts, x0, y0, innerW, innerH, lineCol, 2);
+
+        int[] knotX = new int[] { 0, 64, 128, 192, 255 };
+        for (int i = 0; i < 5; i = i + 1) {
+            int nx = x0 + knotX[i] * innerW / 255;
+            int ny = y0 + innerH - activePts[i] * innerH / 255;
+            c.DrawCircle(nx, ny, 4, unchecked((int)0xFF151515), 2);
+            c.DrawCircle(nx, ny, 3, lineCol, 2);
+        }
+
+        c.DrawRect(x, y, w, h, unchecked((int)0xFF353535), 1);
+    }
+}
+
+// 统一 ARC 生命周期解环工具：窗口关闭或面板销毁时递归清除控件子树内所有事件闭包，
+// 彻底切断「面板 -> 子控件 -> 事件委托 -> 面板」强引用循环，避免 ARC 内存泄漏。
+public class PsUiCleanup {
+    public static void DetachControlTree(Control c) {
+        if (c == null) { return; }
+        c.Click.Clear();
+        c.Paint.Clear();
+        c.Resize.Clear();
+        c.Show.Clear();
+        c.Hide.Clear();
+        if (c is Slider) {
+            Slider sl = (Slider)c;
+            if (sl.Change != null) { sl.Change.Clear(); }
+        } else if (c is SelectBox) {
+            SelectBox sb = (SelectBox)c;
+            if (sb.Change != null) { sb.Change.Clear(); }
+        } else if (c is TextInputBase) {
+            TextInputBase ti = (TextInputBase)c;
+            if (ti.Change != null) { ti.Change.Clear(); }
+        } else if (c is Segmented) {
+            Segmented sg = (Segmented)c;
+            if (sg.SelectionChanged != null) { sg.SelectionChanged.Clear(); }
+        } else if (c is PsColorSwatchControl) {
+            PsColorSwatchControl sw = (PsColorSwatchControl)c;
+            sw.onSwap = null;
+            sw.onReset = null;
+            sw.onPickColor = null;
+            sw.state = null;
+        } else if (c is PsCurveEditorControl) {
+            PsCurveEditorControl cv = (PsCurveEditorControl)c;
+            cv.onChanged = null;
+        } else if (c is Modal) {
+            Modal md = (Modal)c;
+            List<Control> acts = md.ActionButtons;
+            if (acts != null) {
+                for (int ai = 0; ai < acts.Count; ai = ai + 1) {
+                    PsUiCleanup.DetachControlTree(acts[ai]);
+                }
+            }
+        }
+        List<Control> kids = c.SnapshotChildren();
+        if (kids != null) {
+            for (int i = 0; i < kids.Count; i = i + 1) {
+                PsUiCleanup.DetachControlTree(kids[i]);
+            }
+        }
+    }
+}

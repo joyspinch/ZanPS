@@ -23,6 +23,7 @@ class TileEngineTests {
         // 2. 新建透明图层应全为 null 稀疏瓦片，添加后跨 128px 瓦片边界画线
         doc.AddLayer("涂鸦层");
         PsTileLayer top = doc.ActiveLayer();
+        if (top == null) { AssertTrue(false, "top layer null"); return; }
         AssertTrue(top.GetTile(0, 0) == null, "new layer tile (0,0) should be sparse null");
 
         doc.PaintBrushStroke(118, 128, 140, 128, 6, 1000, unchecked((int)0xFFFF0000), 255, false);
@@ -60,6 +61,7 @@ class TileEngineTests {
         // 5. 多图层混合模式（Multiply + 隐藏图层）
         doc.AddLayer("正片叠底");
         PsTileLayer mul = doc.ActiveLayer();
+        if (mul == null) { AssertTrue(false, "mul layer null"); return; }
         mul.blendMode = PsBlendMode.Multiply();
         mul.FillAll(unchecked((int)0xFF808080));
         doc.CommitHistory("正片叠底填充", false);
@@ -84,6 +86,1886 @@ class TileEngineTests {
         int gg = (grayPx >> 8) & 0xFF;
         int gb = grayPx & 0xFF;
         AssertTrue(gr == gg && gg == gb, "desaturated pixel must have R==G==B");
+
+        // 7. 移动图层 (TranslateActiveLayer) 与 Undo
+        doc.AddLayer("移动测试");
+        doc.PaintBrushDab(40, 40, 6, 1000, unchecked((int)0xFFEF4444), 255, false);
+        doc.CommitHistory("画红点", false);
+        AssertTrue(doc.TranslateActiveLayer(30, 20), "translate layer should succeed");
+        doc.CompositeToBuffer(comp);
+        int movedPx = doc.ReadCompositePixel(70, 60, comp);
+        AssertTrue(((movedPx >> 16) & 0xFF) > 200, "translated pixel should be red at (70,60)");
+        AssertTrue(doc.Undo(), "undo translate should succeed");
+        doc.CompositeToBuffer(comp);
+        int backPx = doc.ReadCompositePixel(40, 40, comp);
+        AssertTrue(((backPx >> 16) & 0xFF) > 200, "undo should restore pixel at (40,40)");
+
+        // 8. 多边形套索选区 (SelectPolygon)
+        List<int> pxs = new List<int> { 10, 60, 60, 10 };
+        List<int> pys = new List<int> { 10, 10, 50, 50 };
+        int polyCnt = doc.SelectPolygon(pxs, pys);
+        AssertTrue(polyCnt > 1500 && doc.hasSelection, "polygon selection should select interior");
+        List<int> pbox = doc.SelectionBounds();
+        AssertTrue(pbox[0] == 10 && pbox[1] == 10 && pbox[2] >= 48 && pbox[3] >= 38, "polygon bounds mismatch");
+
+        // 9. 裁剪画布 (CropDocument)
+        AssertTrue(doc.CropDocument(10, 10, 140, 100), "crop document should succeed");
+        AssertTrue(doc.width == 140 && doc.height == 100, "cropped dimensions mismatch");
+        nint compCrop = NativeMemory.Alloc(140 * 100 * 4);
+        doc.CompositeToBuffer(compCrop);
+        int cpx = doc.ReadCompositePixel(30, 30, compCrop);
+        AssertTrue(((cpx >> 16) & 0xFF) > 200, "red dab should now be at (30,30) after crop(10,10)");
+        NativeMemory.Free(compCrop);
+
+        // 10. 选区反向与删除选区像素 (InvertSelection / DeleteSelectionPixels)
+        doc.SelectRect(0, 0, 40, 40);
+        int invCnt = doc.InvertSelection();
+        AssertTrue(invCnt == 140 * 100 - 1600, "invert selection pixel count mismatch");
+        doc.SelectRect(20, 20, 25, 25);
+        AssertTrue(doc.DeleteSelectionPixels(), "delete selection pixels should modify layer");
+        nint compDel = NativeMemory.Alloc(140 * 100 * 4);
+        doc.CompositeToBuffer(compDel);
+        int delPx = doc.ReadCompositePixel(30, 30, compDel);
+        AssertTrue((delPx & 0xFF000000) == 0 || ((delPx >> 16) & 0xFF) < 100, "red dab at (30,30) should be cleared by DeleteSelectionPixels");
+        AssertTrue(doc.Undo(), "undo after DeleteSelectionPixels should succeed");
+        NativeMemory.Free(compDel);
+
+        // 11. 向下合并图层与拼合图像 (MergeDownActiveLayer / FlattenDocument)
+        doc.AddLayer("顶层绿色");
+        doc.PaintBrushDab(15, 15, 6, 1000, unchecked((int)0xFF10B981), 255, false);
+        int countBeforeMerge = doc.layers.Count;
+        AssertTrue(doc.MergeDownActiveLayer(), "merge down should succeed");
+        AssertTrue(doc.layers.Count == countBeforeMerge - 1, "layer count should decrease by 1 after merge down");
+        doc.AddLayer("待拼合层");
+        AssertTrue(doc.FlattenDocument(), "flatten document should succeed");
+        AssertTrue(doc.layers.Count == 1, "layer count should be 1 after flatten");
+
+        // 12. 水平翻转与顺时针旋转 90° (FlipDocumentHorizontal / RotateDocument90CW)
+        doc.ClearSelection();
+        doc.PaintBrushDab(10, 10, 5, 1000, unchecked((int)0xFF3B82F6), 255, false);
+        AssertTrue(doc.FlipDocumentHorizontal(), "flip horizontal should succeed");
+        nint compFlip = NativeMemory.Alloc(140 * 100 * 4);
+        doc.CompositeToBuffer(compFlip);
+        int fpx = doc.ReadCompositePixel(129, 10, compFlip);
+        AssertTrue((fpx & 0xFF) > 200, "blue dab should mirror to x=129 after horizontal flip");
+        NativeMemory.Free(compFlip);
+
+        AssertTrue(doc.RotateDocument90CW(), "rotate 90 CW should succeed");
+        AssertTrue(doc.width == 100 && doc.height == 140, "rotated dimensions should swap W and H");
+
+        // 13. 选区拷贝成新图层、垂直翻转、逆时针旋转 90° 与双线性缩放
+        doc.SelectRect(0, 0, 50, 50);
+        int cntBeforeCopy = doc.layers.Count;
+        AssertTrue(doc.CopySelectionToNewLayer(), "copy selection to new layer should succeed");
+        AssertTrue(doc.layers.Count == cntBeforeCopy + 1, "layer count should increase by 1");
+        AssertTrue(doc.FlipDocumentVertical(), "flip vertical should succeed");
+        AssertTrue(doc.RotateDocument90CCW(), "rotate 90 CCW should succeed");
+        AssertTrue(doc.width == 140 && doc.height == 100, "CCW rotate should swap W and H back");
+        AssertTrue(doc.ResizeDocument(200, 150), "resize document should succeed");
+        AssertTrue(doc.width == 200 && doc.height == 150, "resized dimensions should match 200x150");
+
+        // 14. 脏瓦片局部合成、Alpha 锁定与专业滤镜 (USM / HSL / Levels / Affine)
+        doc.AddLayer("局部合成与滤镜");
+        doc.PaintBrushDab(60, 60, 12, 1000, unchecked((int)0xFFFF0000), 255, false);
+        nint dirtyBuf = NativeMemory.Alloc(200 * 150 * 4);
+        doc.CompositeToBuffer(dirtyBuf);
+        doc.PaintBrushDab(150, 100, 8, 1000, unchecked((int)0xFF22C55E), 255, false);
+        doc.CompositeDirtyRect(dirtyBuf, 140, 90, 160, 110);
+        int dpx = doc.ReadCompositePixel(150, 100, dirtyBuf);
+        AssertTrue(dpx == unchecked((int)0xFF22C55E), "dirty rect composite should update touched tile");
+
+        // Alpha 锁定下向透明区域涂抹不会穿透
+        PsTileLayer fltLayer = doc.ActiveLayer();
+        AssertTrue(fltLayer != null, "active layer should exist");
+        if (fltLayer != null) { fltLayer.alphaLocked = true; }
+        doc.PaintBrushDab(10, 10, 6, 1000, unchecked((int)0xFF0000FF), 255, false);
+        doc.CompositeDirtyRect(dirtyBuf, 0, 0, 20, 20);
+        int lockPx = doc.ReadCompositePixel(10, 10, dirtyBuf);
+        AssertTrue(lockPx != unchecked((int)0xFF0000FF), "alphaLocked should prevent painting on transparent pixels");
+        if (fltLayer != null) { fltLayer.alphaLocked = false; }
+        NativeMemory.Free(dirtyBuf);
+
+        doc.ApplyUnsharpMaskActiveLayer(1, 80, 0);
+        doc.ApplyHslActiveLayer(15, 10, 5);
+        doc.ApplyLevelsActiveLayer(10, 245, 110, 0, 255);
+        AssertTrue(doc.ApplyAffineTransformActiveLayer(100, 100, 15, 5, 0), "affine transform should succeed");
+
+        // 15. 图层蒙版、椭圆选框、仿制图章与渐变工具
+        doc.AddLayer("蒙版与新工具层");
+        doc.FillSelectionOrLayer(unchecked((int)0xFF2563EB), "纯蓝铺底");
+        AssertTrue(doc.AddLayerMaskActiveLayer(), "add layer mask should succeed");
+        doc.PaintBrushDab(50, 50, 12, 1000, unchecked((int)0xFF000000), 255, false); // 黑色隐藏蒙版区域
+        nint compMask = NativeMemory.Alloc(200 * 150 * 4);
+        doc.CompositeToBuffer(compMask);
+        int maskedPx = doc.ReadCompositePixel(50, 50, compMask);
+        AssertTrue(maskedPx != unchecked((int)0xFF2563EB), "masked pixel should reveal underlying layer");
+        AssertTrue(doc.RemoveLayerMaskActiveLayer(), "remove layer mask should succeed");
+
+        doc.SelectEllipse(20, 20, 60, 40);
+        AssertTrue(doc.hasSelection, "ellipse marquee should create selection");
+        List<int> ebox = doc.SelectionBounds();
+        AssertTrue(ebox[2] >= 50 && ebox[3] >= 30, "ellipse bounds should match");
+        doc.ClearSelection();
+
+        AssertTrue(doc.ApplyGradientActiveLayer(0, 0, 199, 0, unchecked((int)0xFFFF0000), unchecked((int)0xFF0000FF), 0), "linear gradient should succeed");
+        doc.CompositeToBuffer(compMask);
+        int gLeft = doc.ReadCompositePixel(2, 10, compMask);
+        int gRight = doc.ReadCompositePixel(197, 10, compMask);
+        AssertTrue(((gLeft >> 16) & 0xFF) > 200 && (gRight & 0xFF) > 200, "linear gradient left red / right blue");
+
+        nint cloneSrc = NativeMemory.Alloc(200 * 150 * 4);
+        PsTileLayer cloneLayer = doc.ActiveLayer();
+        doc.MaterializeLayer(cloneLayer, cloneSrc);
+        doc.PaintCloneStampDab(cloneSrc, 180, 10, -175, 0, 8, 1000, 255);
+        NativeMemory.Free(cloneSrc);
+        doc.CompositeToBuffer(compMask);
+        int clonedPx = doc.ReadCompositePixel(180, 10, compMask);
+        AssertTrue(((clonedPx >> 16) & 0xFF) > 200, "clone stamp should copy red from left to right");
+
+        // 16. 蒙版在几何变换/缩放/画布大小中的完整性 + 反相/去色
+        AssertTrue(doc.AddLayerMaskActiveLayer(), "add layer mask for transform integrity");
+        doc.PaintBrushDab(20, 20, 10, 1000, unchecked((int)0xFF000000), 255, false); // mask[20,20] = 0
+        PsTileLayer mLayer = doc.ActiveLayer();
+        AssertTrue(mLayer != null && mLayer.maskBuf != null, "mask buffer exists before transforms");
+        if (mLayer == null || mLayer.maskBuf == null) { return; }
+        mLayer.alphaLocked = true;
+        AssertTrue(doc.InvertActiveLayer(), "invert mask when editingMask=true should succeed");
+        Span<byte> invM = new Span<byte>(mLayer.maskBuf.ptr, doc.width * doc.height);
+        AssertTrue((invM[20 * doc.width + 20] & 255) == 255 && (invM[0] & 255) == 0, "mask invert should flip 0<->255");
+        AssertTrue(doc.InvertActiveLayer(), "invert mask back");
+
+        AssertTrue(doc.FlipDocumentHorizontal(), "flip horizontal preserves mask");
+        mLayer = doc.ActiveLayer();
+        if (mLayer == null || mLayer.maskBuf == null) { AssertTrue(false, "flipped mask null"); return; }
+        Span<byte> flipM = new Span<byte>(mLayer.maskBuf.ptr, doc.width * doc.height);
+        AssertTrue((flipM[20 * doc.width + (doc.width - 1 - 20)] & 255) == 0, "flipped mask hole should move to mirrored X");
+
+        AssertTrue(doc.RotateDocument90CW(), "rotate 90 CW preserves mask");
+        mLayer = doc.ActiveLayer();
+        AssertTrue(mLayer != null && mLayer.maskBuf != null && mLayer.alphaLocked, "alphaLocked and maskBuf preserved across rotate 90 CW");
+
+        AssertTrue(doc.CropDocument(10, 10, 100, 120), "crop preserves mask");
+        mLayer = doc.ActiveLayer();
+        AssertTrue(mLayer != null && mLayer.maskBuf != null && mLayer.maskBuf.bytes == 100 * 120, "cropped maskBuf size matches 100x120");
+
+        AssertTrue(doc.ResizeDocument(160, 160), "resize preserves mask");
+        mLayer = doc.ActiveLayer();
+        AssertTrue(mLayer != null && mLayer.maskBuf != null && mLayer.maskBuf.bytes == 160 * 160, "resized maskBuf size matches 160x160");
+
+        AssertTrue(doc.ResizeCanvasDocument(200, 180), "canvas resize preserves mask");
+        mLayer = doc.ActiveLayer();
+        AssertTrue(mLayer != null && mLayer.maskBuf != null && mLayer.maskBuf.bytes == 200 * 180 && mLayer.alphaLocked, "canvas resize preserves maskBuf & alphaLocked");
+        if (mLayer == null) { return; }
+        mLayer.alphaLocked = false;
+        mLayer.editingMask = false;
+
+        doc.FillSelectionOrLayer(unchecked((int)0xFFFF3300), "填充测试反相去色");
+        AssertTrue(doc.InvertActiveLayer(), "invert RGB layer pixels");
+        nint compInv = NativeMemory.Alloc(200 * 180 * 4);
+        doc.CompositeToBuffer(compInv);
+        int invPx = doc.ReadCompositePixel(5, 5, compInv);
+        AssertTrue(((invPx >> 16) & 0xFF) == 0 && (invPx & 0xFF) == 255, "inverted FF3300 R=0 B=255");
+        AssertTrue(doc.DesaturateActiveLayer(), "desaturate active layer");
+        doc.CompositeToBuffer(compInv);
+        int desPx = doc.ReadCompositePixel(5, 5, compInv);
+        int dr = (desPx >> 16) & 0xFF;
+        int dg = (desPx >> 8) & 0xFF;
+        int db = desPx & 0xFF;
+        AssertTrue(dr == dg && dg == db, "desaturated pixel R==G==B");
+        NativeMemory.Free(compInv);
+        NativeMemory.Free(compMask);
+
+        // 17. 自动色阶 / 暗角 / 马赛克 / 胶片颗粒 / 自由变换同步蒙版 / 原子提交 / 蒙版启停
+        AssertTrue(doc.ToggleMaskEnabledActiveLayer(), "toggle maskEnabled off");
+        PsTileLayer l5 = doc.ActiveLayer();
+        AssertTrue(l5 != null && !l5.maskEnabled, "maskEnabled should be false");
+        AssertTrue(doc.ToggleMaskEnabledActiveLayer(), "toggle maskEnabled on");
+        AssertTrue(l5 != null && l5.maskEnabled, "maskEnabled should be true");
+
+        AssertTrue(doc.ApplyGradientActiveLayer(0, 0, doc.width - 1, 0, unchecked((int)0xFF303030), unchecked((int)0xFFC0C0C0), 0), "low contrast gradient");
+        AssertTrue(doc.ApplyAutoLevelsActiveLayer(), "auto levels should stretch contrast");
+        nint compSt5 = NativeMemory.Alloc(doc.width * doc.height * 4);
+        doc.CompositeToBuffer(compSt5);
+        int alLeft = (doc.ReadCompositePixel(2, 10, compSt5) >> 16) & 0xFF;
+        int alRight = (doc.ReadCompositePixel(doc.width - 3, 10, compSt5) >> 16) & 0xFF;
+        AssertTrue(alLeft <= 20 && alRight >= 235, "auto levels stretched [48..192] to near [0..255]");
+
+        doc.FillSelectionOrLayer(unchecked((int)0xFFC8C8C8), "填充暗角测试");
+        AssertTrue(doc.ApplyVignetteActiveLayer(80, 35), "vignette should succeed");
+        doc.CompositeToBuffer(compSt5);
+        int vigCenter = (doc.ReadCompositePixel(doc.width / 2, doc.height / 2, compSt5) >> 16) & 0xFF;
+        int vigCorner = (doc.ReadCompositePixel(0, 0, compSt5) >> 16) & 0xFF;
+        AssertTrue(vigCenter > vigCorner + 40, "vignette darkens corner vs center");
+
+        AssertTrue(doc.ApplyMosaicActiveLayer(8), "mosaic should succeed");
+        AssertTrue(doc.ApplyNoiseActiveLayer(15, true, 777), "monochrome noise should succeed");
+
+        AssertTrue(doc.ApplyAffineTransformActiveLayer(80, 80, 0, 10, 5), "affine transform with mask should succeed");
+        l5 = doc.ActiveLayer();
+        AssertTrue(l5 != null && l5.maskBuf != null && l5.maskBuf.bytes == doc.width * doc.height, "maskBuf preserved after affine");
+
+        nint flatCommit = NativeMemory.Alloc(doc.width * doc.height * 4);
+        doc.MaterializeLayer(doc.ActiveLayer(), flatCommit);
+        AssertTrue(doc.CommitLayerPixels(flatCommit, "原子预览提交"), "commit layer pixels");
+        NativeMemory.Free(flatCommit);
+        AssertTrue(doc.historyIndex >= 0 && doc.history[doc.historyIndex].actionName == "原子预览提交", "atomic commit updates latest history entry");
+        AssertTrue(doc.Undo(), "undo atomic commit succeeds");
+        NativeMemory.Free(compSt5);
+
+        // 18. 跨文档剪贴板 (Ctrl+C/X/V)、图层/蒙版载入选区、选区描边、单图层翻转、裁剪到选区、色彩平衡与阈值
+        PsPixelClipboard clip = new PsPixelClipboard();
+        doc.SelectRect(20, 20, 40, 30);
+        doc.FillSelectionOrLayer(unchecked((int)0xFF22CC44), "填充绿色选区");
+        AssertTrue(doc.CopySelectionOrLayer(clip), "copy selection to clipboard");
+        AssertTrue(clip.hasData && clip.width == 40 && clip.height == 30, "clipboard bounds 40x30");
+        AssertTrue(doc.CutSelectionOrLayer(clip), "cut selection clears source and updates clipboard");
+
+        PsTileDocument doc2 = new PsTileDocument(120, 120, 128, 10);
+        AssertTrue(doc2.PasteClipboardAsLayer(clip), "paste clipboard into second document as new layer");
+        AssertTrue(doc2.layers.Count == 2, "doc2 should now have pasted layer");
+        nint comp2 = NativeMemory.Alloc(120 * 120 * 4);
+        doc2.CompositeToBuffer(comp2);
+        AssertTrue(doc2.ReadCompositePixel(30, 30, comp2) == unchecked((int)0xFF22CC44), "pasted pixel matches green color");
+
+        doc2.ClearSelection();
+        AssertTrue(doc2.LoadSelectionFromLayerOrMask() == 40 * 30, "load selection from pasted layer alpha");
+        AssertTrue(doc2.StrokeSelectionActiveLayer(unchecked((int)0xFFFF0000), 2), "stroke selection outline red");
+        doc2.CompositeToBuffer(comp2);
+        AssertTrue(doc2.ReadCompositePixel(20, 20, comp2) == unchecked((int)0xFFFF0000), "stroke painted red on selection border");
+        AssertTrue(doc2.FlipActiveLayerHorizontal(), "flip active layer horizontal");
+        AssertTrue(doc2.FlipActiveLayerVertical(), "flip active layer vertical");
+        AssertTrue(doc2.ApplyColorBalanceActiveLayer(30, 0, -30, true), "color balance active layer");
+        AssertTrue(doc2.ApplyThresholdActiveLayer(128), "threshold active layer");
+        AssertTrue(doc2.CropToSelection(), "crop document to selection bounds");
+        AssertTrue(doc2.width == 40 && doc2.height == 30, "cropped doc2 dimensions match selection 40x30");
+
+        NativeMemory.Free(comp2);
+        doc2.Dispose();
+        clip.Dispose();
+
+        // 19. 选区扩展/收缩、应用图层蒙版与单图层 90° 旋转
+        PsTileDocument doc3 = new PsTileDocument(64, 64, 128, 10);
+        doc3.SelectRect(20, 20, 10, 10);
+        int expSel = doc3.ModifySelection(2);
+        AssertTrue(expSel == 14 * 14, "expand selection by +2px yields 14x14");
+        int conSel = doc3.ModifySelection(-3);
+        AssertTrue(conSel == 8 * 8, "contract selection by -3px yields 8x8");
+        doc3.ClearSelection();
+
+        doc3.FillSelectionOrLayer(unchecked((int)0xFF336699), "填充蓝色");
+        AssertTrue(doc3.AddLayerMaskActiveLayer(), "add mask for apply-mask test");
+        PsTileLayer ml = doc3.ActiveLayer();
+        AssertTrue(ml != null && ml.maskBuf != null && ml.maskBuf.ptr != 0, "mask buffer allocated");
+        if (ml == null || ml.maskBuf == null) { return; }
+        Span<byte> mlSpan = new Span<byte>(ml.maskBuf.ptr, 64 * 64);
+        mlSpan[10 * 64 + 10] = (byte)0;
+        AssertTrue(doc3.ApplyLayerMaskActiveLayer(), "apply layer mask into alpha");
+        PsTileLayer mlAfter = doc3.ActiveLayer();
+        AssertTrue(mlAfter != null && mlAfter.maskBuf == null, "mask removed after apply");
+        nint comp3 = NativeMemory.Alloc(64 * 64 * 4);
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue((doc3.ReadCompositePixel(10, 10, comp3) & 0xFF000000) == 0, "masked pixel alpha zero after apply");
+        AssertTrue(doc3.Undo(), "undo apply layer mask restores mask");
+        PsTileLayer mlUndo = doc3.ActiveLayer();
+        AssertTrue(mlUndo != null && mlUndo.maskBuf != null, "mask restored by undo");
+
+        // Paint unique marker at (10, 5) on square 64x64 -> CW 90° moves to (64 - 1 - 5, 10) = (58, 10)
+        doc3.layers[0].editingMask = false;
+        doc3.RemoveLayerMaskActiveLayer();
+        doc3.PaintBrushDab(10, 5, 1, 1000, unchecked((int)0xFFFFAA00), 255, false);
+        AssertTrue(doc3.RotateActiveLayer90CW(), "rotate active layer 90 CW");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(58, 10, comp3) == unchecked((int)0xFFFFAA00), "CW 90 rotated pixel moved to (58,10)");
+        AssertTrue(doc3.RotateActiveLayer90CCW(), "rotate active layer 90 CCW");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(10, 5, comp3) == unchecked((int)0xFFFFAA00), "CCW 90 restored pixel to (10,5)");
+
+        // 20. 图层重命名与撤销/重做
+        PsTileLayer rl0 = doc3.ActiveLayer();
+        AssertTrue(rl0 != null, "active layer valid before rename");
+        string oldLayerName = rl0 != null ? rl0.name : "";
+        AssertTrue(!doc3.RenameActiveLayer("   "), "blank layer rename rejected");
+        AssertTrue(!doc3.RenameActiveLayer(oldLayerName), "same layer name rename is no-op");
+        AssertTrue(doc3.RenameActiveLayer("主视觉主体"), "rename active layer succeeds");
+        PsTileLayer rl1 = doc3.ActiveLayer();
+        AssertTrue(rl1 != null && rl1.name == "主视觉主体", "renamed layer name persisted");
+        AssertTrue(doc3.Undo(), "undo layer rename succeeds");
+        PsTileLayer rl2 = doc3.ActiveLayer();
+        AssertTrue(rl2 != null && rl2.name == oldLayerName, "undo restored original layer name");
+        AssertTrue(doc3.Redo(), "redo layer rename succeeds");
+        PsTileLayer rl3 = doc3.ActiveLayer();
+        AssertTrue(rl3 != null && rl3.name == "主视觉主体", "redo restored renamed layer name");
+
+        // 21. Tone Curve LUT 曲线调整与撤销
+        doc3.FillSelectionOrLayer(unchecked((int)0xFF808080), "填充中灰 128");
+        nint cLutR = NativeMemory.Alloc(256);
+        nint cLutG = NativeMemory.Alloc(256);
+        nint cLutB = NativeMemory.Alloc(256);
+        Span<byte> sr = new Span<byte>(cLutR, 256);
+        Span<byte> sg = new Span<byte>(cLutG, 256);
+        Span<byte> sb = new Span<byte>(cLutB, 256);
+        for (int i = 0; i < 256; i = i + 1) {
+            sr[i] = (byte)(i == 128 ? 200 : i);
+            sg[i] = (byte)(i == 128 ? 140 : i);
+            sb[i] = (byte)(i == 128 ? 80 : i);
+        }
+        AssertTrue(doc3.ApplyCurveLutsActiveLayer(cLutR, cLutG, cLutB, "曲线暖调"), "apply curve LUT succeeds");
+        NativeMemory.Free(cLutR);
+        NativeMemory.Free(cLutG);
+        NativeMemory.Free(cLutB);
+        doc3.CompositeToBuffer(comp3);
+        int curvedPx = doc3.ReadCompositePixel(10, 10, comp3);
+        AssertTrue(((curvedPx >> 16) & 0xFF) == 200 && ((curvedPx >> 8) & 0xFF) == 140 && (curvedPx & 0xFF) == 80, "curve LUT mapped 128 -> (200,140,80)");
+        AssertTrue(doc3.Undo(), "undo curve LUT succeeds");
+        doc3.CompositeToBuffer(comp3);
+        int unCurvedPx = doc3.ReadCompositePixel(10, 10, comp3);
+        AssertTrue(((unCurvedPx >> 16) & 0xFF) == 128 && (unCurvedPx & 0xFF) == 128, "undo restored original mid-gray");
+
+        // 22. 锁定透明像素 (alphaLocked) 下 FillSelectionOrLayer 与 FloodFillActiveLayer 保护透明区域
+        doc3.AddLayer("透明测试层");
+        PsTileLayer alLayer = doc3.ActiveLayer();
+        AssertTrue(alLayer != null, "alpha-lock test layer created");
+        doc3.layers[1].visible = false; // 隐藏底层以直接观测透明测试层合成像素
+        doc3.SelectRect(10, 10, 10, 10);
+        doc3.FillSelectionOrLayer(unchecked((int)0xFF224466), "绘制不透明方块");
+        doc3.ClearSelection();
+        AssertTrue(doc3.ToggleAlphaLockActiveLayer(), "enable alpha lock");
+        doc3.FillSelectionOrLayer(unchecked((int)0xFFFF3300), "锁透明填充红色");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(15, 15, comp3) == unchecked((int)0xFFFF3300), "alpha-locked opaque pixel recolored");
+        AssertTrue(doc3.ReadCompositePixel(2, 2, comp3) == 0, "alpha-locked transparent pixel stayed zero on fill");
+        int ff = doc3.FloodFillActiveLayer(15, 15, unchecked((int)0xFF00AAFF), 8);
+        AssertTrue(ff > 0, "alpha-locked flood fill succeeds on opaque block");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(15, 15, comp3) == unchecked((int)0xFF00AAFF), "alpha-locked flood fill updated opaque pixel");
+        AssertTrue(doc3.ReadCompositePixel(2, 2, comp3) == 0, "alpha-locked transparent pixel stayed zero on flood fill");
+
+        // 23. 编辑蒙版模式下 FillSelectionOrLayer 与 DeleteSelectionPixels 仅修改蒙版灰度
+        AssertTrue(doc3.ToggleAlphaLockActiveLayer(), "disable alpha lock");
+        AssertTrue(doc3.AddLayerMaskActiveLayer(), "add layer mask for fill/delete mask test");
+        PsTileLayer maskEditL = doc3.ActiveLayer();
+        AssertTrue(maskEditL != null && maskEditL.editingMask && maskEditL.maskBuf != null, "editingMask active");
+        doc3.SelectRect(12, 12, 6, 6);
+        AssertTrue(doc3.DeleteSelectionPixels(), "DeleteSelectionPixels clears mask selection");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(14, 14, comp3) == 0, "mask cleared to 0 conceals pixel at (14,14)");
+        doc3.FillSelectionOrLayer(unchecked((int)0xFFFFFFFF), "白色填充恢复蒙版");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(14, 14, comp3) == unchecked((int)0xFF00AAFF), "mask filled white restores original pixel color");
+        doc3.ClearSelection();
+
+        // 24. 方向键微调底层 TranslateActiveLayer 与撤销/重做
+        doc3.layers[0].editingMask = false;
+        AssertTrue(doc3.TranslateActiveLayer(1, 0), "nudge 1px right succeeds");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(10, 15, comp3) == 0 && doc3.ReadCompositePixel(20, 15, comp3) == unchecked((int)0xFF00AAFF), "1px right nudge shifted pixel block");
+        AssertTrue(doc3.Undo(), "undo 1px nudge restores position");
+        doc3.CompositeToBuffer(comp3);
+        AssertTrue(doc3.ReadCompositePixel(10, 15, comp3) == unchecked((int)0xFF00AAFF), "undo restored original x=10 pixel");
+
+        NativeMemory.Free(comp3);
+        doc3.Dispose();
+
+        // 25. PsEditorState.RecordRecentColor 去重、置顶与 6 格上限
+        PsEditorState st = new PsEditorState();
+        AssertTrue(st.recentColors != null && st.recentColors.Count == 6, "initial recentColors has 6 entries");
+        st.RecordRecentColor(0x00112233);
+        AssertTrue(st.recentColors.Count == 6 && st.recentColors[0] == unchecked((int)0xFF112233), "RecordRecentColor normalizes alpha and prepends");
+        st.RecordRecentColor(unchecked((int)0xFFEF4444));
+        AssertTrue(st.recentColors.Count == 6 && st.recentColors[0] == unchecked((int)0xFFEF4444), "RecordRecentColor moves existing color to front without duplicates");
+
+        // 26. 前景色/背景色选区快速填充与撤销/重做闭环
+        PsTileDocument docFill = new PsTileDocument(32, 32, 16, 16);
+        nint compFill = NativeMemory.Alloc(32 * 32 * 4);
+        docFill.SelectRect(4, 4, 8, 8);
+        docFill.FillSelectionOrLayer(st.fgColor, "填充前景色");
+        docFill.CompositeToBuffer(compFill);
+        AssertTrue(docFill.ReadCompositePixel(6, 6, compFill) == st.fgColor, "foreground fill applied inside selection");
+        AssertTrue(docFill.ReadCompositePixel(1, 1, compFill) == unchecked((int)0xFF1E293B), "foreground fill respects selection boundary");
+        docFill.FillSelectionOrLayer(st.bgColor, "填充背景色");
+        docFill.CompositeToBuffer(compFill);
+        AssertTrue(docFill.ReadCompositePixel(6, 6, compFill) == st.bgColor, "background fill applied inside selection");
+        AssertTrue(docFill.Undo(), "undo restores foreground fill");
+        docFill.CompositeToBuffer(compFill);
+        AssertTrue(docFill.ReadCompositePixel(6, 6, compFill) == st.fgColor, "foreground color restored on undo");
+        NativeMemory.Free(compFill);
+        docFill.Dispose();
+
+        // 27. PasteGeneratedRegionAsNewLayer (isAi=false) 历史标记与不透明度合成
+        PsTileDocument docTxt = new PsTileDocument(32, 32, 16, 16);
+        nint patch = NativeMemory.Alloc(8 * 8 * 4);
+        Span<int> patchSp = new Span<int>(patch, 8 * 8);
+        for (int pi = 0; pi < 64; pi = pi + 1) { patchSp[pi] = unchecked((int)0xFFFF8800); }
+        docTxt.PasteGeneratedRegionAsNewLayer("文字: Hi", "文字工具 \"Hi\"", patch, 8, 8, 4, 4, 8, 8, false, false);
+        NativeMemory.Free(patch);
+        AssertTrue(docTxt.layers.Count == 2, "PasteGeneratedRegionAsNewLayer adds layer");
+        AssertTrue(!docTxt.history[docTxt.historyIndex].isAi, "non-AI paste marks history isAi=false");
+        PsTileLayer txtL = docTxt.ActiveLayer();
+        AssertTrue(txtL != null, "text layer exists");
+        if (txtL != null) { txtL.opacity = 50; }
+        nint compTxt = NativeMemory.Alloc(32 * 32 * 4);
+        docTxt.CompositeToBuffer(compTxt);
+        int blendedPx = docTxt.ReadCompositePixel(6, 6, compTxt);
+        AssertTrue(blendedPx != unchecked((int)0xFFFF8800) && blendedPx != unchecked((int)0xFF1E293B), "50% layer opacity blends text patch with background");
+        NativeMemory.Free(compTxt);
+        docTxt.Dispose();
+
+        // 28. 选区约束的高斯模糊（含蒙版模式）与 USM 锐化
+        PsTileDocument docFlt = new PsTileDocument(64, 64, 32, 16);
+        docFlt.FillSelectionOrLayer(unchecked((int)0xFF202020), "深灰打底");
+        docFlt.SelectRect(16, 16, 32, 32);
+        docFlt.FillSelectionOrLayer(unchecked((int)0xFFF0F0F0), "亮方块");
+        docFlt.ClearSelection();
+        // Paint a sharp high-contrast stripe near (4, 4) outside selection and at (16, 24) inside selection
+        docFlt.SelectRect(2, 2, 6, 6);
+        docFlt.FillSelectionOrLayer(unchecked((int)0xFFFF0000), "选区外红块");
+        docFlt.SelectRect(12, 20, 12, 12); // straddles edge at x=16
+        docFlt.ApplyGaussianBlurActiveLayer(3);
+        nint compFlt = NativeMemory.Alloc(64 * 64 * 4);
+        docFlt.CompositeToBuffer(compFlt);
+        AssertTrue(docFlt.ReadCompositePixel(4, 4, compFlt) == unchecked((int)0xFFFF0000), "GaussianBlur leaves pixel outside selection unchanged");
+        int edgeBlurred = (docFlt.ReadCompositePixel(16, 25, compFlt) >> 16) & 0xFF;
+        AssertTrue(edgeBlurred < 230 && edgeBlurred > 50, "GaussianBlur blurs edge inside selection");
+
+        // USM inside selection leaves pixel outside selection untouched
+        docFlt.ApplyUnsharpMaskActiveLayer(2, 150, 0);
+        docFlt.CompositeToBuffer(compFlt);
+        AssertTrue(docFlt.ReadCompositePixel(4, 4, compFlt) == unchecked((int)0xFFFF0000), "UnsharpMask leaves pixel outside selection unchanged");
+
+        // Mask editing mode GaussianBlur softens mask edge
+        docFlt.ClearSelection();
+        AssertTrue(docFlt.AddLayerMaskActiveLayer(), "add mask for blur test");
+        docFlt.SelectRect(0, 0, 32, 64);
+        AssertTrue(docFlt.DeleteSelectionPixels(), "clear left half of mask via public API");
+        docFlt.ClearSelection();
+        docFlt.ApplyGaussianBlurActiveLayer(3);
+        PsTileLayer fmLayer = docFlt.ActiveLayer();
+        AssertTrue(fmLayer != null && fmLayer.maskBuf != null && fmLayer.maskBuf.ptr != 0, "mask buffer exists after blur");
+        if (fmLayer != null && fmLayer.maskBuf != null && fmLayer.maskBuf.ptr != 0) {
+            Span<byte> fmSp = new Span<byte>(fmLayer.maskBuf.ptr, 64 * 64);
+            int mEdge = fmSp[32 * 64 + 31] & 255;
+            AssertTrue(mEdge > 20 && mEdge < 220, "GaussianBlur in editingMask mode softens hard mask edge");
+        }
+        NativeMemory.Free(compFlt);
+        docFlt.Dispose();
+
+        // 29. 羽化选区下的电影暗角平滑混合
+        PsTileDocument docVig = new PsTileDocument(64, 64, 32, 16);
+        docVig.FillSelectionOrLayer(unchecked((int)0xFFC8C8C8), "均匀灰底");
+        docVig.SelectRect(0, 0, 12, 12);
+        docVig.FeatherSelection(3);
+        AssertTrue(docVig.ApplyVignetteActiveLayer(90, 20), "vignette with feathered selection succeeds");
+        nint compVig = NativeMemory.Alloc(64 * 64 * 4);
+        docVig.CompositeToBuffer(compVig);
+        int vigCornerPx = (docVig.ReadCompositePixel(1, 1, compVig) >> 16) & 0xFF;
+        int vigOutsidePx = (docVig.ReadCompositePixel(62, 62, compVig) >> 16) & 0xFF;
+        AssertTrue(vigCornerPx < 150 && vigOutsidePx == 200, "vignette affects selected corner and preserves outside corner");
+        NativeMemory.Free(compVig);
+        docVig.Dispose();
+
+        // 30. historyGeneration 在 Crop/Resize 及超上限淘汰时递增
+        PsTileDocument docGen = new PsTileDocument(64, 64, 32, 3);
+        int gen0 = docGen.historyGeneration;
+        docGen.FillSelectionOrLayer(unchecked((int)0xFF112233), "s1");
+        docGen.FillSelectionOrLayer(unchecked((int)0xFF223344), "s2");
+        docGen.FillSelectionOrLayer(unchecked((int)0xFF334455), "s3"); // triggers eviction at maxHistorySteps=3
+        AssertTrue(docGen.historyGeneration == gen0 + 1, "historyGeneration increments on history capacity eviction");
+        int genBeforeCrop = docGen.historyGeneration;
+        AssertTrue(docGen.CropDocument(4, 4, 32, 32), "crop increments historyGeneration");
+        AssertTrue(docGen.historyGeneration == genBeforeCrop + 1, "historyGeneration incremented after crop");
+        docGen.Dispose();
+
+        // 31. 无选区时 StrokeSelectionActiveLayer 返回 false 且不描边画布外框
+        PsTileDocument docStroke = new PsTileDocument(32, 32, 16, 10);
+        docStroke.FillSelectionOrLayer(unchecked((int)0xFF102030), "底色");
+        AssertTrue(!docStroke.StrokeSelectionActiveLayer(unchecked((int)0xFFFF0000), 3), "StrokeSelectionActiveLayer rejects when no selection");
+        nint compStk = NativeMemory.Alloc(32 * 32 * 4);
+        docStroke.CompositeToBuffer(compStk);
+        AssertTrue(docStroke.ReadCompositePixel(0, 0, compStk) == unchecked((int)0xFF102030), "canvas corner untouched when stroke rejected");
+        NativeMemory.Free(compStk);
+        docStroke.Dispose();
+
+        // 32. 蒙版编辑模式下的阈值 (ApplyThresholdActiveLayer) 与选区约束
+        PsTileDocument docThr = new PsTileDocument(32, 32, 16, 10);
+        AssertTrue(docThr.AddLayerMaskActiveLayer(), "add mask for threshold test");
+        docThr.SelectRect(0, 0, 16, 32);
+        docThr.FillSelectionOrLayer(unchecked((int)0xFF404040), "蒙版左侧暗灰64"); // lum=64
+        docThr.SelectRect(16, 0, 16, 32);
+        docThr.FillSelectionOrLayer(unchecked((int)0xFFC8C8C8), "蒙版右侧亮灰200"); // lum=200
+        docThr.ClearSelection();
+        AssertTrue(docThr.ApplyThresholdActiveLayer(128), "ApplyThresholdActiveLayer in editingMask mode");
+        PsTileLayer thrL = docThr.ActiveLayer();
+        AssertTrue(thrL != null && thrL.maskBuf != null && thrL.maskBuf.ptr != 0, "mask buffer valid after threshold");
+        if (thrL != null && thrL.maskBuf != null && thrL.maskBuf.ptr != 0) {
+            Span<byte> tm = new Span<byte>(thrL.maskBuf.ptr, 32 * 32);
+            AssertTrue((tm[8 * 32 + 4] & 255) == 0 && (tm[8 * 32 + 24] & 255) == 255, "threshold mask binarized 64->0 and 200->255");
+        }
+        docThr.Dispose();
+
+        // 33. ToggleAlphaLockActiveLayer 历史记录与 Undo/Redo 闭环
+        PsTileDocument docLock = new PsTileDocument(32, 32, 16, 10);
+        PsTileLayer lk0 = docLock.ActiveLayer();
+        AssertTrue(lk0 != null && !lk0.alphaLocked, "alphaLocked initially false");
+        AssertTrue(docLock.ToggleAlphaLockActiveLayer(), "ToggleAlphaLockActiveLayer succeeds");
+        PsTileLayer lk1 = docLock.ActiveLayer();
+        AssertTrue(lk1 != null && lk1.alphaLocked, "alphaLocked toggled to true");
+        AssertTrue(docLock.Undo(), "undo reverts alphaLocked");
+        PsTileLayer lk2 = docLock.ActiveLayer();
+        AssertTrue(lk2 != null && !lk2.alphaLocked, "alphaLocked restored to false after undo");
+        AssertTrue(docLock.Redo(), "redo reapplies alphaLocked");
+        PsTileLayer lk3 = docLock.ActiveLayer();
+        AssertTrue(lk3 != null && lk3.alphaLocked, "alphaLocked restored to true after redo");
+        docLock.Dispose();
+
+        // 34. TranslateActiveLayer 同步平移图层像素与图层蒙版（含 Undo 还原）
+        PsTileDocument docTrMask = new PsTileDocument(32, 32, 16, 10);
+        AssertTrue(docTrMask.AddLayerMaskActiveLayer(), "add mask for TranslateActiveLayer test");
+        docTrMask.SelectRect(4, 4, 8, 8);
+        docTrMask.FillSelectionOrLayer(unchecked((int)0xFF000000), "蒙版左侧开孔");
+        docTrMask.ClearSelection();
+        docTrMask.SelectRect(4, 4, 8, 8);
+        PsTileLayer trPre = docTrMask.ActiveLayer();
+        AssertTrue(trPre != null, "active layer valid before paint");
+        if (trPre != null) { trPre.editingMask = false; }
+        docTrMask.FillSelectionOrLayer(unchecked((int)0xFFFF3300), "像素着色");
+        docTrMask.ClearSelection();
+        AssertTrue(docTrMask.TranslateActiveLayer(10, 6), "TranslateActiveLayer(+10,+6) succeeds");
+        PsTileLayer trL = docTrMask.ActiveLayer();
+        AssertTrue(trL != null && trL.maskBuf != null && trL.maskBuf.ptr != 0, "maskBuf intact after translate");
+        if (trL != null && trL.maskBuf != null && trL.maskBuf.ptr != 0) {
+            Span<byte> trMask = new Span<byte>(trL.maskBuf.ptr, 32 * 32);
+            // 原 (6,6) 孔位应被 0 填充（边缘移出覆盖区），新位置 (16,12) 应为 0，(2,2) 原像素被移入新 (12,8) 应为 255
+            AssertTrue((trMask[12 * 32 + 16] & 255) == 0, "mask hole shifted to (16,12)");
+            AssertTrue((trMask[8 * 32 + 12] & 255) == 255, "revealed mask pixel shifted to (12,8)");
+            AssertTrue((trMask[2 * 32 + 2] & 255) == 0, "uncovered edge mask region zero-filled");
+        }
+        AssertTrue(docTrMask.Undo(), "undo reverts translated pixels and mask");
+        PsTileLayer trUndo = docTrMask.ActiveLayer();
+        AssertTrue(trUndo != null && trUndo.maskBuf != null && trUndo.maskBuf.ptr != 0, "maskBuf valid after undo");
+        if (trUndo != null && trUndo.maskBuf != null && trUndo.maskBuf.ptr != 0) {
+            Span<byte> undoMask = new Span<byte>(trUndo.maskBuf.ptr, 32 * 32);
+            AssertTrue((undoMask[6 * 32 + 6] & 255) == 0 && (undoMask[2 * 32 + 2] & 255) == 255, "undo restores original mask positions");
+        }
+        docTrMask.Dispose();
+
+        // 35. Selection Boolean Ops (Replace / Union / Subtract / Intersect)
+        PsTileDocument docBool = new PsTileDocument(64, 64, 64, 8);
+        docBool.ClearSelection();
+        AssertTrue(docBool.SelectRectOp(10, 10, 20, 20, 2) == 0 && !docBool.hasSelection, "subtract on empty selection stays empty");
+        AssertTrue(docBool.SelectRectOp(10, 10, 20, 20, 3) == 0 && !docBool.hasSelection, "intersect on empty selection stays empty");
+        AssertTrue(docBool.SelectRectOp(10, 10, 20, 20, 0) == 400, "base rect 20x20 selected");
+        // Union with [20, 10, 20, 20] -> [10..40, 10..30] = 600 px
+        AssertTrue(docBool.SelectRectOp(20, 10, 20, 20, 1) == 600, "union rect expands to 600 px");
+        // Subtract [15, 10, 10, 20] -> 600 - 200 = 400 px
+        AssertTrue(docBool.SelectRectOp(15, 10, 10, 20, 2) == 400, "subtract removes 200 px strip");
+        // Intersect with [0, 10, 20, 10] -> [10..15, 10..20] = 50 px
+        AssertTrue(docBool.SelectRectOp(0, 10, 20, 10, 3) == 50, "intersect yields 50 px");
+        List<int> bBox = docBool.SelectionBounds();
+        AssertTrue(bBox[0] == 10 && bBox[1] == 10 && bBox[2] == 5 && bBox[3] == 10, "boolean selection bounds exact");
+        docBool.Dispose();
+
+        // 36. Layer Clipping Mask (clippedToBelow) + Hidden Base + MergeDown + Undo
+        PsTileDocument docClip = new PsTileDocument(64, 64, 64, 10);
+        docClip.layers[0].FillAll(0); // transparent base
+        docClip.SelectRect(16, 16, 24, 24);
+        docClip.FillSelectionOrLayer(unchecked((int)0xFF22C55E), "基底绿色块");
+        docClip.ClearSelection();
+        AssertTrue(!docClip.ToggleClippingMaskActiveLayer(), "bottom-most layer cannot be clipped");
+        docClip.AddLayer("剪贴红层");
+        docClip.FillSelectionOrLayer(unchecked((int)0xFFEF4444), "全幅填充红");
+        AssertTrue(docClip.ToggleClippingMaskActiveLayer(), "upper layer clipping mask enabled");
+
+        nint clipComp = NativeMemory.Alloc(64 * 64 * 4);
+        docClip.CompositeToBuffer(clipComp);
+        AssertTrue(docClip.ReadCompositePixel(24, 24, clipComp) == unchecked((int)0xFFEF4444), "clipped layer visible inside base shape");
+        AssertTrue(docClip.ReadCompositePixel(4, 4, clipComp) == 0, "clipped layer masked outside base shape");
+
+        docClip.layers[1].visible = false;
+        docClip.CompositeToBuffer(clipComp);
+        AssertTrue(docClip.ReadCompositePixel(24, 24, clipComp) == 0, "hiding base layer hides clipped layer");
+        docClip.layers[1].visible = true;
+
+        AssertTrue(docClip.MergeDownActiveLayer(), "merge down clipped layer onto base");
+        AssertTrue(docClip.layers.Count == 1, "merged down to 1 layer");
+        docClip.CompositeToBuffer(clipComp);
+        AssertTrue(docClip.ReadCompositePixel(24, 24, clipComp) == unchecked((int)0xFFEF4444), "merged clipped pixel preserved inside base");
+        AssertTrue(docClip.ReadCompositePixel(4, 4, clipComp) == 0, "merged clipped layer preserved base alpha");
+
+        AssertTrue(docClip.Undo(), "undo merge down restores clipped layer");
+        AssertTrue(docClip.layers.Count == 2 && docClip.layers[0].clippedToBelow, "undo restores clippedToBelow flag");
+        NativeMemory.Free(clipComp);
+        docClip.Dispose();
+
+        // 37. Extended Blend Modes (ColorDodge, ColorBurn, Difference, Exclusion)
+        PsTileDocument docBm = new PsTileDocument(32, 32, 32, 6);
+        docBm.layers[0].FillAll(unchecked((int)0xFF808080)); // 128 gray base
+        docBm.AddLayer("blendTop");
+        docBm.layers[0].FillAll(unchecked((int)0xFF4080FF)); // R=64, G=128, B=255
+        nint bmComp = NativeMemory.Alloc(32 * 32 * 4);
+
+        docBm.layers[0].blendMode = PsBlendMode.Difference();
+        docBm.CompositeToBuffer(bmComp);
+        int diffPx = docBm.ReadCompositePixel(8, 8, bmComp);
+        // |128-64|=64, |128-128|=0, |128-255|=127 -> 0xFF40007F
+        AssertTrue(diffPx == unchecked((int)0xFF40007F), "Difference blend mode exact");
+
+        docBm.layers[0].blendMode = PsBlendMode.Exclusion();
+        docBm.CompositeToBuffer(bmComp);
+        int exclPx = docBm.ReadCompositePixel(8, 8, bmComp);
+        int er = (exclPx >> 16) & 0xFF;
+        int eg = (exclPx >> 8) & 0xFF;
+        int eb = exclPx & 0xFF;
+        AssertTrue(er > 125 && er < 132 && eg >= 127 && eg <= 129 && eb >= 126 && eb <= 128, "Exclusion blend mode accurate");
+
+        docBm.layers[0].blendMode = PsBlendMode.ColorDodge();
+        docBm.CompositeToBuffer(bmComp);
+        int cdPx = docBm.ReadCompositePixel(8, 8, bmComp);
+        AssertTrue((cdPx & 0xFF) == 255 && ((cdPx >> 16) & 0xFF) > 160, "ColorDodge brightens mid-gray toward white");
+
+        docBm.layers[0].blendMode = PsBlendMode.ColorBurn();
+        docBm.CompositeToBuffer(bmComp);
+        int cbPx = docBm.ReadCompositePixel(8, 8, bmComp);
+        AssertTrue(((cbPx >> 16) & 0xFF) == 0 && (cbPx & 0xFF) >= 127, "ColorBurn darkens with low source channel");
+        NativeMemory.Free(bmComp);
+        docBm.Dispose();
+
+        // 38. Spot Healing Brush (SpotHealActiveLayerAt + Undo)
+        PsTileDocument docHeal = new PsTileDocument(64, 64, 64, 8);
+        docHeal.layers[0].FillAll(unchecked((int)0xFF80A0C0));
+        docHeal.SelectRect(29, 29, 6, 6);
+        docHeal.FillSelectionOrLayer(unchecked((int)0xFF101010), "污点瑕疵");
+        docHeal.ClearSelection();
+        AssertTrue(docHeal.SpotHealActiveLayerAt(32, 32, 8, 500, 255), "SpotHealActiveLayerAt succeeds");
+        nint healComp = NativeMemory.Alloc(64 * 64 * 4);
+        docHeal.CompositeToBuffer(healComp);
+        int healedPx = docHeal.ReadCompositePixel(32, 32, healComp);
+        int hr = (healedPx >> 16) & 0xFF;
+        int hg = (healedPx >> 8) & 0xFF;
+        int hb = healedPx & 0xFF;
+        AssertTrue(hr >= 122 && hr <= 134 && hg >= 154 && hg <= 166 && hb >= 186 && hb <= 198, "SpotHeal removes blemish and blends surrounding color");
+        AssertTrue(docHeal.Undo(), "undo restores pre-heal blemish");
+        docHeal.CompositeToBuffer(healComp);
+        AssertTrue(docHeal.ReadCompositePixel(32, 32, healComp) == unchecked((int)0xFF101010), "undo restored original blemish pixel");
+        NativeMemory.Free(healComp);
+        docHeal.Dispose();
+
+        // 39. Non-destructive Layer Effects (fx: Drop Shadow + Outer Stroke) + MergeDown + Undo
+        PsTileDocument docFx = new PsTileDocument(64, 64, 64, 8);
+        docFx.layers[0].FillAll(unchecked((int)0xFFFFFFFF)); // white background
+        docFx.AddLayer("fxBadge");
+        docFx.SelectRect(20, 20, 20, 20);
+        docFx.FillSelectionOrLayer(unchecked((int)0xFF31A8FF), "蓝色方块");
+        docFx.ClearSelection();
+        AssertTrue(docFx.SetLayerEffectsActiveLayer(
+            true, unchecked((int)0xFF000000), 80, 5, 5, 2,
+            true, unchecked((int)0xFFEF4444), 3, 100), "SetLayerEffectsActiveLayer succeeds");
+        nint fxComp = NativeMemory.Alloc(64 * 64 * 4);
+        docFx.CompositeToBuffer(fxComp);
+        // Outer stroke at (18, 30) - 2px left of box edge -> red stroke
+        int stPx = docFx.ReadCompositePixel(18, 30, fxComp);
+        AssertTrue(((stPx >> 16) & 0xFF) > 200 && (stPx & 0xFF) < 100, "Outer stroke renders red halo outside layer");
+        // Drop shadow at (44, 44) - shifted (+5, +5) beyond stroke -> darkened white background
+        int shPx = docFx.ReadCompositePixel(44, 44, fxComp);
+        AssertTrue(((shPx >> 16) & 0xFF) < 250 && ((shPx >> 8) & 0xFF) < 250, "Drop shadow darkens background offset pixel");
+        // Interior stays blue
+        int inPx = docFx.ReadCompositePixel(30, 30, fxComp);
+        AssertTrue((inPx & 0xFF) > 220 && ((inPx >> 16) & 0xFF) < 80, "Layer interior remains blue");
+        // MergeDown bakes fx into merged layer cleanly
+        AssertTrue(docFx.MergeDownActiveLayer(), "MergeDown with active fx succeeds");
+        docFx.CompositeToBuffer(fxComp);
+        int mergedStPx = docFx.ReadCompositePixel(18, 30, fxComp);
+        AssertTrue(((mergedStPx >> 16) & 0xFF) > 200 && (mergedStPx & 0xFF) < 100, "MergeDown baked outer stroke");
+        AssertTrue(docFx.Undo(), "undo restores layer fx after MergeDown");
+        AssertTrue(docFx.layers.Count == 2 && docFx.layers[0].HasFx(), "undo restored HasFx()");
+        NativeMemory.Free(fxComp);
+        docFx.Dispose();
+
+        // 40. Dodge / Burn Retouching Brush (DodgeBurnActiveLayerAt + Undo)
+        PsTileDocument docDb = new PsTileDocument(64, 64, 64, 8);
+        docDb.layers[0].FillAll(unchecked((int)0xFF808080));
+        nint dbComp = NativeMemory.Alloc(64 * 64 * 4);
+        AssertTrue(docDb.DodgeBurnActiveLayerAt(20, 32, 8, 500, 200, 0), "Dodge (lighten) succeeds");
+        docDb.CompositeToBuffer(dbComp);
+        int dodgedPx = docDb.ReadCompositePixel(20, 32, dbComp);
+        AssertTrue(((dodgedPx >> 16) & 0xFF) >= 160, "Dodge brightens mid-gray pixel");
+        AssertTrue(docDb.DodgeBurnActiveLayerAt(44, 32, 8, 500, 200, 1), "Burn (darken) succeeds");
+        docDb.CompositeToBuffer(dbComp);
+        int burnedPx = docDb.ReadCompositePixel(44, 32, dbComp);
+        AssertTrue(((burnedPx >> 16) & 0xFF) < 95, "Burn darkens mid-gray pixel");
+        AssertTrue(docDb.Undo(), "undo reverts Burn");
+        docDb.CompositeToBuffer(dbComp);
+        AssertTrue(docDb.ReadCompositePixel(44, 32, dbComp) == unchecked((int)0xFF808080), "undo restored pre-burn mid-gray");
+        NativeMemory.Free(dbComp);
+        docDb.Dispose();
+
+        // 41. Non-destructive Adjustment Layers (Color / HSL / Invert / BlackWhite / Threshold) + Alpha Preservation + Mask + MergeDown + Undo
+        PsTileDocument docAdj = new PsTileDocument(64, 64, 64, 8);
+        docAdj.layers[0].FillAll(unchecked((int)0x80C04020)); // semi-transparent warm pixel (a=128, r=192, g=64, b=32)
+        nint adjComp = NativeMemory.Alloc(64 * 64 * 4);
+
+        // 41a. Invert adjustment layer preserves exact underlying alpha (0x80) and inverts RGB
+        int invIdx = docAdj.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "反相调层");
+        PsTileLayer invL = docAdj.ActiveLayer();
+        AssertTrue(invIdx == 0 && invL != null && invL.IsAdjustment(), "AddAdjustmentLayer inserts adjustment layer");
+        docAdj.CompositeToBuffer(adjComp);
+        int invPx = docAdj.ReadCompositePixel(10, 10, adjComp);
+        int invA = (invPx >> 24) & 0xFF;
+        int invR = (invPx >> 16) & 0xFF;
+        int invG = (invPx >> 8) & 0xFF;
+        int invB = invPx & 0xFF;
+        AssertTrue(invA == 128 && invR >= 60 && invR <= 66 && invG >= 188 && invG <= 194 && invB >= 220 && invB <= 226,
+            "Invert adjustment layer preserves semi-transparent alpha and inverts RGB");
+
+        // 41b. Layer mask on adjustment layer restricts adjustment to unmasked region
+        AssertTrue(docAdj.AddLayerMaskActiveLayer(), "AddLayerMask on adjustment layer succeeds");
+        docAdj.SelectRect(0, 0, 32, 64);
+        docAdj.FillSelectionOrLayer(unchecked((int)0xFF000000), "隐藏左半蒙版");
+        docAdj.ClearSelection();
+        docAdj.CompositeToBuffer(adjComp);
+        int leftUnadj = docAdj.ReadCompositePixel(10, 10, adjComp);
+        int rightAdj = docAdj.ReadCompositePixel(48, 10, adjComp);
+        AssertTrue(((leftUnadj >> 16) & 0xFF) == 192 && ((rightAdj >> 16) & 0xFF) <= 66,
+            "Mask on adjustment layer leaves left side unadjusted and right side inverted");
+
+        // 41c. Live switch adjustment kind to Threshold (5) and BlackWhite (4)
+        AssertTrue(docAdj.SetAdjustmentActiveLayer(PsAdjKind.BlackWhite(), 30, 59, 11, 0), "Switch adjustment layer to BlackWhite");
+        docAdj.CompositeToBuffer(adjComp);
+        int bwPx = docAdj.ReadCompositePixel(48, 10, adjComp);
+        AssertTrue(((bwPx >> 16) & 0xFF) == ((bwPx >> 8) & 0xFF) && ((bwPx >> 8) & 0xFF) == (bwPx & 0xFF),
+            "BlackWhite adjustment layer produces neutral grayscale RGB");
+
+        AssertTrue(docAdj.SetAdjustmentActiveLayer(PsAdjKind.Threshold(), 120, 0, 0, 0), "Switch adjustment layer to Threshold");
+        docAdj.CompositeToBuffer(adjComp);
+        int thPx = docAdj.ReadCompositePixel(48, 10, adjComp);
+        int thR = (thPx >> 16) & 0xFF;
+        AssertTrue(thR == 0 || thR == 255, "Threshold adjustment layer produces binary 0/255 output");
+
+        // 41d. MergeDown bakes adjustment layer into base pixel layer and Undo restores it
+        AssertTrue(docAdj.MergeDownActiveLayer(), "MergeDown adjustment layer succeeds");
+        AssertTrue(docAdj.layers.Count == 1 && !docAdj.layers[0].IsAdjustment(), "MergeDown produces single baked pixel layer");
+        docAdj.CompositeToBuffer(adjComp);
+        int bakedLeft = docAdj.ReadCompositePixel(10, 10, adjComp);
+        int bakedRight = docAdj.ReadCompositePixel(48, 10, adjComp);
+        AssertTrue(((bakedLeft >> 16) & 0xFF) == 192 && (((bakedRight >> 16) & 0xFF) == 0 || ((bakedRight >> 16) & 0xFF) == 255),
+            "MergeDown preserves masked unadjusted left and baked threshold right");
+        AssertTrue(docAdj.Undo(), "Undo restores adjustment layer before MergeDown");
+        AssertTrue(docAdj.layers.Count == 2 && docAdj.layers[0].IsAdjustment(), "Undo restored adjustment layer");
+
+        NativeMemory.Free(adjComp);
+        docAdj.Dispose();
+
+        // 42. Retouching Brushes (Blur / Sharpen / Smudge) + Undo + Adjustment Layer guard
+        PsTileDocument docRt = new PsTileDocument(64, 64, 64, 8);
+        docRt.layers[0].FillAll(unchecked((int)0xFFF0F0F0));
+        docRt.SelectRect(0, 0, 32, 64);
+        docRt.FillSelectionOrLayer(unchecked((int)0xFFDC1414), "左半红色");
+        docRt.ClearSelection();
+        nint rtComp = NativeMemory.Alloc(64 * 64 * 4);
+        AssertTrue(docRt.RetouchActiveLayerAt(32, 20, 8, 500, 255, 0, 0, 0), "Retouch Blur succeeds");
+        docRt.CompositeToBuffer(rtComp);
+        int blurEdgePx = docRt.ReadCompositePixel(32, 20, rtComp);
+        AssertTrue(((blurEdgePx >> 8) & 0xFF) > 50 && ((blurEdgePx >> 8) & 0xFF) < 220, "Retouch Blur softens sharp red/white edge");
+        AssertTrue(docRt.RetouchActiveLayerAt(34, 44, 8, 700, 240, 2, 6 * 256, 0), "Retouch Smudge succeeds");
+        docRt.CompositeToBuffer(rtComp);
+        int smudgePx = docRt.ReadCompositePixel(34, 44, rtComp);
+        AssertTrue(((smudgePx >> 8) & 0xFF) < 160, "Retouch Smudge smears red rightward into white");
+        AssertTrue(docRt.Undo(), "Undo restores pre-smudge pixel");
+        docRt.CompositeToBuffer(rtComp);
+        AssertTrue(((docRt.ReadCompositePixel(34, 44, rtComp) >> 8) & 0xFF) == 240, "Undo restored clean white pixel before Smudge");
+        // Verify adjustment layer blocks RetouchActiveLayerAt safely
+        docRt.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjGuard");
+        AssertTrue(!docRt.RetouchActiveLayerAt(32, 32, 8, 500, 255, 0, 0, 0), "RetouchActiveLayerAt rejected on adjustment layer");
+        NativeMemory.Free(rtComp);
+        docRt.Dispose();
+
+        // 43. Color Range Selection (SelectColorRange with opMode New/Add/Subtract)
+        PsTileDocument docCr = new PsTileDocument(64, 64, 64, 8);
+        docCr.layers[0].FillAll(unchecked((int)0xFF2244EE)); // blue background
+        docCr.SelectRect(10, 10, 16, 16);
+        docCr.FillSelectionOrLayer(unchecked((int)0xFFEE3322), "红块");
+        docCr.SelectRect(38, 10, 16, 16);
+        docCr.FillSelectionOrLayer(unchecked((int)0xFF22DD44), "绿块");
+        docCr.ClearSelection();
+        int redCnt = docCr.SelectColorRange(unchecked((int)0xFFEE3322), 36, true, 0);
+        AssertTrue(redCnt >= 240 && redCnt <= 300, "ColorRange selects red block (" + Convert.ToString(redCnt) + ")");
+        List<int> crBox1 = docCr.SelectionBounds();
+        AssertTrue(crBox1[0] >= 8 && crBox1[0] <= 12 && crBox1[2] >= 14 && crBox1[2] <= 18, "ColorRange bounds match red block");
+        int addGreenCnt = docCr.SelectColorRange(unchecked((int)0xFF22DD44), 36, true, 1);
+        AssertTrue(addGreenCnt >= 480, "ColorRange opMode=Add adds green block (" + Convert.ToString(addGreenCnt) + ")");
+        List<int> crBox2 = docCr.SelectionBounds();
+        AssertTrue(crBox2[2] >= 40, "Combined ColorRange spans red+green blocks");
+        docCr.Dispose();
+
+        // 44. Vector Shape Tool (DrawShapeOnLayer: SDF Rounded Rect + Ellipse + Line + Adjustment guard)
+        PsTileDocument docSh = new PsTileDocument(64, 64, 64, 8);
+        docSh.layers[0].FillAll(unchecked((int)0xFF101010));
+        nint shComp = NativeMemory.Alloc(64 * 64 * 4);
+        AssertTrue(docSh.DrawShapeOnLayer(12, 12, 52, 52, 0, 8, unchecked((int)0xFFEF4444), unchecked((int)0xFFFFFFFF), 4, true),
+            "DrawShapeOnLayer rounded rect on new layer succeeds");
+        AssertTrue(docSh.layers.Count == 2, "DrawShapeOnLayer created new shape layer");
+        docSh.CompositeToBuffer(shComp);
+        int shCenter = docSh.ReadCompositePixel(32, 32, shComp);
+        AssertTrue(((shCenter >> 16) & 0xFF) > 220 && ((shCenter >> 8) & 0xFF) < 90, "Shape center has red fill");
+        int shStroke = docSh.ReadCompositePixel(12, 32, shComp);
+        AssertTrue(((shStroke >> 16) & 0xFF) > 220 && ((shStroke >> 8) & 0xFF) > 220, "Shape border has white stroke");
+        int shCorner = docSh.ReadCompositePixel(12, 12, shComp);
+        AssertTrue(((shCorner >> 16) & 0xFF) < 40, "Rounded corner keeps dark background outside AA edge");
+        AssertTrue(docSh.Undo(), "Undo removes drawn shape pixels");
+        docSh.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjShapeGuard");
+        AssertTrue(!docSh.DrawShapeOnLayer(10, 10, 30, 30, 1, 0, unchecked((int)0xFF3B82F6), 0, 0, false),
+            "DrawShapeOnLayer rejected on adjustment layer when createNewLayer=false");
+        NativeMemory.Free(shComp);
+        docSh.Dispose();
+
+        // 45. Liquify Warp Engine (Forward Warp / Bloat / Pucker + Undo + Adjustment guard)
+        PsTileDocument docLq = new PsTileDocument(64, 64, 64, 8);
+        docLq.layers[0].FillAll(unchecked((int)0xFF000000));
+        docLq.SelectRect(0, 0, 32, 64);
+        docLq.FillSelectionOrLayer(unchecked((int)0xFFFFFFFF), "左白");
+        docLq.ClearSelection();
+        nint lqComp = NativeMemory.Alloc(64 * 64 * 4);
+        AssertTrue(docLq.LiquifyActiveLayerAt(32, 32, 16, 255, 0, 10 * 256, 0), "Liquify Forward Warp succeeds");
+        docLq.CompositeToBuffer(lqComp);
+        AssertTrue(((docLq.ReadCompositePixel(35, 32, lqComp) >> 16) & 0xFF) > 180, "Liquify Forward Warp pushes white pixels rightward");
+        AssertTrue(docLq.Undo(), "Undo restores pre-liquify state");
+        docLq.CompositeToBuffer(lqComp);
+        AssertTrue(((docLq.ReadCompositePixel(35, 32, lqComp) >> 16) & 0xFF) == 0, "Undo restored clean black pixel at (35,32)");
+        docLq.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjLqGuard");
+        AssertTrue(!docLq.LiquifyActiveLayerAt(32, 32, 12, 200, 1, 0, 0), "LiquifyActiveLayerAt rejected on adjustment layer");
+        NativeMemory.Free(lqComp);
+        docLq.Dispose();
+
+        // 46. Content-Aware Fill (Telea inpainting on selection + Undo + Adjustment guard)
+        PsTileDocument docCaf = new PsTileDocument(64, 64, 64, 8);
+        docCaf.SelectRect(0, 0, 64, 32);
+        docCaf.FillSelectionOrLayer(unchecked((int)0xFF1E78E6), "上蓝");
+        docCaf.SelectRect(0, 32, 64, 32);
+        docCaf.FillSelectionOrLayer(unchecked((int)0xFFDC3C28), "下红");
+        docCaf.SelectRect(26, 26, 12, 12);
+        docCaf.FillSelectionOrLayer(unchecked((int)0xFF14F014), "绿瑕疵");
+        int cafCnt = docCaf.ContentAwareFillSelection();
+        AssertTrue(cafCnt == 144, "ContentAwareFillSelection repaired 144 pixels (" + Convert.ToString(cafCnt) + ")");
+        nint cafComp = NativeMemory.Alloc(64 * 64 * 4);
+        docCaf.CompositeToBuffer(cafComp);
+        int cafTop = docCaf.ReadCompositePixel(32, 27, cafComp);
+        int cafBot = docCaf.ReadCompositePixel(32, 36, cafComp);
+        AssertTrue((cafTop & 0xFF) > ((cafTop >> 16) & 0xFF) && ((cafBot >> 16) & 0xFF) > (cafBot & 0xFF),
+            "ContentAwareFill restored blue top and red bottom across horizon");
+        AssertTrue(docCaf.Undo(), "Undo restores pre-ContentAwareFill blemish");
+        docCaf.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjCafGuard");
+        AssertTrue(docCaf.ContentAwareFillSelection() == 0, "ContentAwareFill rejected on adjustment layer");
+        NativeMemory.Free(cafComp);
+        docCaf.Dispose();
+
+        // 47. Motion Blur & High Pass Filters + Undo + Adjustment guard
+        PsTileDocument docFlt = new PsTileDocument(64, 64, 64, 8);
+        docFlt.layers[0].FillAll(unchecked((int)0xFF101010));
+        docFlt.SelectRect(0, 0, 32, 64);
+        docFlt.FillSelectionOrLayer(unchecked((int)0xFFF8F8F8), "左亮");
+        docFlt.ClearSelection();
+        nint fltComp = NativeMemory.Alloc(64 * 64 * 4);
+        AssertTrue(docFlt.ApplyMotionBlurActiveLayer(0, 12), "ApplyMotionBlurActiveLayer succeeds");
+        docFlt.CompositeToBuffer(fltComp);
+        int mbEdge = docFlt.ReadCompositePixel(34, 32, fltComp);
+        AssertTrue(((mbEdge >> 16) & 0xFF) > 40, "MotionBlur smears bright edge horizontally");
+        AssertTrue(docFlt.Undo(), "Undo restores pre-MotionBlur sharp edge");
+        AssertTrue(docFlt.ApplyHighPassActiveLayer(3), "ApplyHighPassActiveLayer succeeds");
+        docFlt.CompositeToBuffer(fltComp);
+        int hpFlat = docFlt.ReadCompositePixel(8, 32, fltComp);
+        AssertTrue(((hpFlat >> 16) & 0xFF) == 128, "HighPass neutralizes flat region to 128 mid-gray");
+        docFlt.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjFltGuard");
+        AssertTrue(!docFlt.ApplyMotionBlurActiveLayer(0, 8) && !docFlt.ApplyHighPassActiveLayer(3),
+            "MotionBlur & HighPass rejected on adjustment layer");
+        NativeMemory.Free(fltComp);
+        docFlt.Dispose();
+
+        // 48. Bezier Pen Path Tool (PathToSelection + PaintPathActiveLayer Fill/Stroke + Undo + Adjustment guard)
+        PsTileDocument docPen = new PsTileDocument(64, 64, 64, 8);
+        docPen.FillSelectionOrLayer(unchecked((int)0xFF101010), "暗底");
+        List<int> pAx = new List<int>(); pAx.Add(16 * 256); pAx.Add(48 * 256); pAx.Add(48 * 256); pAx.Add(16 * 256);
+        List<int> pAy = new List<int>(); pAy.Add(16 * 256); pAy.Add(16 * 256); pAy.Add(48 * 256); pAy.Add(48 * 256);
+        List<int> pInx = new List<int>(); pInx.Add(16 * 256); pInx.Add(48 * 256); pInx.Add(48 * 256); pInx.Add(16 * 256);
+        List<int> pIny = new List<int>(); pIny.Add(16 * 256); pIny.Add(16 * 256); pIny.Add(48 * 256); pIny.Add(48 * 256);
+        List<int> pOutx = new List<int>(); pOutx.Add(16 * 256); pOutx.Add(48 * 256); pOutx.Add(48 * 256); pOutx.Add(16 * 256);
+        List<int> pOuty = new List<int>(); pOuty.Add(16 * 256); pOuty.Add(16 * 256); pOuty.Add(48 * 256); pOuty.Add(48 * 256);
+
+        int penSelCnt = docPen.PathToSelection(pAx, pAy, pInx, pIny, pOutx, pOuty, true, 0);
+        AssertTrue(penSelCnt >= 900 && penSelCnt <= 1150, "PathToSelection selected ~1024px (" + Convert.ToString(penSelCnt) + ")");
+        docPen.ClearSelection();
+
+        nint penComp = NativeMemory.Alloc(64 * 64 * 4);
+        int penFillCnt = docPen.PaintPathActiveLayer(pAx, pAy, pInx, pIny, pOutx, pOuty, true, false, unchecked((int)0xFF3B82F6), 1);
+        AssertTrue(penFillCnt >= 900, "PaintPathActiveLayer fill succeeded");
+        docPen.CompositeToBuffer(penComp);
+        int penMid = docPen.ReadCompositePixel(32, 32, penComp);
+        AssertTrue((penMid & 0xFF) > 220 && ((penMid >> 16) & 0xFF) < 80, "Pen path filled blue center");
+        AssertTrue(docPen.Undo(), "Undo reverts Pen path fill");
+        int penStrokeCnt = docPen.PaintPathActiveLayer(pAx, pAy, pInx, pIny, pOutx, pOuty, true, true, unchecked((int)0xFFFFFFFF), 4);
+        AssertTrue(penStrokeCnt >= 300, "PaintPathActiveLayer stroke succeeded");
+        docPen.CompositeToBuffer(penComp);
+        int penEdge = docPen.ReadCompositePixel(16, 32, penComp);
+        int penCenterAfterStroke = docPen.ReadCompositePixel(32, 32, penComp);
+        AssertTrue(((penEdge >> 16) & 0xFF) > 220 && ((penCenterAfterStroke >> 16) & 0xFF) < 30,
+            "Pen stroke drew white outline while preserving dark interior");
+        docPen.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjPenGuard");
+        AssertTrue(docPen.PaintPathActiveLayer(pAx, pAy, pInx, pIny, pOutx, pOuty, true, false, unchecked((int)0xFFFFFFFF), 1) == -1,
+            "PaintPathActiveLayer rejected on adjustment layer");
+        NativeMemory.Free(penComp);
+        docPen.Dispose();
+
+        // 49. Shadows/Highlights, Vibrance & Posterize + Selection mask + Undo + Adjustment guard
+        PsTileDocument docTone = new PsTileDocument(64, 64, 64, 8);
+        docTone.SelectRect(0, 0, 32, 64);
+        docTone.FillSelectionOrLayer(unchecked((int)0xFF141414), "暗影");
+        docTone.SelectRect(32, 0, 32, 64);
+        docTone.FillSelectionOrLayer(unchecked((int)0xFFF0F0F0), "高光");
+        docTone.ClearSelection();
+        nint toneComp = NativeMemory.Alloc(64 * 64 * 4);
+        AssertTrue(docTone.ApplyShadowsHighlightsActiveLayer(80, 70, 8), "ApplyShadowsHighlightsActiveLayer succeeds");
+        docTone.CompositeToBuffer(toneComp);
+        int shPx = docTone.ReadCompositePixel(8, 32, toneComp);
+        int hiPx = docTone.ReadCompositePixel(56, 32, toneComp);
+        AssertTrue(((shPx >> 16) & 0xFF) > 45 && ((hiPx >> 16) & 0xFF) < 210,
+            "Shadows/Highlights lifts shadows and recovers highlights");
+        AssertTrue(docTone.Undo(), "Undo restores pre-Shadows/Highlights");
+
+        docTone.FillSelectionOrLayer(unchecked((int)0xFF6E738C), "低饱和蓝");
+        AssertTrue(docTone.ApplyVibranceActiveLayer(80), "ApplyVibranceActiveLayer succeeds");
+        docTone.CompositeToBuffer(toneComp);
+        int vibPx = docTone.ReadCompositePixel(32, 32, toneComp);
+        AssertTrue((vibPx & 0xFF) - ((vibPx >> 16) & 0xFF) > 40, "Vibrance boosts muted blue chroma");
+
+        docTone.SelectRect(16, 16, 32, 32);
+        docTone.FillSelectionOrLayer(unchecked((int)0xFF2882DC), "待分离");
+        AssertTrue(docTone.ApplyPosterizeActiveLayer(4), "ApplyPosterizeActiveLayer succeeds");
+        docTone.CompositeToBuffer(toneComp);
+        int postIn = docTone.ReadCompositePixel(24, 24, toneComp);
+        int postOut = docTone.ReadCompositePixel(4, 4, toneComp);
+        AssertTrue((postIn & 0xFF) == 255 && ((postIn >> 8) & 0xFF) == 170, "Posterize levels=4 quantizes channels");
+        AssertTrue((postOut & 0xFF) != 255, "Posterize respected selection mask");
+        docTone.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjToneGuard");
+        AssertTrue(!docTone.ApplyShadowsHighlightsActiveLayer(50, 50, 8)
+                && !docTone.ApplyVibranceActiveLayer(40)
+                && !docTone.ApplyPosterizeActiveLayer(4),
+            "Tone adjustments rejected on adjustment layer");
+        NativeMemory.Free(toneComp);
+        docTone.Dispose();
+
+        // 50. Radial Blur (Zoom/Spin), Emboss & Find Edges + Selection mask + Undo + Adjustment guard
+        PsTileDocument docStyl = new PsTileDocument(64, 64, 64, 8);
+        docStyl.FillSelectionOrLayer(unchecked((int)0xFF0A0A0A), "黑底50");
+        docStyl.SelectRect(52, 29, 7, 7);
+        docStyl.FillSelectionOrLayer(unchecked((int)0xFFFAFAFA), "亮斑50");
+        docStyl.ClearSelection();
+        nint stylComp = NativeMemory.Alloc(64 * 64 * 4);
+        AssertTrue(docStyl.ApplyRadialBlurActiveLayer(0, 80, 50, 50), "ApplyRadialBlurActiveLayer zoom succeeds");
+        docStyl.CompositeToBuffer(stylComp);
+        int zoomStreak = docStyl.ReadCompositePixel(60, 32, stylComp);
+        AssertTrue(((zoomStreak >> 16) & 0xFF) > 25, "Radial Zoom Blur radiates bright spot outward");
+        AssertTrue(docStyl.Undo(), "Undo reverts Radial Zoom Blur");
+
+        AssertTrue(docStyl.ApplyRadialBlurActiveLayer(1, 80, 50, 50), "ApplyRadialBlurActiveLayer spin succeeds");
+        docStyl.CompositeToBuffer(stylComp);
+        int spinArc = docStyl.ReadCompositePixel(54, 26, stylComp);
+        AssertTrue(((spinArc >> 16) & 0xFF) > 15, "Radial Spin Blur rotates bright spot tangentially");
+
+        docStyl.SelectRect(0, 0, 32, 64);
+        docStyl.FillSelectionOrLayer(unchecked((int)0xFF282828), "左暗");
+        docStyl.SelectRect(32, 0, 32, 64);
+        docStyl.FillSelectionOrLayer(unchecked((int)0xFFDCDCDC), "右亮");
+        docStyl.ClearSelection();
+        AssertTrue(docStyl.ApplyEmbossActiveLayer(0, 2, 100), "ApplyEmbossActiveLayer succeeds");
+        docStyl.CompositeToBuffer(stylComp);
+        int embFlat = docStyl.ReadCompositePixel(10, 32, stylComp);
+        int embEdge = docStyl.ReadCompositePixel(31, 32, stylComp);
+        AssertTrue(((embFlat >> 16) & 0xFF) == 128 && ((embEdge >> 16) & 0xFF) > 200,
+            "Emboss produces 128 gray flat and raised bevel edge");
+        AssertTrue(docStyl.Undo(), "Undo reverts Emboss");
+
+        docStyl.SelectRect(16, 0, 32, 64);
+        AssertTrue(docStyl.ApplyFindEdgesActiveLayer(2, false), "ApplyFindEdgesActiveLayer succeeds");
+        docStyl.CompositeToBuffer(stylComp);
+        int edgeOn = docStyl.ReadCompositePixel(32, 32, stylComp);
+        int edgeOut = docStyl.ReadCompositePixel(4, 32, stylComp);
+        AssertTrue(((edgeOn >> 16) & 0xFF) < 40 && ((edgeOut >> 16) & 0xFF) == 40,
+            "Find Edges draws dark ink edge inside selection and preserves outside");
+        docStyl.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjStylGuard");
+        AssertTrue(!docStyl.ApplyRadialBlurActiveLayer(0, 35, 50, 50)
+                && !docStyl.ApplyEmbossActiveLayer(135, 3, 120)
+                && !docStyl.ApplyFindEdgesActiveLayer(2, false),
+            "Stylize & Radial Blur filters rejected on adjustment layer");
+        NativeMemory.Free(stylComp);
+        docStyl.Dispose();
+
+        // 51. Surface Blur, Dehaze & Split Toning + Selection mask + Undo + Adjustment guard
+        PsTileDocument docRaw = new PsTileDocument(64, 64, 64, 8);
+        nint rawComp = NativeMemory.Alloc(64 * 64 * 4);
+        docRaw.SelectRect(0, 0, 32, 64);
+        docRaw.FillSelectionOrLayer(unchecked((int)0xFF343434), "暗左51");
+        docRaw.SelectRect(32, 0, 32, 64);
+        docRaw.FillSelectionOrLayer(unchecked((int)0xFFE1E1E1), "亮右51");
+        docRaw.SelectRect(8, 16, 8, 8);
+        docRaw.FillSelectionOrLayer(unchecked((int)0xFF424242), "微噪点51");
+        docRaw.ClearSelection();
+        AssertTrue(docRaw.ApplySurfaceBlurActiveLayer(4, 28), "ApplySurfaceBlurActiveLayer succeeds");
+        docRaw.CompositeToBuffer(rawComp);
+        int sbNoise = docRaw.ReadCompositePixel(10, 18, rawComp);
+        int sbEdgeR = docRaw.ReadCompositePixel(32, 32, rawComp);
+        AssertTrue(((sbNoise >> 16) & 0xFF) < 64 && ((sbEdgeR >> 16) & 0xFF) > 215,
+            "Surface Blur smooths low-delta spot while preserving crisp step edge");
+        AssertTrue(docRaw.Undo(), "Undo reverts Surface Blur");
+
+        docRaw.SelectRect(0, 0, 32, 64);
+        docRaw.FillSelectionOrLayer(unchecked((int)0xFF828C96), "灰雾左51");
+        docRaw.SelectRect(32, 0, 32, 64);
+        docRaw.FillSelectionOrLayer(unchecked((int)0xFFEBEEF2), "天际右51");
+        docRaw.ClearSelection();
+        AssertTrue(docRaw.ApplyDehazeActiveLayer(75), "ApplyDehazeActiveLayer succeeds");
+        docRaw.CompositeToBuffer(rawComp);
+        int dhDark = docRaw.ReadCompositePixel(10, 32, rawComp);
+        AssertTrue(((dhDark >> 16) & 0xFF) < 100, "Dehaze deepens hazy shadow side");
+        AssertTrue(docRaw.Undo(), "Undo reverts Dehaze");
+
+        docRaw.SelectRect(0, 0, 32, 64);
+        docRaw.FillSelectionOrLayer(unchecked((int)0xFF2D2D2D), "冷阴影51");
+        docRaw.SelectRect(32, 0, 32, 64);
+        docRaw.FillSelectionOrLayer(unchecked((int)0xFFD2D2D2), "暖高光51");
+        docRaw.SelectRect(0, 16, 64, 32);
+        AssertTrue(docRaw.ApplySplitToningActiveLayer(40, 80, 200, 80, 0), "ApplySplitToningActiveLayer succeeds");
+        docRaw.CompositeToBuffer(rawComp);
+        int stSh51 = docRaw.ReadCompositePixel(10, 32, rawComp);
+        int stHi51 = docRaw.ReadCompositePixel(50, 32, rawComp);
+        int stOut51 = docRaw.ReadCompositePixel(50, 4, rawComp);
+        AssertTrue((stSh51 & 0xFF) > ((stSh51 >> 16) & 0xFF) + 8
+                && ((stHi51 >> 16) & 0xFF) > (stHi51 & 0xFF) + 20
+                && ((stOut51 >> 16) & 0xFF) == (stOut51 & 0xFF),
+            "Split Toning tints shadows cool, highlights warm, and respects selection mask");
+        docRaw.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjRawGuard");
+        AssertTrue(!docRaw.ApplySurfaceBlurActiveLayer(4, 24)
+                && !docRaw.ApplyDehazeActiveLayer(50)
+                && !docRaw.ApplySplitToningActiveLayer(40, 45, 205, 50, 0),
+            "Camera Raw Pro tools rejected on adjustment layer");
+        NativeMemory.Free(rawComp);
+        docRaw.Dispose();
+
+        // 52. Select & Mask RefineSelectionOrMask (selection + layer mask), BlackWhiteMix & PhotoFilter + Undo + Adjustment guard
+        PsTileDocument docPro29 = new PsTileDocument(64, 64, 64, 8);
+        nint pro29Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro29.SelectRect(20, 20, 24, 24);
+        int refSelCnt = docPro29.RefineSelectionOrMask(2, 2, 70, 2);
+        AssertTrue(refSelCnt > 24 * 24, "RefineSelectionOrMask expanded and refined active selection");
+        docPro29.ClearSelection();
+
+        docPro29.AddLayer("蒙版精修层29");
+        docPro29.SelectRect(24, 24, 16, 16);
+        docPro29.AddLayerMaskActiveLayer();
+        docPro29.ClearSelection();
+        PsTileLayer maskL29 = docPro29.ActiveLayer();
+        if (maskL29 == null) { AssertTrue(false, "maskL29 null"); return; }
+        maskL29.editingMask = true;
+        int refMaskCnt = docPro29.RefineSelectionOrMask(2, 2, 60, 2);
+        AssertTrue(refMaskCnt > 16 * 16, "RefineSelectionOrMask refined layer maskBuf and committed history");
+        AssertTrue(docPro29.Undo(), "Undo reverts RefineSelectionOrMask on layer mask");
+        maskL29.editingMask = false;
+
+        docPro29.AddLayer("黑白滤镜层29");
+        docPro29.SelectRect(0, 0, 32, 64);
+        docPro29.FillSelectionOrLayer(unchecked((int)0xFFDC1414), "纯红29");
+        docPro29.SelectRect(32, 0, 32, 64);
+        docPro29.FillSelectionOrLayer(unchecked((int)0xFF1414DC), "纯蓝29");
+        docPro29.ClearSelection();
+        AssertTrue(docPro29.ApplyBlackWhiteMixActiveLayer(120, 60, 40, 60, -40, 80), "ApplyBlackWhiteMixActiveLayer succeeds");
+        docPro29.CompositeToBuffer(pro29Comp);
+        int bwRed29 = docPro29.ReadCompositePixel(10, 32, pro29Comp);
+        int bwBlu29 = docPro29.ReadCompositePixel(50, 32, pro29Comp);
+        AssertTrue(((bwRed29 >> 16) & 0xFF) > 220 && ((bwBlu29 >> 16) & 0xFF) == 0,
+            "BlackWhiteMix brightens reds and darkens blues");
+        AssertTrue(docPro29.Undo(), "Undo reverts BlackWhiteMix");
+
+        docPro29.FillSelectionOrLayer(unchecked((int)0xFFA0A0A0), "中性灰29");
+        docPro29.SelectRect(16, 16, 32, 32);
+        AssertTrue(docPro29.ApplyPhotoFilterActiveLayer(unchecked((int)0xFFEC8A00), 40, true), "ApplyPhotoFilterActiveLayer succeeds");
+        docPro29.CompositeToBuffer(pro29Comp);
+        int pfIn29 = docPro29.ReadCompositePixel(32, 32, pro29Comp);
+        int pfOut29 = docPro29.ReadCompositePixel(4, 4, pro29Comp);
+        AssertTrue(((pfIn29 >> 16) & 0xFF) > (pfIn29 & 0xFF) + 40 && ((pfOut29 >> 16) & 0xFF) == (pfOut29 & 0xFF),
+            "PhotoFilter warms inside selection and preserves outside");
+        docPro29.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjPro29Guard");
+        AssertTrue(!docPro29.ApplyBlackWhiteMixActiveLayer(40, 60, 40, 60, 20, 80)
+                && !docPro29.ApplyPhotoFilterActiveLayer(unchecked((int)0xFFEC8A00), 30, true),
+            "BlackWhiteMix & PhotoFilter rejected on adjustment layer");
+        NativeMemory.Free(pro29Comp);
+        docPro29.Dispose();
+
+        // 53. Channel Mixer, Equalize & Median Filter + selection mask + Undo + Adjustment guard
+        PsTileDocument docPro30 = new PsTileDocument(64, 64, 64, 8);
+        nint pro30Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro30.FillSelectionOrLayer(unchecked((int)0xFFC86428), "通道基底30");
+        docPro30.SelectRect(16, 16, 32, 32);
+        AssertTrue(docPro30.ApplyChannelMixerActiveLayer(0, 0, 100, 0, 100, 0, 100, 0, 0, false), "ApplyChannelMixerActiveLayer succeeds");
+        docPro30.CompositeToBuffer(pro30Comp);
+        int cmIn30 = docPro30.ReadCompositePixel(32, 32, pro30Comp);
+        int cmOut30 = docPro30.ReadCompositePixel(4, 4, pro30Comp);
+        AssertTrue(((cmIn30 >> 16) & 0xFF) == 40 && (cmIn30 & 0xFF) == 200 && ((cmOut30 >> 16) & 0xFF) == 200,
+            "ChannelMixer swaps R/B inside selection and preserves outside");
+        AssertTrue(docPro30.Undo(), "Undo reverts ChannelMixer");
+        docPro30.ClearSelection();
+
+        docPro30.SelectRect(0, 0, 32, 64);
+        docPro30.FillSelectionOrLayer(unchecked((int)0xFF646464), "低对比暗30");
+        docPro30.SelectRect(32, 0, 32, 64);
+        docPro30.FillSelectionOrLayer(unchecked((int)0xFF787878), "低对比亮30");
+        docPro30.ClearSelection();
+        AssertTrue(docPro30.ApplyEqualizeActiveLayer(), "ApplyEqualizeActiveLayer succeeds");
+        docPro30.CompositeToBuffer(pro30Comp);
+        int eqLo30 = (docPro30.ReadCompositePixel(8, 32, pro30Comp) >> 16) & 0xFF;
+        int eqHi30 = (docPro30.ReadCompositePixel(56, 32, pro30Comp) >> 16) & 0xFF;
+        AssertTrue(eqHi30 - eqLo30 >= 200, "Equalize stretches low-contrast histogram across full range");
+        AssertTrue(docPro30.Undo(), "Undo reverts Equalize");
+
+        docPro30.FillSelectionOrLayer(unchecked((int)0xFF14181E), "深色底30");
+        docPro30.SelectRect(32, 32, 1, 1);
+        docPro30.FillSelectionOrLayer(unchecked((int)0xFFFFFFFF), "噪点30");
+        docPro30.ClearSelection();
+        AssertTrue(docPro30.ApplyMedianFilterActiveLayer(2), "ApplyMedianFilterActiveLayer succeeds");
+        docPro30.CompositeToBuffer(pro30Comp);
+        int medPx30 = docPro30.ReadCompositePixel(32, 32, pro30Comp);
+        AssertTrue(((medPx30 >> 16) & 0xFF) < 40, "MedianFilter removes isolated 1x1 white impulse noise");
+        AssertTrue(docPro30.Undo(), "Undo reverts MedianFilter");
+
+        docPro30.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjPro30Guard");
+        AssertTrue(!docPro30.ApplyChannelMixerActiveLayer(100, 0, 0, 0, 100, 0, 0, 0, 100, false)
+                && !docPro30.ApplyEqualizeActiveLayer()
+                && !docPro30.ApplyMedianFilterActiveLayer(2),
+            "ChannelMixer, Equalize & MedianFilter rejected on adjustment layer");
+        NativeMemory.Free(pro30Comp);
+        docPro30.Dispose();
+
+        // 54. Pro Blend Modes (LinearDodge/Color/Luminosity) + Perspective Homography + GradientMap + Exposure + Undo + Adjustment guard
+        PsTileDocument docPro31 = new PsTileDocument(64, 64, 64, 8);
+        nint pro31Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro31.FillSelectionOrLayer(unchecked((int)0xFF787878), "灰底31");
+        docPro31.AddLayer("着色层31");
+        docPro31.FillSelectionOrLayer(unchecked((int)0xFFC8283C), "红底31");
+        docPro31.layers[0].blendMode = PsBlendMode.Color();
+        docPro31.CompositeToBuffer(pro31Comp);
+        int colBlend31 = docPro31.ReadCompositePixel(32, 32, pro31Comp);
+        AssertTrue(((colBlend31 >> 16) & 0xFF) > ((colBlend31 >> 8) & 0xFF) + 80,
+            "Color blend mode tints gray base while preserving base luminance");
+        docPro31.layers[0].blendMode = PsBlendMode.LinearDodge();
+        docPro31.CompositeToBuffer(pro31Comp);
+        int addBlend31 = docPro31.ReadCompositePixel(32, 32, pro31Comp);
+        AssertTrue(((addBlend31 >> 16) & 0xFF) == 255 && ((addBlend31 >> 8) & 0xFF) == 160,
+            "LinearDodge (Add) sums channels with saturation clamp");
+        docPro31.layers[0].blendMode = PsBlendMode.Normal();
+
+        // Perspective trapezoid transform + Undo
+        AssertTrue(docPro31.ApplyPerspectiveTransformActiveLayer(
+            16 * 256, 0, 48 * 256, 0, 64 * 256, 64 * 256, 0, 64 * 256),
+            "ApplyPerspectiveTransformActiveLayer succeeds");
+        docPro31.layers[1].visible = false;
+        docPro31.CompositeToBuffer(pro31Comp);
+        int perspOut31 = docPro31.ReadCompositePixel(4, 4, pro31Comp);
+        int perspIn31 = docPro31.ReadCompositePixel(32, 32, pro31Comp);
+        AssertTrue(((perspOut31 >> 24) & 0xFF) == 0 && ((perspIn31 >> 24) & 0xFF) == 255,
+            "Perspective trapezoid clears outside corner and preserves interior");
+        AssertTrue(docPro31.Undo(), "Undo reverts PerspectiveTransform");
+        docPro31.layers[1].visible = true;
+
+        // Gradient Map + Exposure + selection mask + Undo
+        docPro31.SelectRect(0, 0, 32, 64);
+        docPro31.FillSelectionOrLayer(unchecked((int)0xFF101010), "暗区31");
+        docPro31.SelectRect(32, 0, 32, 64);
+        docPro31.FillSelectionOrLayer(unchecked((int)0xFFF0F0F0), "亮区31");
+        docPro31.ClearSelection();
+        AssertTrue(docPro31.ApplyGradientMapActiveLayer(
+            unchecked((int)0xFF0A145A), unchecked((int)0xFF8C28A0), unchecked((int)0xFFFADC78), 50),
+            "ApplyGradientMapActiveLayer succeeds");
+        docPro31.CompositeToBuffer(pro31Comp);
+        int gmDark31 = docPro31.ReadCompositePixel(8, 32, pro31Comp);
+        int gmLite31 = docPro31.ReadCompositePixel(56, 32, pro31Comp);
+        AssertTrue((gmDark31 & 0xFF) > ((gmDark31 >> 16) & 0xFF) + 50
+                && ((gmLite31 >> 16) & 0xFF) > (gmLite31 & 0xFF) + 80,
+            "GradientMap maps dark tones to blue and bright tones to warm gold");
+        AssertTrue(docPro31.Undo(), "Undo reverts GradientMap");
+
+        docPro31.FillSelectionOrLayer(unchecked((int)0xFF404040), "曝光底31");
+        docPro31.SelectRect(16, 16, 32, 32);
+        AssertTrue(docPro31.ApplyExposureActiveLayer(100, 0, 100), "ApplyExposureActiveLayer (+1.0 EV) succeeds");
+        docPro31.CompositeToBuffer(pro31Comp);
+        int exIn31 = (docPro31.ReadCompositePixel(32, 32, pro31Comp) >> 16) & 0xFF;
+        int exOut31 = (docPro31.ReadCompositePixel(4, 4, pro31Comp) >> 16) & 0xFF;
+        AssertTrue(exIn31 == 128 && exOut31 == 64, "Exposure +1.0 EV doubles 64->128 inside selection only");
+        AssertTrue(docPro31.Undo(), "Undo reverts Exposure");
+
+        docPro31.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjPro31Guard");
+        AssertTrue(!docPro31.ApplyPerspectiveTransformActiveLayer(0, 0, 64 * 256, 0, 64 * 256, 64 * 256, 0, 64 * 256)
+                && !docPro31.ApplyGradientMapActiveLayer(unchecked((int)0xFF000000), unchecked((int)0xFF808080), unchecked((int)0xFFFFFFFF), 50)
+                && !docPro31.ApplyExposureActiveLayer(50, 0, 100),
+            "Perspective, GradientMap & Exposure rejected on adjustment layer");
+        NativeMemory.Free(pro31Comp);
+        docPro31.Dispose();
+
+        // 55. Stage 32: Complete 27/27 Blend Modes + Fill Opacity (0% keeps FX) + Blend If + FX v2 (OuterGlow/InnerShadow/ColorOverlay) + MergeDown + Undo
+        PsTileDocument docPro32 = new PsTileDocument(64, 64, 64, 8);
+        nint pro32Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro32.FillSelectionOrLayer(unchecked((int)0xFF1E1E1E), "深灰底32");
+        // Verify FromLabel / LabelForMode round-trip for all 27 blend modes (0..26)
+        for (int bm = 0; bm <= 26; bm = bm + 1) {
+            string lbl = PsBlendMode.LabelForMode(bm);
+            AssertTrue(PsBlendMode.FromLabel(lbl) == bm, "BlendMode FromLabel(LabelForMode) exact round-trip");
+        }
+
+        // Fill Opacity = 0% hides layer fill pixels while keeping Outer Glow + Stroke visible!
+        docPro32.AddLayer("空心发光层32");
+        docPro32.SelectRect(20, 20, 24, 24);
+        docPro32.FillSelectionOrLayer(unchecked((int)0xFFDC2020), "红块32");
+        docPro32.ClearSelection();
+        AssertTrue(docPro32.SetLayerAdvancedBlendActiveLayer(0, 0, 255, 0, 255, 0), "SetLayerAdvancedBlendActiveLayer Fill=0% succeeds");
+        AssertTrue(docPro32.SetLayerFxExtraActiveLayer(
+            true, unchecked((int)0xFFFFFF64), 100, 6,
+            false, unchecked((int)0xFF000000), 60, 2, 3, 6,
+            false, unchecked((int)0xFF00C850), 100), "SetLayerFxExtraActiveLayer OuterGlow succeeds");
+        docPro32.CompositeToBuffer(pro32Comp);
+        int fill0Center = docPro32.ReadCompositePixel(32, 32, pro32Comp);
+        int fill0Halo = docPro32.ReadCompositePixel(18, 32, pro32Comp);
+        AssertTrue(((fill0Center >> 16) & 0xFF) == 0x1E && ((fill0Halo >> 16) & 0xFF) > 0x30,
+            "Fill=0% hides interior red fill while keeping Outer Glow halo visible");
+
+        // Color Overlay + Inner Shadow at Fill=100%
+        AssertTrue(docPro32.SetLayerAdvancedBlendActiveLayer(100, 0, 255, 0, 255, 0), "Restore Fill=100%");
+        AssertTrue(docPro32.SetLayerFxExtraActiveLayer(
+            false, unchecked((int)0xFFFFFF64), 75, 6,
+            true, unchecked((int)0xFF000000), 90, 4, 4, 3,
+            true, unchecked((int)0xFF20C840), 100), "Enable InnerShadow + ColorOverlay");
+        docPro32.CompositeToBuffer(pro32Comp);
+        int ovCenter = docPro32.ReadCompositePixel(32, 32, pro32Comp);
+        int ovEdge = docPro32.ReadCompositePixel(21, 21, pro32Comp);
+        AssertTrue(((ovCenter >> 8) & 0xFF) > 170 && ((ovCenter >> 16) & 0xFF) < 60
+                && ((ovEdge >> 8) & 0xFF) < ((ovCenter >> 8) & 0xFF) - 40,
+            "ColorOverlay turns red block green and InnerShadow darkens top-left interior edge");
+        AssertTrue(docPro32.Undo(), "Undo reverts FX v2 mutation");
+        AssertTrue(docPro32.SetLayerFxExtraActiveLayer(
+            false, unchecked((int)0xFFFFFF64), 0, 0,
+            false, unchecked((int)0xFF000000), 0, 0, 0, 0,
+            false, unchecked((int)0xFF20C840), 0), "Clear FX v2 on base layer before BlendIf check");
+
+        // Blend If: punch out dark half of top layer (srcLo=128)
+        docPro32.AddLayer("混合颜色带32");
+        docPro32.SelectRect(0, 0, 32, 64);
+        docPro32.FillSelectionOrLayer(unchecked((int)0xFF141490), "暗蓝32");
+        docPro32.SelectRect(32, 0, 32, 64);
+        docPro32.FillSelectionOrLayer(unchecked((int)0xFFFAF0E0), "亮米32");
+        docPro32.ClearSelection();
+        AssertTrue(docPro32.SetLayerAdvancedBlendActiveLayer(100, 128, 255, 0, 255, 0), "SetLayerAdvancedBlendActiveLayer BlendIf srcLo=128");
+        docPro32.CompositeToBuffer(pro32Comp);
+        int biDark = docPro32.ReadCompositePixel(10, 32, pro32Comp);
+        int biBright = docPro32.ReadCompositePixel(50, 32, pro32Comp);
+        AssertTrue((biDark & 0xFF) == 0x1E && ((biBright >> 16) & 0xFF) > 230,
+            "BlendIf hides dark half of top layer (shows gray base) while keeping bright half");
+        // MergeDown preserves BlendIf output into underlying layer
+        AssertTrue(docPro32.MergeDownActiveLayer(), "MergeDown with BlendIf succeeds");
+        docPro32.CompositeToBuffer(pro32Comp);
+        int biMergedDark = docPro32.ReadCompositePixel(10, 32, pro32Comp);
+        int biMergedBright = docPro32.ReadCompositePixel(50, 32, pro32Comp);
+        AssertTrue((biMergedDark & 0xFF) == 0x1E && ((biMergedBright >> 16) & 0xFF) > 230,
+            "MergeDown preserves BlendIf composite result");
+        NativeMemory.Free(pro32Comp);
+        docPro32.Dispose();
+
+        // 56. Stage 33: Layer Groups (Pass-Through vs Isolated + Collapse + Ungroup) + Live Editable Text Layers + 11 Adjustment Layers
+        PsTileDocument docPro33 = new PsTileDocument(64, 64, 64, 12);
+        nint pro33Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro33.FillSelectionOrLayer(unchecked((int)0xFF404040), "暗灰底33");
+        docPro33.AddLayer("组内色块33");
+        docPro33.SelectRect(24, 24, 20, 20);
+        docPro33.FillSelectionOrLayer(unchecked((int)0xFF502020), "暗红块33");
+        docPro33.ClearSelection();
+        docPro33.AddAdjustmentLayer(PsAdjKind.Exposure(), 100, 0, 100, 0, "组内曝光+1EV");
+        // Group layers [0..1] (Exposure adj + red block) into a Pass-Through folder above base layer
+        AssertTrue(docPro33.GroupRange(0, 1, "调色组33", true) == 0, "GroupRange wraps adj+pixel layer in Pass-Through group");
+        AssertTrue(docPro33.LayerNestDepth(1) == 1 && docPro33.LayerNestDepth(2) == 1 && docPro33.LayerNestDepth(4) == 0,
+            "LayerNestDepth reports depth=1 inside group and depth=0 outside");
+        docPro33.CompositeToBuffer(pro33Comp);
+        int ptOutside = (docPro33.ReadCompositePixel(4, 4, pro33Comp) >> 16) & 0xFF;
+        int ptInside = (docPro33.ReadCompositePixel(32, 32, pro33Comp) >> 16) & 0xFF;
+        AssertTrue(ptOutside == 128 && ptInside == 160,
+            "Pass-Through group lets Exposure +1EV brighten both outside base (64->128) and inside block (80->160)");
+
+        // Switch group to Isolated (Normal): Exposure stays contained inside folder!
+        AssertTrue(docPro33.SetGroupPassThroughActiveLayer(false), "Switch group to Isolated Normal");
+        docPro33.CompositeToBuffer(pro33Comp);
+        int isoOutside = (docPro33.ReadCompositePixel(4, 4, pro33Comp) >> 16) & 0xFF;
+        int isoInside = (docPro33.ReadCompositePixel(32, 32, pro33Comp) >> 16) & 0xFF;
+        AssertTrue(isoOutside == 64 && isoInside == 160,
+            "Isolated group confines Exposure +1EV to folder children while leaving base untouched");
+
+        // Collapse / hide / ungroup + undo
+        AssertTrue(docPro33.ToggleGroupExpanded(0) && docPro33.IsLayerHiddenByCollapsedGroup(1),
+            "Collapsed folder hides child rows in UI tree");
+        docPro33.layers[0].visible = false;
+        docPro33.CompositeToBuffer(pro33Comp);
+        AssertTrue(((docPro33.ReadCompositePixel(32, 32, pro33Comp) >> 16) & 0xFF) == 64,
+            "Hiding folder hides entire group subtree");
+        docPro33.layers[0].visible = true;
+        AssertTrue(docPro33.UngroupActiveLayer() && docPro33.layers.Count == 3,
+            "Ungroup removes Start/End markers while keeping all children");
+        AssertTrue(docPro33.Undo() && docPro33.layers.Count == 5 && docPro33.layers[0].IsGroupStart(),
+            "Undo restores layer group structure");
+
+        // Live Editable Vector Text Layer + non-destructive re-edit preserving FX + Rasterize
+        int txtIdx = docPro33.AddTextLayer("HI", 6, 6, 20, unchecked((int)0xFFEE2020), true, 0, 1, 125);
+        PsTileLayer txtL33 = docPro33.ActiveLayer();
+        AssertTrue(txtIdx >= 0 && txtL33 != null && txtL33.IsText(), "AddTextLayer creates live text layer");
+        docPro33.SetLayerEffectsActiveLayer(true, unchecked((int)0xFF000000), 80, 2, 2, 3, false, unchecked((int)0xFFFFFFFF), 2, 100);
+        docPro33.CompositeToBuffer(pro33Comp);
+        int redTextHits = 0;
+        for (int ty = 6; ty < 28; ty = ty + 1) {
+            for (int tx = 6; tx < 42; tx = tx + 1) {
+                int p = docPro33.ReadCompositePixel(tx, ty, pro33Comp);
+                if (((p >> 16) & 0xFF) > 190 && ((p >> 8) & 0xFF) < 80) { redTextHits = redTextHits + 1; }
+            }
+        }
+        AssertTrue(redTextHits > 30, "Live text layer renders red glyph pixels");
+        AssertTrue(docPro33.UpdateTextLayerActiveLayer("OK", 6, 6, 20, unchecked((int)0xFF20EE40), true, 0, 1, 125),
+            "UpdateTextLayerActiveLayer re-edits live text content & color");
+        PsTileLayer txtL33Upd = docPro33.ActiveLayer();
+        AssertTrue(txtL33Upd != null && txtL33Upd.fxShadowEnabled && txtL33Upd.textContent == "OK",
+            "Re-editing text layer preserves non-destructive Drop Shadow FX");
+        docPro33.CompositeToBuffer(pro33Comp);
+        int greenTextHits = 0;
+        for (int ty = 6; ty < 28; ty = ty + 1) {
+            for (int tx = 6; tx < 42; tx = tx + 1) {
+                int p = docPro33.ReadCompositePixel(tx, ty, pro33Comp);
+                if (((p >> 8) & 0xFF) > 180 && ((p >> 16) & 0xFF) < 90) { greenTextHits = greenTextHits + 1; }
+            }
+        }
+        AssertTrue(greenTextHits > 30, "Re-edited live text layer renders updated green glyphs");
+        AssertTrue(docPro33.RasterizeTextLayerActiveLayer(), "RasterizeTextLayerActiveLayer succeeds");
+        PsTileLayer txtL33Rast = docPro33.ActiveLayer();
+        AssertTrue(txtL33Rast != null && !txtL33Rast.IsText(),
+            "RasterizeTextLayerActiveLayer converts live text to pixel layer");
+
+        // Verify new Adjustment Layer kinds (6..11): Vibrance, ColorBalance, Posterize, PhotoFilter, GradientMap
+        PsTileDocument docAdj11 = new PsTileDocument(32, 32, 32, 8);
+        nint adj11Comp = NativeMemory.Alloc(32 * 32 * 4);
+        docAdj11.FillSelectionOrLayer(unchecked((int)0xFF6080A0), "原色底");
+        AssertTrue(docAdj11.AddAdjustmentLayer(PsAdjKind.PhotoFilter(), unchecked((int)0xFFEC8A00), 60, 1, 0, "暖色滤镜") >= 0,
+            "AddAdjustmentLayer PhotoFilter succeeds");
+        docAdj11.CompositeToBuffer(adj11Comp);
+        int pfPx = docAdj11.ReadCompositePixel(16, 16, adj11Comp);
+        AssertTrue(((pfPx >> 16) & 0xFF) > (pfPx & 0xFF), "PhotoFilter adjustment layer warms cool base non-destructively");
+        AssertTrue(docAdj11.SetAdjustmentActiveLayer(PsAdjKind.GradientMap(),
+            unchecked((int)0xFF102080), unchecked((int)0xFFD03090), unchecked((int)0xFFFAF0A0), 50),
+            "Switch adjustment layer to GradientMap (kind 11)");
+        docAdj11.CompositeToBuffer(adj11Comp);
+        int gmPx = docAdj11.ReadCompositePixel(16, 16, adj11Comp);
+        AssertTrue(((gmPx >> 16) & 0xFF) > ((gmPx >> 8) & 0xFF) + 50,
+            "GradientMap adjustment layer re-maps midtone to magenta non-destructively");
+        NativeMemory.Free(adj11Comp);
+        docAdj11.Dispose();
+        NativeMemory.Free(pro33Comp);
+        docPro33.Dispose();
+
+        // 57. Stage 34: 3D .cube LUT (Tetrahedral) + Selective Color + Clarity/Texture + 8-Band Camera Raw HSL + Undo + Adjustment guard
+        PsTileDocument docPro34 = new PsTileDocument(64, 64, 64, 12);
+        nint pro34Comp = NativeMemory.Alloc(64 * 64 * 4);
+        // Test real .cube text parser (2x2x2 channel-swap LUT: R<->B)
+        string swapCube = "# Test 2x2x2 swap LUT\nTITLE \"SwapRB\"\nLUT_3D_SIZE 2\n"
+            + "0.0 0.0 0.0\n0.0 0.0 1.0\n0.0 1.0 0.0\n0.0 1.0 1.0\n"
+            + "1.0 0.0 0.0\n1.0 0.0 1.0\n1.0 1.0 0.0\n1.0 1.0 1.0\n";
+        docPro34.FillSelectionOrLayer(unchecked((int)0xFFDC5028), "暖红底34");
+        AssertTrue(docPro34.ApplyLut3dCubeTextActiveLayer(swapCube, 100), "ApplyLut3dCubeTextActiveLayer parses & runs tetrahedral 3D LUT");
+        docPro34.CompositeToBuffer(pro34Comp);
+        int lutSwapped = docPro34.ReadCompositePixel(32, 32, pro34Comp);
+        AssertTrue(((lutSwapped >> 16) & 0xFF) < 50 && (lutSwapped & 0xFF) > 200,
+            "3D .cube LUT swapped R(220) <-> B(40) cleanly");
+        AssertTrue(docPro34.Undo(), "Undo reverts 3D LUT");
+
+        // Selective Color on Reds (0): add Cyan +100 reduces Red channel inside selection only
+        docPro34.SelectRect(0, 0, 32, 64);
+        AssertTrue(docPro34.ApplySelectiveColorActiveLayer(0, 100, 0, 0, 0, true), "ApplySelectiveColorActiveLayer succeeds");
+        docPro34.ClearSelection();
+        docPro34.CompositeToBuffer(pro34Comp);
+        int scIn = (docPro34.ReadCompositePixel(16, 32, pro34Comp) >> 16) & 0xFF;
+        int scOut = (docPro34.ReadCompositePixel(48, 32, pro34Comp) >> 16) & 0xFF;
+        AssertTrue(scIn < 110 && scOut == 220, "Selective Color removes Red inside selection while keeping outside intact");
+
+        // Clarity & Texture step contrast enhancement
+        docPro34.SelectRect(0, 0, 32, 64);
+        docPro34.FillSelectionOrLayer(unchecked((int)0xFF5A5A5A), "左灰34");
+        docPro34.SelectRect(32, 0, 32, 64);
+        docPro34.FillSelectionOrLayer(unchecked((int)0xFFA0A0A0), "右灰34");
+        docPro34.ClearSelection();
+        AssertTrue(docPro34.ApplyClarityTextureActiveLayer(80, 60), "ApplyClarityTextureActiveLayer succeeds");
+        docPro34.CompositeToBuffer(pro34Comp);
+        int clLeft = (docPro34.ReadCompositePixel(31, 32, pro34Comp) >> 16) & 0xFF;
+        int clRight = (docPro34.ReadCompositePixel(32, 32, pro34Comp) >> 16) & 0xFF;
+        AssertTrue(clLeft < 86 && clRight > 164, "Clarity & Texture boosts midtone edge local contrast");
+
+        // 8-Band HSL: desaturate Blue (band 5) without touching Green
+        docPro34.SelectRect(0, 0, 32, 64);
+        docPro34.FillSelectionOrLayer(unchecked((int)0xFF2828DC), "纯蓝34");
+        docPro34.SelectRect(32, 0, 32, 64);
+        docPro34.FillSelectionOrLayer(unchecked((int)0xFF28C832), "纯绿34");
+        docPro34.ClearSelection();
+        AssertTrue(docPro34.ApplyHsl8BandActiveLayer(5, 0, -100, 0), "ApplyHsl8BandActiveLayer (Blue -100 sat) succeeds");
+        docPro34.CompositeToBuffer(pro34Comp);
+        int b34 = docPro34.ReadCompositePixel(16, 32, pro34Comp);
+        int g34 = docPro34.ReadCompositePixel(48, 32, pro34Comp);
+        AssertTrue(Math.Abs(((b34 >> 16) & 0xFF) - (b34 & 0xFF)) <= 3 && ((g34 >> 8) & 0xFF) >= 195,
+            "8-Band HSL desaturates Blue band cleanly while preserving Green band");
+
+        docPro34.AddAdjustmentLayer(PsAdjKind.Invert(), 0, 0, 0, 0, "adjPro34Guard");
+        AssertTrue(!docPro34.ApplyLut3dPresetActiveLayer("teal_orange", 80)
+                && !docPro34.ApplySelectiveColorActiveLayer(0, 10, 0, 0, 0, false)
+                && !docPro34.ApplyClarityTextureActiveLayer(30, 20)
+                && !docPro34.ApplyHsl8BandActiveLayer(5, 0, -50, 0),
+            "Stage 34 color grading tools rejected on adjustment layer");
+        NativeMemory.Free(pro34Comp);
+        docPro34.Dispose();
+
+        // 58. Stage 35: Alpha Channels + Saved Paths + Decontaminate Colors + Sponge + Freq-Separated Healing + Symmetry Brush
+        PsTileDocument docPro35 = new PsTileDocument(64, 64, 64, 12);
+        nint pro35Comp = NativeMemory.Alloc(64 * 64 * 4);
+        // Alpha Channel save / clear / reload
+        docPro35.SelectRect(10, 10, 20, 20);
+        int ch0 = docPro35.SaveSelectionAsChannel("主体通道");
+        AssertTrue(ch0 == 0 && docPro35.alphaChannels.Count == 1, "SaveSelectionAsChannel stores Alpha Channel");
+        docPro35.ClearSelection();
+        AssertTrue(!docPro35.hasSelection, "Selection cleared");
+        AssertTrue(docPro35.LoadChannelToSelection(0) && docPro35.hasSelection, "LoadChannelToSelection restores saved Alpha Channel");
+        List<int> chBox = docPro35.SelectionBounds();
+        AssertTrue(chBox[0] == 10 && chBox[1] == 10 && chBox[2] == 20 && chBox[3] == 20, "Reloaded Alpha Channel bounds exact");
+        docPro35.ClearSelection();
+
+        // Saved Vector Path -> Selection + Stroke Path
+        List<int> pxs35 = new List<int>(); pxs35.Add(8); pxs35.Add(40); pxs35.Add(40); pxs35.Add(8);
+        List<int> pys35 = new List<int>(); pys35.Add(8); pys35.Add(8); pys35.Add(36); pys35.Add(36);
+        int pathIdx35 = docPro35.SavePath("矢量框", pxs35, pys35, true);
+        AssertTrue(pathIdx35 == 0 && docPro35.LoadPathToSelection(0) > 800, "Saved Path converts cleanly to selection");
+        docPro35.ClearSelection();
+        docPro35.FillSelectionOrLayer(unchecked((int)0xFF101010), "暗底35");
+        AssertTrue(docPro35.StrokePathActiveLayer(0, unchecked((int)0xFFFF3030), 2, 100), "StrokePathActiveLayer paints along saved path");
+        docPro35.CompositeToBuffer(pro35Comp);
+        AssertTrue(((docPro35.ReadCompositePixel(24, 8, pro35Comp) >> 16) & 0xFF) > 200, "Stroked path top edge is bright red");
+
+        // Decontaminate Colors on green-fringed semi-transparent border around red interior
+        docPro35.AddLayer("扣边35");
+        docPro35.SelectRect(16, 16, 32, 32);
+        docPro35.FillSelectionOrLayer(unchecked((int)0x6428DC28), "绿边35");
+        docPro35.SelectRect(18, 18, 28, 28);
+        docPro35.FillSelectionOrLayer(unchecked((int)0xFFDC1E1E), "红芯35");
+        docPro35.ClearSelection();
+        AssertTrue(docPro35.DecontaminateColorsActiveLayer(100, 4), "DecontaminateColorsActiveLayer succeeds");
+        nint raw35 = NativeMemory.Alloc(64 * 64 * 4);
+        PsTileLayer deconL = docPro35.ActiveLayer();
+        if (deconL != null) { docPro35.MaterializeLayer(deconL, raw35); }
+        int edge35 = new Span<int>(raw35, 64 * 64)[32 * 64 + 16];
+        AssertTrue(((edge35 >> 24) & 0xFF) == 100 && ((edge35 >> 16) & 0xFF) > 150 && ((edge35 >> 8) & 0xFF) < 110,
+            "Decontaminate Colors replaces green fringe with interior red while keeping alpha=100");
+        NativeMemory.Free(raw35);
+
+        // Sponge desaturate + Symmetry quad brush
+        docPro35.AddLayer("海绵与对称35");
+        docPro35.FillSelectionOrLayer(unchecked((int)0xFFDC2828), "红底35");
+        AssertTrue(docPro35.ApplySpongeStrokeActiveLayer(20, 32, 44, 32, 6, 80, 100, false), "Sponge desaturate stroke succeeds");
+        docPro35.CompositeToBuffer(pro35Comp);
+        int spPx35 = docPro35.ReadCompositePixel(32, 32, pro35Comp);
+        AssertTrue(Math.Abs(((spPx35 >> 16) & 0xFF) - (spPx35 & 0xFF)) <= 4, "Sponge brush desaturated red to neutral gray");
+
+        docPro35.AddLayer("对称层35");
+        docPro35.PaintSymmetryBrushStroke(10, 10, 10, 10, 3, 100, unchecked((int)0xFF00FF00), 255, false, PsSymmetryMode.Quad());
+        docPro35.CompositeToBuffer(pro35Comp);
+        AssertTrue(((docPro35.ReadCompositePixel(10, 10, pro35Comp) >> 8) & 0xFF) > 200
+                && ((docPro35.ReadCompositePixel(53, 10, pro35Comp) >> 8) & 0xFF) > 200
+                && ((docPro35.ReadCompositePixel(10, 53, pro35Comp) >> 8) & 0xFF) > 200
+                && ((docPro35.ReadCompositePixel(53, 53, pro35Comp) >> 8) & 0xFF) > 200,
+            "Quad Symmetry brush mirrors stroke cleanly to all 4 quadrants");
+
+        // Freq-Separated Healing Brush
+        AssertTrue(docPro35.ApplyHealFreqStrokeActiveLayer(10, 10, 32, 32, 6, 80, 100), "ApplyHealFreqStrokeActiveLayer succeeds");
+
+        NativeMemory.Free(pro35Comp);
+        docPro35.Dispose();
+
+        // 59. Stage 36: Guides & Snapping + Named History Snapshots + Undo Snapshot + Win32 System Clipboard CF_DIBV5
+        PsTileDocument docPro36 = new PsTileDocument(64, 64, 64, 8);
+        nint pro36Comp = NativeMemory.Alloc(64 * 64 * 4);
+        // Guides + magnetic snap
+        AssertTrue(docPro36.AddGuide(true, 20) == 0 && docPro36.AddGuide(false, 45) == 1, "AddGuide vertical + horizontal");
+        List<int> sn1 = docPro36.SnapPoint(23, 41);
+        AssertTrue(sn1[0] == 20 && sn1[1] == 45, "SnapPoint snaps within tolerance to custom guides");
+        List<int> sn2 = docPro36.SnapPoint(30, 34);
+        AssertTrue(sn2[0] == 32 && sn2[1] == 32, "SnapPoint snaps cleanly to canvas center (32,32)");
+        AssertTrue(docPro36.RemoveGuide(0) && docPro36.guides.Count == 1, "RemoveGuide works");
+        docPro36.ClearGuides();
+        AssertTrue(docPro36.guides.Count == 0, "ClearGuides empties guides");
+
+        // Named History Snapshots (survives edits, restores cleanly, and restoration itself is Undoable!)
+        docPro36.FillSelectionOrLayer(unchecked((int)0xFF1080F0), "蓝色初稿36");
+        int snap0 = docPro36.CreateNamedSnapshot("蓝色初稿");
+        AssertTrue(snap0 == 0 && docPro36.namedSnapshots.Count == 1, "CreateNamedSnapshot pins snapshot");
+        docPro36.FillSelectionOrLayer(unchecked((int)0xFFF02020), "覆盖红36");
+        docPro36.CompositeToBuffer(pro36Comp);
+        AssertTrue(((docPro36.ReadCompositePixel(32, 32, pro36Comp) >> 16) & 0xFF) > 220, "Layer overwritten to red");
+        AssertTrue(docPro36.RestoreNamedSnapshot(0), "RestoreNamedSnapshot succeeds");
+        docPro36.CompositeToBuffer(pro36Comp);
+        AssertTrue((docPro36.ReadCompositePixel(32, 32, pro36Comp) & 0xFF) > 220, "Snapshot restored blue initial state");
+        AssertTrue(docPro36.Undo(), "Undo reverts snapshot restore back to red");
+        docPro36.CompositeToBuffer(pro36Comp);
+        AssertTrue(((docPro36.ReadCompositePixel(32, 32, pro36Comp) >> 16) & 0xFF) > 220, "Undo of snapshot restore works");
+
+        // Win32 System Clipboard Copy + Paste as New Layer (with alpha preservation)
+        if (docPro36.CopySelectionOrLayerToSystemClipboard(true)) {
+            int beforeLayers = docPro36.layers.Count;
+            docPro36.FillSelectionOrLayer(unchecked((int)0xFF101010), "清空底36");
+            AssertTrue(docPro36.PasteFromSystemClipboardAsLayer("粘贴红层36") && docPro36.layers.Count == beforeLayers + 1,
+                "PasteFromSystemClipboardAsLayer creates new layer from Win32 CF_DIBV5");
+            docPro36.CompositeToBuffer(pro36Comp);
+            AssertTrue(((docPro36.ReadCompositePixel(16, 16, pro36Comp) >> 16) & 0xFF) > 220,
+                "Pasted Win32 clipboard image preserves exact red pixels");
+        }
+
+        NativeMemory.Free(pro36Comp);
+        docPro36.Dispose();
+
+        // 60. Stage 37: Smart Objects (Zero-Loss 25% -> 100% round-trip) + Non-Destructive Smart Filters + Undo + Rasterize
+        PsTileDocument docPro37 = new PsTileDocument(64, 64, 64, 12);
+        nint pro37Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro37.FillSelectionOrLayer(unchecked((int)0xFF101010), "黑底37");
+        docPro37.SelectRect(24, 24, 16, 16);
+        docPro37.FillSelectionOrLayer(unchecked((int)0xFFFF3030), "锐利红块37");
+        docPro37.ClearSelection();
+        docPro37.CompositeToBuffer(pro37Comp);
+        int origCorner37 = docPro37.ReadCompositePixel(24, 24, pro37Comp);
+        AssertTrue(docPro37.ConvertActiveLayerToSmartObject(), "ConvertActiveLayerToSmartObject succeeds");
+        PsTileLayer soL = docPro37.ActiveLayer();
+        AssertTrue(soL != null && soL.IsSmartObject(), "Active layer is now Smart Object");
+        // Shrink to 25% then restore to 100%: must recover exact original crisp pixel!
+        AssertTrue(docPro37.SetSmartTransformActiveLayer(25, 25, 0, 0, 0), "Shrink Smart Object to 25%");
+        docPro37.CompositeToBuffer(pro37Comp);
+        AssertTrue(((docPro37.ReadCompositePixel(24, 24, pro37Comp) >> 16) & 0xFF) < 60, "At 25% scale corner (24,24) is outside shrunk red square");
+        AssertTrue(docPro37.SetSmartTransformActiveLayer(100, 100, 0, 0, 0), "Restore Smart Object back to 100%");
+        docPro37.CompositeToBuffer(pro37Comp);
+        AssertTrue(docPro37.ReadCompositePixel(24, 24, pro37Comp) == origCorner37,
+            "Smart Object 25% -> 100% recovers bit-for-bit identical original pixel with zero degradation");
+        // Non-destructive Smart Filter stack: apply blur -> then zero blur -> recovers exact pixel!
+        AssertTrue(docPro37.SetSmartFiltersActiveLayer(4, 0, 0, 0), "Apply Smart Blur (4px)");
+        docPro37.CompositeToBuffer(pro37Comp);
+        AssertTrue(docPro37.ReadCompositePixel(24, 24, pro37Comp) != origCorner37, "Smart Blur softened crisp corner");
+        AssertTrue(docPro37.SetSmartFiltersActiveLayer(0, 0, 0, 0), "Disable Smart Filters (0)");
+        docPro37.CompositeToBuffer(pro37Comp);
+        AssertTrue(docPro37.ReadCompositePixel(24, 24, pro37Comp) == origCorner37, "Clearing Smart Filters restores exact original pixel");
+        AssertTrue(docPro37.RasterizeSmartObjectActiveLayer(), "RasterizeSmartObjectActiveLayer succeeds");
+        PsTileLayer rasL = docPro37.ActiveLayer();
+        AssertTrue(rasL != null && !rasL.IsSmartObject(), "Rasterized layer is no longer Smart Object");
+        AssertTrue(docPro37.Undo(), "Undo restores Smart Object status via COW PsSmartSource");
+        PsTileLayer undoSoL = docPro37.ActiveLayer();
+        AssertTrue(undoSoL != null && undoSoL.IsSmartObject(), "Undo cleanly restored Smart Object with COW refcount");
+        NativeMemory.Free(pro37Comp);
+        docPro37.Dispose();
+
+        // 61. Stage 38: CIE XYZ Color Space (sRGB <-> Display-P3) + CMYK Soft-Proofing & Gamut Warning + Linear HDR ACES/AgX
+        PsTileDocument docPro38 = new PsTileDocument(64, 64, 64, 12);
+        nint pro38Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro38.FillSelectionOrLayer(unchecked((int)0xFFDC5028), "红橙38");
+        AssertTrue(docPro38.ConvertColorSpaceActiveLayer(PsColorSpace.Srgb(), PsColorSpace.DisplayP3()), "sRGB -> Display-P3 succeeds");
+        AssertTrue(docPro38.ConvertColorSpaceActiveLayer(PsColorSpace.DisplayP3(), PsColorSpace.Srgb()), "Display-P3 -> sRGB round-trip succeeds");
+        docPro38.CompositeToBuffer(pro38Comp);
+        int rt38 = docPro38.ReadCompositePixel(32, 32, pro38Comp);
+        AssertTrue(Math.Abs(((rt38 >> 16) & 0xFF) - 220) <= 2 && Math.Abs(((rt38 >> 8) & 0xFF) - 80) <= 2,
+            "sRGB <-> Display-P3 CIE XYZ round-trip preserves color within +/-2 LSB");
+
+        // CMYK Soft-Proofing with Out-of-Gamut Warning on neon green left half vs neutral right half
+        docPro38.SelectRect(0, 0, 32, 64);
+        docPro38.FillSelectionOrLayer(unchecked((int)0xFF00FF00), "荧光绿38");
+        docPro38.SelectRect(32, 0, 32, 64);
+        docPro38.FillSelectionOrLayer(unchecked((int)0xFF82786E), "暖灰38");
+        docPro38.ClearSelection();
+        int oog38 = docPro38.ApplyCmykSoftProofActiveLayer(300, true, unchecked((int)0xFF808080));
+        AssertTrue(oog38 == 32 * 64, "CMYK Gamut Warning detects exact 32x64 neon-green OOG pixels");
+        docPro38.CompositeToBuffer(pro38Comp);
+        AssertTrue(docPro38.ReadCompositePixel(16, 32, pro38Comp) == unchecked((int)0xFF808080), "OOG neon green marked with warning overlay");
+
+        // Linear-Light HDR ACES Filmic Tone Mapping
+        docPro38.FillSelectionOrLayer(unchecked((int)0xFF282828), "暗调38");
+        AssertTrue(docPro38.ApplyHdrTonemapActiveLayer(0, 150, 70, 20, true), "HDR ACES Filmic tone mapping succeeds");
+        docPro38.CompositeToBuffer(pro38Comp);
+        AssertTrue(((docPro38.ReadCompositePixel(32, 32, pro38Comp) >> 16) & 0xFF) > 90, "HDR ACES +1.5 EV + shadow lift brightens dark shadows cleanly");
+        NativeMemory.Free(pro38Comp);
+        docPro38.Dispose();
+
+        // 62. Stage 39: Win32 GDI TrueType/OpenType CJK + Latin Anti-Aliased Live Text Layer + Font Family/Italic Switch + Undo
+        PsTileDocument docPro39 = new PsTileDocument(256, 96, 128, 12);
+        nint pro39Comp = NativeMemory.Alloc(256 * 96 * 4);
+        int txtIdx39 = docPro39.AddTextLayer("赞图摄影\nZanPS Pro", 10, 8, 28, unchecked((int)0xFFFFDC3C), true, 0, 0, 125);
+        AssertTrue(txtIdx39 >= 0, "AddTextLayer with CJK + Latin TrueType succeeds");
+        PsTileLayer txtL39 = docPro39.ActiveLayer();
+        AssertTrue(txtL39 != null && txtL39.IsText() && txtL39.textFontFamily == "Microsoft YaHei UI",
+            "Live text layer defaults to Microsoft YaHei UI TrueType font");
+        // Hide opaque background layer so we inspect exact per-pixel anti-aliased alpha of the Live Text Layer
+        docPro39.layers[1].visible = false;
+        docPro39.CompositeToBuffer(pro39Comp);
+        int aaPixels39 = 0;
+        int solidPixels39 = 0;
+        for (int ty = 0; ty < 96; ty = ty + 1) {
+            for (int tx = 0; tx < 256; tx = tx + 1) {
+                int tp = docPro39.ReadCompositePixel(tx, ty, pro39Comp);
+                int ta = (tp >> 24) & 0xFF;
+                if (ta > 0 && ta < 255) { aaPixels39 = aaPixels39 + 1; }
+                else if (ta == 255) { solidPixels39 = solidPixels39 + 1; }
+            }
+        }
+        AssertTrue(aaPixels39 > 40 && solidPixels39 > 150,
+            "Headless Live Text Layer renders genuine anti-aliased CJK+Latin TrueType glyphs");
+        AssertTrue(docPro39.SetTextFontStyleActiveLayer("Segoe UI", true), "SetTextFontStyleActiveLayer switches font family & italic");
+        PsTileLayer txtStyled39 = docPro39.ActiveLayer();
+        AssertTrue(txtStyled39 != null && txtStyled39.textFontFamily == "Segoe UI" && txtStyled39.textItalic,
+            "Font family & italic metadata persisted on live text layer");
+        AssertTrue(docPro39.Undo(), "Undo restores previous font style cleanly");
+        PsTileLayer txtUndo39 = docPro39.ActiveLayer();
+        AssertTrue(txtUndo39 != null && txtUndo39.textFontFamily == "Microsoft YaHei UI" && !txtUndo39.textItalic,
+            "Undo restored original Microsoft YaHei UI non-italic style");
+        NativeMemory.Free(pro39Comp);
+        docPro39.Dispose();
+
+        // 63. Stage 40: Camera Raw Optical Lens Correction + YCbCr Chroma/Luma Bilateral Denoise
+        PsTileDocument docPro40 = new PsTileDocument(64, 64, 64, 12);
+        nint pro40Comp = NativeMemory.Alloc(64 * 64 * 4);
+        docPro40.FillSelectionOrLayer(unchecked((int)0xFF646464), "中性灰40");
+        AssertTrue(docPro40.ApplyLensCorrectionActiveLayer(0, 0, 0, 80, false), "Lens vignette compensation succeeds");
+        docPro40.CompositeToBuffer(pro40Comp);
+        int mid40 = (docPro40.ReadCompositePixel(32, 32, pro40Comp) >> 16) & 0xFF;
+        int cor40 = (docPro40.ReadCompositePixel(1, 1, pro40Comp) >> 16) & 0xFF;
+        AssertTrue(mid40 >= 98 && mid40 <= 102 && cor40 > 150, "Optical lens vignette brightens corners while keeping center unchanged");
+        // Chroma noise removal with sharp edge preservation
+        Span<int> noisy40 = new Span<int>(pro40Comp, 64 * 64);
+        for (int ny = 0; ny < 64; ny = ny + 1) {
+            for (int nx = 0; nx < 64; nx = nx + 1) {
+                if (nx < 32) {
+                    noisy40[ny * 64 + nx] = (((nx + ny) & 1) == 1) ? unchecked((int)0xFF9B5F9B) : unchecked((int)0xFF5F9B5F);
+                } else {
+                    noisy40[ny * 64 + nx] = unchecked((int)0xFFE6E6E6);
+                }
+            }
+        }
+        docPro40.CommitLayerFromBuffer(docPro40.ActiveLayer(), pro40Comp);
+        AssertTrue(docPro40.ApplyDenoiseActiveLayer(35, 95, 80), "YCbCr Chroma/Luma Denoise succeeds");
+        docPro40.CompositeToBuffer(pro40Comp);
+        int dnPx = docPro40.ReadCompositePixel(16, 32, pro40Comp);
+        int dnR = (dnPx >> 16) & 0xFF;
+        int dnG = (dnPx >> 8) & 0xFF;
+        AssertTrue(Math.Abs(dnR - dnG) < 18, "YCbCr denoise neutralizes chroma color speckle");
+        int edgeL40 = (docPro40.ReadCompositePixel(30, 32, pro40Comp) >> 16) & 0xFF;
+        int edgeR40 = (docPro40.ReadCompositePixel(34, 32, pro40Comp) >> 16) & 0xFF;
+        AssertTrue(edgeR40 - edgeL40 > 80, "YCbCr denoise preserves sharp vertical edge contrast");
+        NativeMemory.Free(pro40Comp);
+        docPro40.Dispose();
+
+        // 64. Stage 41: Non-Destructive Text Warp (Arc) + Layer FX v3 (Bevel & Emboss + Gradient Overlay)
+        PsTileDocument docPro41 = new PsTileDocument(160, 96, 128, 12);
+        nint pro41Comp = NativeMemory.Alloc(160 * 96 * 4);
+        AssertTrue(docPro41.AddTextLayer("ZANPS", 24, 34, 28, unchecked((int)0xFFE0E0E0), true, 0, 0, 125) >= 0,
+            "Add live text layer for Stage 41");
+        AssertTrue(docPro41.SetTextWarpActiveLayer(1, 70), "Apply Arc Text Warp (+70%)");
+        PsTileLayer t41 = docPro41.ActiveLayer();
+        AssertTrue(t41 != null && t41.textWarpStyle == 1 && t41.textWarpBend == 70, "Text warp metadata stored");
+
+        docPro41.AddLayer("浮雕方块41");
+        docPro41.SelectRect(40, 24, 80, 48);
+        docPro41.FillSelectionOrLayer(unchecked((int)0xFF888888), "灰块41");
+        docPro41.ClearSelection();
+        AssertTrue(docPro41.SetLayerFxV3ActiveLayer(
+            true, 85, 4, 135, unchecked((int)0xFFFFFFFF), 85, unchecked((int)0xFF000000), 85,
+            true, unchecked((int)0xFFFF2020), unchecked((int)0xFF2020FF), 0, 85),
+            "Apply Layer FX v3 Bevel & Emboss + Gradient Overlay");
+        docPro41.CompositeToBuffer(pro41Comp);
+        int leftG41 = docPro41.ReadCompositePixel(50, 48, pro41Comp);
+        int rightG41 = docPro41.ReadCompositePixel(110, 48, pro41Comp);
+        AssertTrue(((leftG41 >> 16) & 0xFF) > 165 && (rightG41 & 0xFF) > 165,
+            "Layer FX v3 Gradient Overlay blends red-left to blue-right inside silhouette");
+        int tl41 = docPro41.ReadCompositePixel(41, 25, pro41Comp);
+        int br41 = docPro41.ReadCompositePixel(118, 70, pro41Comp);
+        int tlLum41 = (((tl41 >> 16) & 0xFF) + ((tl41 >> 8) & 0xFF) + (tl41 & 0xFF)) / 3;
+        int brLum41 = (((br41 >> 16) & 0xFF) + ((br41 >> 8) & 0xFF) + (br41 & 0xFF)) / 3;
+        AssertTrue(tlLum41 > brLum41 + 35, "Layer FX v3 Bevel & Emboss lights top-left bevel brighter than bottom-right");
+        NativeMemory.Free(pro41Comp);
+        docPro41.Dispose();
+
+        // 65. Stage 42: Controllable 3x3 Mesh Grid Warp + Mertens Exposure Fusion + Laplacian Focus Stacking
+        PsTileDocument docPro42 = new PsTileDocument(64, 64, 64, 16);
+        nint pro42Comp = NativeMemory.Alloc(64 * 64 * 4);
+        // Mesh warp test: shift center square right by +10px
+        PsTileLayer l42Init = docPro42.ActiveLayer();
+        if (l42Init != null) { l42Init.FillAll(0); }
+        docPro42.SelectRect(26, 26, 12, 12);
+        docPro42.FillSelectionOrLayer(unchecked((int)0xFFF05028), "中心红块42");
+        docPro42.ClearSelection();
+        List<int> mwDx = new List<int>();
+        List<int> mwDy = new List<int>();
+        for (int gi = 0; gi < 9; gi = gi + 1) {
+            mwDx.Add(gi == 4 ? 10 : 0);
+            mwDy.Add(0);
+        }
+        AssertTrue(docPro42.ApplyMeshWarpActiveLayer(3, 3, mwDx, mwDy), "ApplyMeshWarpActiveLayer succeeds");
+        docPro42.CompositeToBuffer(pro42Comp);
+        AssertTrue(((docPro42.ReadCompositePixel(42, 32, pro42Comp) >> 16) & 0xFF) > 200
+                && ((docPro42.ReadCompositePixel(27, 32, pro42Comp) >> 24) & 0xFF) < 40,
+            "3x3 Catmull-Rom Mesh Warp shifts center block smoothly right by +10px");
+
+        // Exposure Fusion: Layer B (dark left, well-exposed right) + Layer A (well-exposed left, blown right)
+        docPro42.SelectRect(0, 0, 32, 64);
+        docPro42.FillSelectionOrLayer(unchecked((int)0xFF050505), "暗左");
+        docPro42.SelectRect(32, 0, 32, 64);
+        docPro42.FillSelectionOrLayer(unchecked((int)0xFF6E8296), "中右");
+        docPro42.ClearSelection();
+        docPro42.AddLayer("亮曝光层42");
+        docPro42.SelectRect(0, 0, 32, 64);
+        docPro42.FillSelectionOrLayer(unchecked((int)0xFF82786E), "中左");
+        docPro42.SelectRect(32, 0, 32, 64);
+        docPro42.FillSelectionOrLayer(unchecked((int)0xFFFFFFFF), "过曝右");
+        docPro42.ClearSelection();
+        int efIdx = docPro42.ExposureFusionWithBelowActiveLayer(50, 50, 100);
+        AssertTrue(efIdx >= 0, "Mertens Exposure Fusion creates fused HDR layer");
+        docPro42.CompositeToBuffer(pro42Comp);
+        int efL = (docPro42.ReadCompositePixel(12, 32, pro42Comp) >> 16) & 0xFF;
+        int efR = docPro42.ReadCompositePixel(52, 32, pro42Comp) & 0xFF;
+        AssertTrue(efL > 100 && efL < 155 && efR > 120 && efR < 180,
+            "Mertens Exposure Fusion preserves well-exposed left & right regions simultaneously");
+
+        // Focus Stacking: Layer 1 (blurry left, sharp checkerboard right) + Layer 2 (sharp left, blurry right)
+        docPro42.AddLayer("焦平面远42");
+        Span<int> fsBuf = new Span<int>(pro42Comp, 64 * 64);
+        for (int fy = 0; fy < 64; fy = fy + 1) {
+            for (int fx = 0; fx < 64; fx = fx + 1) {
+                int chk = (((fx + fy) & 1) == 1) ? unchecked((int)0xFFDCDCDC) : unchecked((int)0xFF282828);
+                fsBuf[fy * 64 + fx] = fx >= 32 ? chk : unchecked((int)0xFF828282);
+            }
+        }
+        docPro42.CommitLayerFromBuffer(docPro42.ActiveLayer(), pro42Comp);
+        docPro42.AddLayer("焦平面近42");
+        for (int fy = 0; fy < 64; fy = fy + 1) {
+            for (int fx = 0; fx < 64; fx = fx + 1) {
+                int chk = (((fx + fy) & 1) == 1) ? unchecked((int)0xFFDCDCDC) : unchecked((int)0xFF282828);
+                fsBuf[fy * 64 + fx] = fx < 32 ? chk : unchecked((int)0xFF828282);
+            }
+        }
+        docPro42.CommitLayerFromBuffer(docPro42.ActiveLayer(), pro42Comp);
+        int fsIdx = docPro42.FocusStackWithBelowActiveLayer(3);
+        AssertTrue(fsIdx >= 0, "Laplacian Focus Stack creates all-in-focus layer");
+        docPro42.CompositeToBuffer(pro42Comp);
+        int fsLDiff = PsTileDocument.AbsInt(((docPro42.ReadCompositePixel(12, 32, pro42Comp) >> 16) & 0xFF) - ((docPro42.ReadCompositePixel(13, 32, pro42Comp) >> 16) & 0xFF));
+        int fsRDiff = PsTileDocument.AbsInt(((docPro42.ReadCompositePixel(52, 32, pro42Comp) >> 16) & 0xFF) - ((docPro42.ReadCompositePixel(53, 32, pro42Comp) >> 16) & 0xFF));
+        AssertTrue(fsLDiff > 140 && fsRDiff > 140, "Focus Stack retains sharp texture from both near and far focus planes");
+        NativeMemory.Free(pro42Comp);
+        docPro42.Dispose();
+
+        // 66. Commercial Engine Upgrades: FX local dirty-rect ROI parity, Outpaint canvas prep, Seamless blend paste & Linear TPDF tonal adjust
+        PsTileDocument docFxRoi = new PsTileDocument(256, 256, 128, 8);
+        docFxRoi.FillSelectionOrLayer(unchecked((int)0xFF202836), "背景66");
+        docFxRoi.AddLayer("阴影层66");
+        docFxRoi.SelectRect(100, 100, 40, 40);
+        docFxRoi.FillSelectionOrLayer(unchecked((int)0xFFDC3232), "方块66");
+        docFxRoi.ClearSelection();
+        PsTileLayer fxL66 = docFxRoi.ActiveLayer();
+        if (fxL66 == null) { AssertTrue(false, "fxL66 null"); return; }
+        fxL66.fxShadowEnabled = true;
+        fxL66.fxShadowColor = unchecked((int)0xFF000000);
+        fxL66.fxShadowOpacity = 80;
+        fxL66.fxShadowOffX = 4;
+        fxL66.fxShadowOffY = 4;
+        fxL66.fxShadowBlur = 4;
+        fxL66.fxStrokeEnabled = true;
+        fxL66.fxStrokeColor = unchecked((int)0xFFFFFFFF);
+        fxL66.fxStrokeSize = 2;
+        fxL66.fxStrokeOpacity = 100;
+        nint fullFxBuf = NativeMemory.Alloc(256 * 256 * 4);
+        nint roiFxBuf = NativeMemory.Alloc(256 * 256 * 4);
+        docFxRoi.CompositeToBuffer(fullFxBuf);
+        NativeMemory.Copy(roiFxBuf, fullFxBuf, 256 * 256 * 4);
+        // 在 (115, 115) 局部绘制新笔触，然后分别用全画布和局部脏区 ROI 合成，验证结果逐像素一致
+        docFxRoi.SelectRect(112, 112, 12, 12);
+        docFxRoi.FillSelectionOrLayer(unchecked((int)0xFF32DC64), "局部笔触66");
+        docFxRoi.ClearSelection();
+        docFxRoi.CompositeToBuffer(fullFxBuf);
+        docFxRoi.CompositeDirtyRect(roiFxBuf, 104, 104, 136, 136);
+        int fxMismatch = 0;
+        for (int fy = 106; fy <= 134; fy = fy + 1) {
+            for (int fx = 106; fx <= 134; fx = fx + 1) {
+                int pA = docFxRoi.ReadCompositePixel(fx, fy, fullFxBuf);
+                int pB = docFxRoi.ReadCompositePixel(fx, fy, roiFxBuf);
+                if (pA != pB) { fxMismatch = fxMismatch + 1; }
+            }
+        }
+        AssertTrue(fxMismatch == 0, "CompositeDirtyRect FX local ROI matches CompositeToBuffer bit-for-bit");
+        NativeMemory.Free(fullFxBuf);
+        NativeMemory.Free(roiFxBuf);
+        docFxRoi.Dispose();
+
+        // Outpainting PrepareOutpaintCanvas + PasteGeneratedRegionSeamless + TonalAdjustDitheredActiveLayer
+        PsTileDocument docOutp = new PsTileDocument(64, 64, 64, 8);
+        docOutp.FillSelectionOrLayer(unchecked((int)0xFF3C78B4), "原图蓝66");
+        docOutp.AddGuide(true, 20);
+        docOutp.AddGuide(false, 30);
+        AssertTrue(docOutp.PrepareOutpaintCanvas(16, 8, 24, 12), "PrepareOutpaintCanvas expands 64x64 -> 104x84");
+        AssertTrue(docOutp.width == 104 && docOutp.height == 84, "Outpaint expanded dimensions match");
+        AssertTrue(docOutp.guides.Count == 2 && docOutp.guides[0].posPx == 36 && docOutp.guides[1].posPx == 38,
+            "Outpaint shifts guides by expandLeft/expandTop");
+        AssertTrue(docOutp.hasSelection && docOutp.selectionMask != 0, "Outpaint builds border selection mask");
+        Span<byte> outpMask = new Span<byte>(docOutp.selectionMask, 104 * 84);
+        AssertTrue((outpMask[2 * 104 + 2] & 255) == 255 && (outpMask[40 * 104 + 48] & 255) == 0,
+            "Outpaint mask selects expanded border and protects inner core");
+
+        // 构造偏亮青色生成块，测试 PasteGeneratedRegionSeamless 无缝色偏校正与非破坏性新图层
+        nint genPatch = NativeMemory.Alloc(104 * 84 * 4);
+        Span<int> gpSpan = new Span<int>(genPatch, 104 * 84);
+        for (int i = 0; i < 104 * 84; i = i + 1) {
+            gpSpan[i] = unchecked((int)0xFF82B4E6);
+        }
+        int layerCntBefore = docOutp.layers.Count;
+        docOutp.PasteGeneratedRegionSeamless("AI 扩图", "AI 生成式扩图", genPatch, 104, 84, 0, 0, 104, 84, true, 4, true);
+        NativeMemory.Free(genPatch);
+        AssertTrue(docOutp.layers.Count == layerCntBefore + 1, "PasteGeneratedRegionSeamless creates non-destructive layer");
+        nint outpComp = NativeMemory.Alloc(104 * 84 * 4);
+        docOutp.CompositeToBuffer(outpComp);
+        int borderPx = docOutp.ReadCompositePixel(4, 4, outpComp);
+        AssertTrue(((borderPx >> 24) & 0xFF) > 200 && ((borderPx >> 16) & 0xFF) < 115,
+            "Seamless outpaint fills border with alpha and aligns color toward original image");
+
+        // 线性光 + TPDF 抖动防色带调整 + Undo
+        docOutp.ClearSelection();
+        docOutp.AddLayer("线性色阶层66");
+        docOutp.FillSelectionOrLayer(unchecked((int)0xFF808080), "中灰66");
+        AssertTrue(docOutp.TonalAdjustDitheredActiveLayer(100, 100, 0, 100),
+            "TonalAdjustDitheredActiveLayer (+1 EV) succeeds");
+        docOutp.CompositeToBuffer(outpComp);
+        int litR = (docOutp.ReadCompositePixel(32, 32, outpComp) >> 16) & 0xFF;
+        AssertTrue(litR > 165 && litR < 200, "Linear +1 EV dithered lifts sRGB 128 to ~180");
+        AssertTrue(docOutp.Undo(), "Undo reverts TonalAdjustDitheredActiveLayer");
+        NativeMemory.Free(outpComp);
+        docOutp.Dispose();
+
+        PsTileDocument variantDoc = new PsTileDocument(16, 16, 128, 10);
+        nint variantPixels = NativeMemory.Alloc(4 * 4 * 4);
+        Span<int> variantSpan = new Span<int>(variantPixels, 16);
+        for (int vi = 0; vi < 16; vi = vi + 1) { variantSpan[vi] = unchecked((int)0xFFFF0000); }
+        AssertTrue(variantDoc.PasteGeneratedRegionAsNewLayer("variant 1", "first generation", variantPixels, 4, 4, 2, 2, 4, 4, false, true), "first candidate created");
+        PsTileLayer variantLayer = variantDoc.ActiveLayer();
+        int variantLayerCount = variantDoc.layers.Count;
+        for (int vi = 0; vi < 16; vi = vi + 1) { variantSpan[vi] = unchecked((int)0xFF00FF00); }
+        AssertTrue(variantDoc.PasteGeneratedRegionAsNewLayer("variant 2", "switch candidate", variantPixels, 4, 4, 2, 2, 4, 4, false, true, variantLayer), "candidate replaces original layer");
+        AssertTrue(variantDoc.layers.Count == variantLayerCount && variantDoc.ActiveLayer() == variantLayer, "candidate switch preserves layer identity and count");
+        nint variantComposite = NativeMemory.Alloc(16 * 16 * 4);
+        variantDoc.CompositeToBuffer(variantComposite);
+        AssertTrue(variantDoc.ReadCompositePixel(3, 3, variantComposite) == unchecked((int)0xFF00FF00), "replacement candidate pixels");
+        AssertTrue(variantDoc.Undo(), "undo candidate switch");
+        variantDoc.CompositeToBuffer(variantComposite);
+        AssertTrue(variantDoc.ReadCompositePixel(3, 3, variantComposite) == unchecked((int)0xFFFF0000), "undo restores first candidate");
+        AssertTrue(!variantDoc.PasteGeneratedRegionAsNewLayer("stale", "stale candidate", variantPixels, 4, 4, 2, 2, 4, 4, false, true, variantLayer), "stale layer reference rejected after undo");
+        NativeMemory.Free(variantPixels);
+        NativeMemory.Free(variantComposite);
+        variantDoc.Dispose();
 
         NativeMemory.Free(comp);
         doc.Dispose();

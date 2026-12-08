@@ -1,0 +1,1396 @@
+using System;
+using Gui;
+using Gui.Component;
+using Gui.Widget;
+using ZanPS.Engine;
+
+namespace ZanPS.Ui;
+
+public delegate void PsAdjNoticeCb(string text);
+
+// 调整面板：交互式亮度/对比度/饱和度/色温滑块、风格预设与高斯模糊滤镜。
+public class PsAdjustmentsPanel {
+    public PsCanvasControl canvas;
+    public PsPanelCb onMutated;
+    public PsAdjNoticeCb onNotice;
+    public Panel root;
+
+    private Slider brightSlider;
+    private Label brightVal;
+    private Slider contrastSlider;
+    private Label contrastVal;
+    private Slider satSlider;
+    private Label satVal;
+    private Slider warmSlider;
+    private Label warmVal;
+    private Slider hueSlider;
+    private Label hueVal;
+    private Slider hslSatSlider;
+    private Label hslSatVal;
+    private Slider lightSlider;
+    private Label lightVal;
+    private Slider blackSlider;
+    private Label blackVal;
+    private Slider whiteSlider;
+    private Label whiteVal;
+    private Slider gammaSlider;
+    private Label gammaVal;
+    private PsHistogramControl histogramCtrl;
+    private PsCurveEditorControl curveEditor;
+    private Button curveRgbBtn;
+    private Button curveRBtn;
+    private Button curveGBtn;
+    private Button curveBBtn;
+    private Button subTabCurveBtn;
+    private Button subTabHslBtn;
+    private Button subTabFilterBtn;
+    private Panel toneCurveGroup;
+    private Panel hslLevelsGroup;
+    private Panel filterPresetsGroup;
+    private bool suppressingPreview;
+
+    public PsAdjustmentsPanel(PsCanvasControl canvas, PsPanelCb onMutated) {
+        this.canvas = canvas;
+        this.onMutated = onMutated;
+        this.suppressingPreview = false;
+    }
+
+    static string SignedStr(int v) {
+        return v > 0 ? ("+" + Convert.ToString(v)) : Convert.ToString(v);
+    }
+
+    public Panel Build() {
+        this.root = new Panel();
+        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:4px;padding:6px;background:#262626;");
+
+        this.histogramCtrl = new PsHistogramControl();
+        this.histogramCtrl.SetProp("style", "flex-shrink:0;");
+        this.root.Add(this.histogramCtrl);
+        this.RefreshHistogram();
+
+        Control subTabs = new Control("adj-sub-tabs");
+        subTabs.SetProp("style", "display:flex;flex-direction:row;gap:4px;flex-shrink:0;");
+        this.subTabCurveBtn = new Button("曲线与影调") { Class = "tiny primary" };
+        this.subTabCurveBtn.name = "adj-tab-curve";
+        this.subTabCurveBtn.SetProp("style", "flex:1;height:22px;padding:0 4px;");
+        this.subTabCurveBtn.Click.Add(this.OnSubTabCurve);
+        this.subTabHslBtn = new Button("HSL/色阶") { Class = "tiny secondary" };
+        this.subTabHslBtn.name = "adj-tab-hsl";
+        this.subTabHslBtn.SetProp("style", "flex:1;height:22px;padding:0 4px;");
+        this.subTabHslBtn.Click.Add(this.OnSubTabHsl);
+        this.subTabFilterBtn = new Button("风格滤镜") { Class = "tiny secondary" };
+        this.subTabFilterBtn.name = "adj-tab-filter";
+        this.subTabFilterBtn.SetProp("style", "flex:1;height:22px;padding:0 4px;");
+        this.subTabFilterBtn.Click.Add(this.OnSubTabFilter);
+        subTabs.Add(this.subTabCurveBtn);
+        subTabs.Add(this.subTabHslBtn);
+        subTabs.Add(this.subTabFilterBtn);
+        this.root.Add(subTabs);
+
+        ScrollColumn body = new ScrollColumn();
+        body.SetProp("style", "flex:1;min-height:0;gap:6px;");
+
+        this.toneCurveGroup = new Panel();
+        this.toneCurveGroup.SetProp("style", "display:flex;flex-direction:column;gap:4px;padding:6px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+
+        Control curveHdr = new Control("adj-curve-hdr");
+        curveHdr.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;");
+        Label curveTitle = new Label { Text = "曲线 (Curves)", Class = "small" };
+        curveTitle.SetProp("style", "flex:1;min-width:0;");
+        this.curveRgbBtn = new Button("RGB") { Class = "tiny primary" };
+        this.curveRgbBtn.name = "curve-ch-rgb";
+        this.curveRgbBtn.SetProp("style", "height:20px;min-width:34px;padding:0 5px;flex-shrink:0;");
+        this.curveRgbBtn.Click.Add(this.OnCurveChRgb);
+        this.curveRBtn = new Button("R") { Class = "tiny secondary" };
+        this.curveRBtn.name = "curve-ch-r";
+        this.curveRBtn.SetProp("style", "height:20px;min-width:24px;padding:0 5px;flex-shrink:0;");
+        this.curveRBtn.Click.Add(this.OnCurveChR);
+        this.curveGBtn = new Button("G") { Class = "tiny secondary" };
+        this.curveGBtn.name = "curve-ch-g";
+        this.curveGBtn.SetProp("style", "height:20px;min-width:24px;padding:0 5px;flex-shrink:0;");
+        this.curveGBtn.Click.Add(this.OnCurveChG);
+        this.curveBBtn = new Button("B") { Class = "tiny secondary" };
+        this.curveBBtn.name = "curve-ch-b";
+        this.curveBBtn.SetProp("style", "height:20px;min-width:24px;padding:0 5px;flex-shrink:0;");
+        this.curveBBtn.Click.Add(this.OnCurveChB);
+        Button curveResetBtn = new Button("归零") { Class = "tiny ghost", Tip = "重置曲线为直线" };
+        curveResetBtn.name = "curve-reset-btn";
+        curveResetBtn.SetProp("style", "height:20px;min-width:38px;padding:0 5px;flex-shrink:0;");
+        curveResetBtn.Click.Add(this.OnResetCurveOnly);
+        curveHdr.Add(curveTitle);
+        curveHdr.Add(this.curveRgbBtn);
+        curveHdr.Add(this.curveRBtn);
+        curveHdr.Add(this.curveGBtn);
+        curveHdr.Add(this.curveBBtn);
+        curveHdr.Add(curveResetBtn);
+        this.toneCurveGroup.Add(curveHdr);
+
+        this.curveEditor = new PsCurveEditorControl();
+        PsAdjCurveRelay curveRelay = new PsAdjCurveRelay(this);
+        this.curveEditor.onChanged = curveRelay.Invoke;
+        this.toneCurveGroup.Add(this.curveEditor);
+
+        Control curvePresetRow = new Control("adj-curve-presets");
+        curvePresetRow.SetProp("style", "display:flex;flex-direction:row;gap:4px;height:22px;flex-shrink:0;");
+        Button cpContrast = new Button("S对比") { Class = "tiny secondary", Tip = "经典S型对比度曲线" };
+        cpContrast.name = "curve-preset-s";
+        cpContrast.SetProp("style", "flex:1;min-width:0;height:22px;padding:0 4px;");
+        cpContrast.Click.Add(this.OnCurvePresetContrast);
+        Button cpFade = new Button("胶片褪") { Class = "tiny secondary", Tip = "胶片空气感抬黑场曲线" };
+        cpFade.name = "curve-preset-fade";
+        cpFade.SetProp("style", "flex:1;min-width:0;height:22px;padding:0 4px;");
+        cpFade.Click.Add(this.OnCurvePresetFade);
+        Button cpShadow = new Button("提暗部") { Class = "tiny secondary", Tip = "提亮阴影与中间调细节" };
+        cpShadow.name = "curve-preset-shadow";
+        cpShadow.SetProp("style", "flex:1;min-width:0;height:22px;padding:0 4px;");
+        cpShadow.Click.Add(this.OnCurvePresetShadow);
+        curvePresetRow.Add(cpContrast);
+        curvePresetRow.Add(cpFade);
+        curvePresetRow.Add(cpShadow);
+        this.toneCurveGroup.Add(curvePresetRow);
+
+        this.toneCurveGroup.Add(new Label { Text = "基础影调", Class = "small" });
+
+        Control brRow = new Control("adj-br-row");
+        brRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label brLbl = new Label { Text = "亮度", Class = "secondary small" };
+        brLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.brightSlider = new Slider(-60, 60);
+        this.brightSlider.Value = 0;
+        this.brightSlider.SetProp("style", "flex:1;min-width:0;");
+        this.brightSlider.Change.Add(this.OnSliderValChanged);
+        this.brightVal = new Label { Text = "0", Class = "small" };
+        this.brightVal.SetProp("style", "min-width:34px;text-align:right;");
+        brRow.Add(brLbl);
+        brRow.Add(this.brightSlider);
+        brRow.Add(this.brightVal);
+        this.toneCurveGroup.Add(brRow);
+
+        Control ctRow = new Control("adj-ct-row");
+        ctRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label ctLbl = new Label { Text = "对比度", Class = "secondary small" };
+        ctLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.contrastSlider = new Slider(-60, 60);
+        this.contrastSlider.Value = 0;
+        this.contrastSlider.SetProp("style", "flex:1;min-width:0;");
+        this.contrastSlider.Change.Add(this.OnSliderValChanged);
+        this.contrastVal = new Label { Text = "0", Class = "small" };
+        this.contrastVal.SetProp("style", "min-width:34px;text-align:right;");
+        ctRow.Add(ctLbl);
+        ctRow.Add(this.contrastSlider);
+        ctRow.Add(this.contrastVal);
+        this.toneCurveGroup.Add(ctRow);
+
+        Control stRow = new Control("adj-st-row");
+        stRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label stLbl = new Label { Text = "饱和度", Class = "secondary small" };
+        stLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.satSlider = new Slider(-100, 100);
+        this.satSlider.Value = 0;
+        this.satSlider.SetProp("style", "flex:1;min-width:0;");
+        this.satSlider.Change.Add(this.OnSliderValChanged);
+        this.satVal = new Label { Text = "0", Class = "small" };
+        this.satVal.SetProp("style", "min-width:34px;text-align:right;");
+        stRow.Add(stLbl);
+        stRow.Add(this.satSlider);
+        stRow.Add(this.satVal);
+        this.toneCurveGroup.Add(stRow);
+
+        Control wmRow = new Control("adj-wm-row");
+        wmRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label wmLbl = new Label { Text = "色温", Class = "secondary small" };
+        wmLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.warmSlider = new Slider(-60, 60);
+        this.warmSlider.Value = 0;
+        this.warmSlider.SetProp("style", "flex:1;min-width:0;");
+        this.warmSlider.Change.Add(this.OnSliderValChanged);
+        this.warmVal = new Label { Text = "0", Class = "small" };
+        this.warmVal.SetProp("style", "min-width:34px;text-align:right;");
+        wmRow.Add(wmLbl);
+        wmRow.Add(this.warmSlider);
+        wmRow.Add(this.warmVal);
+        this.toneCurveGroup.Add(wmRow);
+
+        body.Add(this.toneCurveGroup);
+
+        this.hslLevelsGroup = new Panel();
+        this.hslLevelsGroup.SetProp("style", "display:flex;flex-direction:column;gap:4px;padding:6px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+        this.hslLevelsGroup.Add(new Label { Text = "HSL 色相 / 饱和度 / 明度", Class = "small" });
+
+        Control huRow = new Control("adj-hu-row");
+        huRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label huLbl = new Label { Text = "色相", Class = "secondary small" };
+        huLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.hueSlider = new Slider(-180, 180);
+        this.hueSlider.Value = 0;
+        this.hueSlider.SetProp("style", "flex:1;min-width:0;");
+        this.hueSlider.Change.Add(this.OnSliderValChanged);
+        this.hueVal = new Label { Text = "0", Class = "small" };
+        this.hueVal.SetProp("style", "min-width:34px;text-align:right;");
+        huRow.Add(huLbl);
+        huRow.Add(this.hueSlider);
+        huRow.Add(this.hueVal);
+        this.hslLevelsGroup.Add(huRow);
+
+        Control hsRow = new Control("adj-hs-row");
+        hsRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label hsLbl = new Label { Text = "HSL饱", Class = "secondary small" };
+        hsLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.hslSatSlider = new Slider(-100, 100);
+        this.hslSatSlider.Value = 0;
+        this.hslSatSlider.SetProp("style", "flex:1;min-width:0;");
+        this.hslSatSlider.Change.Add(this.OnSliderValChanged);
+        this.hslSatVal = new Label { Text = "0", Class = "small" };
+        this.hslSatVal.SetProp("style", "min-width:34px;text-align:right;");
+        hsRow.Add(hsLbl);
+        hsRow.Add(this.hslSatSlider);
+        hsRow.Add(this.hslSatVal);
+        this.hslLevelsGroup.Add(hsRow);
+
+        Control ltRow = new Control("adj-lt-row");
+        ltRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label ltLbl = new Label { Text = "明度", Class = "secondary small" };
+        ltLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.lightSlider = new Slider(-100, 100);
+        this.lightSlider.Value = 0;
+        this.lightSlider.SetProp("style", "flex:1;min-width:0;");
+        this.lightSlider.Change.Add(this.OnSliderValChanged);
+        this.lightVal = new Label { Text = "0", Class = "small" };
+        this.lightVal.SetProp("style", "min-width:34px;text-align:right;");
+        ltRow.Add(ltLbl);
+        ltRow.Add(this.lightSlider);
+        ltRow.Add(this.lightVal);
+        this.hslLevelsGroup.Add(ltRow);
+
+        this.hslLevelsGroup.Add(new Label { Text = "色阶 (Levels)", Class = "small" });
+
+        Control bkRow = new Control("adj-bk-row");
+        bkRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label bkLbl = new Label { Text = "黑场", Class = "secondary small" };
+        bkLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.blackSlider = new Slider(0, 180);
+        this.blackSlider.Value = 0;
+        this.blackSlider.SetProp("style", "flex:1;min-width:0;");
+        this.blackSlider.Change.Add(this.OnSliderValChanged);
+        this.blackVal = new Label { Text = "0", Class = "small" };
+        this.blackVal.SetProp("style", "min-width:34px;text-align:right;");
+        bkRow.Add(bkLbl);
+        bkRow.Add(this.blackSlider);
+        bkRow.Add(this.blackVal);
+        this.hslLevelsGroup.Add(bkRow);
+
+        Control whRow = new Control("adj-wh-row");
+        whRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label whLbl = new Label { Text = "白场", Class = "secondary small" };
+        whLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.whiteSlider = new Slider(80, 255);
+        this.whiteSlider.Value = 255;
+        this.whiteSlider.SetProp("style", "flex:1;min-width:0;");
+        this.whiteSlider.Change.Add(this.OnSliderValChanged);
+        this.whiteVal = new Label { Text = "255", Class = "small" };
+        this.whiteVal.SetProp("style", "min-width:34px;text-align:right;");
+        whRow.Add(whLbl);
+        whRow.Add(this.whiteSlider);
+        whRow.Add(this.whiteVal);
+        this.hslLevelsGroup.Add(whRow);
+
+        Control gmRow = new Control("adj-gm-row");
+        gmRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        Label gmLbl = new Label { Text = "伽马%", Class = "secondary small" };
+        gmLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
+        this.gammaSlider = new Slider(40, 220);
+        this.gammaSlider.Value = 100;
+        this.gammaSlider.SetProp("style", "flex:1;min-width:0;");
+        this.gammaSlider.Change.Add(this.OnSliderValChanged);
+        this.gammaVal = new Label { Text = "100", Class = "small" };
+        this.gammaVal.SetProp("style", "min-width:34px;text-align:right;");
+        gmRow.Add(gmLbl);
+        gmRow.Add(this.gammaSlider);
+        gmRow.Add(this.gammaVal);
+        this.hslLevelsGroup.Add(gmRow);
+        this.hslLevelsGroup.SetShown(false);
+        body.Add(this.hslLevelsGroup);
+
+        this.filterPresetsGroup = new Panel();
+        this.filterPresetsGroup.SetProp("style", "display:flex;flex-direction:column;gap:6px;padding:6px;background:#1e1e1e;border:1px solid #353535;border-radius:3px;");
+        Label presetLbl = new Label { Text = "快速风格与清晰度滤镜", Class = "secondary small" };
+        this.filterPresetsGroup.Add(presetLbl);
+
+        Control row1 = new Control("adj-r1");
+        row1.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button wPlus = new Button("暖调胶片") { Class = "tiny secondary" };
+        wPlus.SetProp("style", "flex:1;");
+        wPlus.Click.Add(this.OnAdjWarm);
+        Button coolBtn = new Button("冷调青橙") { Class = "tiny secondary" };
+        coolBtn.SetProp("style", "flex:1;");
+        coolBtn.Click.Add(this.OnAdjCool);
+        Button bwBtn = new Button("黑白高反差") { Class = "tiny secondary" };
+        bwBtn.SetProp("style", "flex:1;");
+        bwBtn.Click.Add(this.OnAdjBw);
+        row1.Add(wPlus);
+        row1.Add(coolBtn);
+        row1.Add(bwBtn);
+        this.filterPresetsGroup.Add(row1);
+
+        Control row2 = new Control("adj-r2");
+        row2.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button autoEnhance = new Button("自动色调") { Class = "tiny primary" };
+        autoEnhance.SetProp("style", "flex:1;");
+        autoEnhance.Click.Add(this.OnAdjAuto);
+        Button sharpenBtn = new Button("USM 锐化") { Class = "tiny secondary" };
+        sharpenBtn.SetProp("style", "flex:1;");
+        sharpenBtn.Click.Add(this.OnSharpenUsm);
+        Button blurLight = new Button("模糊 2px") { Class = "tiny secondary" };
+        blurLight.SetProp("style", "flex:1;");
+        blurLight.Click.Add(this.OnBlurLight);
+        Button blurStrong = new Button("柔焦 6px") { Class = "tiny secondary" };
+        blurStrong.SetProp("style", "flex:1;");
+        blurStrong.Click.Add(this.OnBlurStrong);
+        row2.Add(autoEnhance);
+        row2.Add(sharpenBtn);
+        row2.Add(blurLight);
+        row2.Add(blurStrong);
+        this.filterPresetsGroup.Add(row2);
+
+        Control row3 = new Control("adj-r3");
+        row3.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button vigBtn = new Button("电影暗角") { Class = "tiny secondary" };
+        vigBtn.SetProp("style", "flex:1;");
+        vigBtn.Click.Add(this.OnFilterVignette);
+        Button mosBtn = new Button("马赛克") { Class = "tiny secondary" };
+        mosBtn.SetProp("style", "flex:1;");
+        mosBtn.Click.Add(this.OnFilterMosaic);
+        Button grainBtn = new Button("胶片颗粒") { Class = "tiny secondary" };
+        grainBtn.SetProp("style", "flex:1;");
+        grainBtn.Click.Add(this.OnFilterNoise);
+        row3.Add(vigBtn);
+        row3.Add(mosBtn);
+        row3.Add(grainBtn);
+        this.filterPresetsGroup.Add(row3);
+
+        Control row4 = new Control("adj-r4");
+        row4.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button cbBtn = new Button("青红平衡") { Class = "tiny secondary" };
+        cbBtn.SetProp("style", "flex:1;");
+        cbBtn.Click.Add(this.OnColorBalanceWarm);
+        Button thBtn = new Button("阈值版画") { Class = "tiny secondary" };
+        thBtn.SetProp("style", "flex:1;");
+        thBtn.Click.Add(this.OnFilterThreshold);
+        Button stBtn = new Button("选区描边") { Class = "tiny secondary" };
+        stBtn.name = "adj-stroke-btn";
+        stBtn.SetProp("style", "flex:1;");
+        stBtn.Click.Add(this.OnStrokeSelection);
+        row4.Add(cbBtn);
+        row4.Add(thBtn);
+        row4.Add(stBtn);
+        this.filterPresetsGroup.Add(row4);
+
+        Control row5 = new Control("adj-r5");
+        row5.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button shHiBtn = new Button("阴影/高光") { Class = "tiny secondary" };
+        shHiBtn.SetProp("style", "flex:1;");
+        shHiBtn.Click.Add(this.OnShadowsHighlights);
+        Button vibBtn = new Button("自然饱和") { Class = "tiny secondary" };
+        vibBtn.SetProp("style", "flex:1;");
+        vibBtn.Click.Add(this.OnVibranceBoost);
+        Button postBtn = new Button("色调分离") { Class = "tiny secondary" };
+        postBtn.SetProp("style", "flex:1;");
+        postBtn.Click.Add(this.OnPosterize);
+        row5.Add(shHiBtn);
+        row5.Add(vibBtn);
+        row5.Add(postBtn);
+        this.filterPresetsGroup.Add(row5);
+
+        Control row6 = new Control("adj-r6");
+        row6.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button radZoomBtn = new Button("径向模糊") { Class = "tiny secondary" };
+        radZoomBtn.SetProp("style", "flex:1;");
+        radZoomBtn.Click.Add(this.OnFilterRadialZoom);
+        Button embBtn = new Button("浮雕") { Class = "tiny secondary" };
+        embBtn.SetProp("style", "flex:1;");
+        embBtn.Click.Add(this.OnFilterEmboss);
+        Button edgeBtn = new Button("查找边缘") { Class = "tiny secondary" };
+        edgeBtn.SetProp("style", "flex:1;");
+        edgeBtn.Click.Add(this.OnFilterFindEdges);
+        row6.Add(radZoomBtn);
+        row6.Add(embBtn);
+        row6.Add(edgeBtn);
+        this.filterPresetsGroup.Add(row6);
+
+        Control row7 = new Control("adj-r7");
+        row7.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button surfBtn = new Button("表面模糊") { Class = "tiny secondary" };
+        surfBtn.SetProp("style", "flex:1;");
+        surfBtn.Click.Add(this.OnFilterSurfaceBlur);
+        Button dehazeBtn = new Button("去雾霾") { Class = "tiny secondary" };
+        dehazeBtn.SetProp("style", "flex:1;");
+        dehazeBtn.Click.Add(this.OnFilterDehaze);
+        Button splitBtn = new Button("分离色调") { Class = "tiny secondary" };
+        splitBtn.SetProp("style", "flex:1;");
+        splitBtn.Click.Add(this.OnSplitToning);
+        row7.Add(surfBtn);
+        row7.Add(dehazeBtn);
+        row7.Add(splitBtn);
+        this.filterPresetsGroup.Add(row7);
+
+        Control row8 = new Control("adj-r8");
+        row8.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button bwMixBtn = new Button("黑白调色") { Class = "tiny secondary" };
+        bwMixBtn.SetProp("style", "flex:1;");
+        bwMixBtn.Click.Add(this.OnBlackWhiteMix);
+        Button pfWarmBtn = new Button("暖色滤镜") { Class = "tiny secondary" };
+        pfWarmBtn.SetProp("style", "flex:1;");
+        pfWarmBtn.Click.Add(this.OnPhotoFilterWarm);
+        Button pfCoolBtn = new Button("冷色滤镜") { Class = "tiny secondary" };
+        pfCoolBtn.SetProp("style", "flex:1;");
+        pfCoolBtn.Click.Add(this.OnPhotoFilterCool);
+        row8.Add(bwMixBtn);
+        row8.Add(pfWarmBtn);
+        row8.Add(pfCoolBtn);
+        this.filterPresetsGroup.Add(row8);
+
+        Control row9 = new Control("adj-r9");
+        row9.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button chMixBtn = new Button("通道混合") { Class = "tiny secondary" };
+        chMixBtn.SetProp("style", "flex:1;");
+        chMixBtn.Click.Add(this.OnChannelMixerSwap);
+        Button eqBtn = new Button("色调均化") { Class = "tiny secondary" };
+        eqBtn.SetProp("style", "flex:1;");
+        eqBtn.Click.Add(this.OnEqualize);
+        Button medBtn = new Button("中间值去噪") { Class = "tiny secondary" };
+        medBtn.SetProp("style", "flex:1;");
+        medBtn.Click.Add(this.OnFilterMedian);
+        row9.Add(chMixBtn);
+        row9.Add(eqBtn);
+        row9.Add(medBtn);
+        this.filterPresetsGroup.Add(row9);
+
+        Control row10 = new Control("adj-r10");
+        row10.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button gmBtn = new Button("渐变映射") { Class = "tiny secondary" };
+        gmBtn.SetProp("style", "flex:1;");
+        gmBtn.Click.Add(this.OnGradientMap);
+        Button expBtn = new Button("曝光 +0.6EV") { Class = "tiny secondary" };
+        expBtn.SetProp("style", "flex:1;");
+        expBtn.Click.Add(this.OnExposureBoost);
+        Button perspBtn = new Button("透视倾斜") { Class = "tiny secondary" };
+        perspBtn.SetProp("style", "flex:1;");
+        perspBtn.Click.Add(this.OnPerspectiveTilt);
+        row10.Add(gmBtn);
+        row10.Add(expBtn);
+        row10.Add(perspBtn);
+        this.filterPresetsGroup.Add(row10);
+
+        Control row11 = new Control("adj-r11");
+        row11.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button lutBtn = new Button("3D LUT 青橙") { Class = "tiny secondary" };
+        lutBtn.SetProp("style", "flex:1;");
+        lutBtn.Click.Add(this.OnLut3dTealOrange);
+        Button clBtn = new Button("清晰度/纹理") { Class = "tiny secondary" };
+        clBtn.SetProp("style", "flex:1;");
+        clBtn.Click.Add(this.OnClarityTexture);
+        Button scBtn = new Button("可选颜色") { Class = "tiny secondary" };
+        scBtn.SetProp("style", "flex:1;");
+        scBtn.Click.Add(this.OnSelectiveColor);
+        row11.Add(lutBtn);
+        row11.Add(clBtn);
+        row11.Add(scBtn);
+        this.filterPresetsGroup.Add(row11);
+        this.filterPresetsGroup.SetShown(false);
+        body.Add(this.filterPresetsGroup);
+
+        this.root.Add(body);
+
+        Control slBtns = new Control("adj-sl-btns");
+        slBtns.SetProp("style", "display:flex;flex-direction:row;gap:6px;padding-top:4px;border-top:1px solid #1b1b1b;flex-shrink:0;");
+        Button applySlBtn = new Button("应用调整") { Class = "tiny primary" };
+        applySlBtn.name = "adj-apply-btn";
+        applySlBtn.SetProp("style", "flex:1;");
+        applySlBtn.Click.Add(this.OnApplySliders);
+        Button resetSlBtn = new Button("重置预览") { Class = "tiny ghost" };
+        resetSlBtn.Click.Add(this.OnResetSliders);
+        slBtns.Add(applySlBtn);
+        slBtns.Add(resetSlBtn);
+        this.root.Add(slBtns);
+
+        return this.root;
+    }
+
+    void SetAdjSubTab(int tabIdx) {
+        if (this.toneCurveGroup != null) { this.toneCurveGroup.SetShown(tabIdx == 0); }
+        if (this.hslLevelsGroup != null) { this.hslLevelsGroup.SetShown(tabIdx == 1); }
+        if (this.filterPresetsGroup != null) { this.filterPresetsGroup.SetShown(tabIdx == 2); }
+        if (this.subTabCurveBtn != null) { this.subTabCurveBtn.Class = tabIdx == 0 ? "tiny primary" : "tiny secondary"; }
+        if (this.subTabHslBtn != null) { this.subTabHslBtn.Class = tabIdx == 1 ? "tiny primary" : "tiny secondary"; }
+        if (this.subTabFilterBtn != null) { this.subTabFilterBtn.Class = tabIdx == 2 ? "tiny primary" : "tiny secondary"; }
+        App a = this.root != null ? this.root.FindApp() : null;
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    void OnSubTabCurve() { this.SetAdjSubTab(0); }
+    void OnSubTabHsl() { this.SetAdjSubTab(1); }
+    void OnSubTabFilter() { this.SetAdjSubTab(2); }
+
+    void SyncCurveChannelButtons() {
+        int ch = this.curveEditor != null ? this.curveEditor.activeChannel : 0;
+        if (this.curveRgbBtn != null) { this.curveRgbBtn.Class = ch == 0 ? "tiny primary" : "tiny secondary"; }
+        if (this.curveRBtn != null) { this.curveRBtn.Class = ch == 1 ? "tiny primary" : "tiny secondary"; }
+        if (this.curveGBtn != null) { this.curveGBtn.Class = ch == 2 ? "tiny primary" : "tiny secondary"; }
+        if (this.curveBBtn != null) { this.curveBBtn.Class = ch == 3 ? "tiny primary" : "tiny secondary"; }
+    }
+
+    void OnCurveChRgb() { if (this.curveEditor != null) { this.curveEditor.SetChannel(0); } this.SyncCurveChannelButtons(); }
+    void OnCurveChR() { if (this.curveEditor != null) { this.curveEditor.SetChannel(1); } this.SyncCurveChannelButtons(); }
+    void OnCurveChG() { if (this.curveEditor != null) { this.curveEditor.SetChannel(2); } this.SyncCurveChannelButtons(); }
+    void OnCurveChB() { if (this.curveEditor != null) { this.curveEditor.SetChannel(3); } this.SyncCurveChannelButtons(); }
+
+    void OnResetCurveOnly() {
+        if (this.curveEditor != null) {
+            this.curveEditor.ResetAll();
+            this.OnSliderValChanged();
+        }
+    }
+
+    void OnCurvePresetContrast() {
+        if (this.curveEditor != null) {
+            this.curveEditor.ApplyPreset(1);
+            this.SyncCurveChannelButtons();
+            this.OnSliderValChanged();
+        }
+    }
+
+    void OnCurvePresetFade() {
+        if (this.curveEditor != null) {
+            this.curveEditor.ApplyPreset(2);
+            this.SyncCurveChannelButtons();
+            this.OnSliderValChanged();
+        }
+    }
+
+    void OnCurvePresetShadow() {
+        if (this.curveEditor != null) {
+            this.curveEditor.ApplyPreset(3);
+            this.SyncCurveChannelButtons();
+            this.OnSliderValChanged();
+        }
+    }
+
+    public void OnCurveChangedFromUi() {
+        this.OnSliderValChanged();
+    }
+
+    void PreviewCurrentAdjustments(int br, int ct, int st, int wm, int hu, int hs, int lt, int bk, int wh, int gm) {
+        if (this.canvas == null) { return; }
+        bool hasCurve = this.curveEditor != null && !this.curveEditor.IsIdentity();
+        if (!hasCurve) {
+            this.canvas.PreviewActiveLayerAdjustments(br, ct, st, wm, hu, hs, lt, bk, wh, gm, 0, 0, 0);
+            return;
+        }
+        nint lr = NativeMemory.Alloc(256);
+        nint lg = NativeMemory.Alloc(256);
+        nint lb = NativeMemory.Alloc(256);
+        if (lr != 0 && lg != 0 && lb != 0) {
+            this.curveEditor.FillCompositeLuts(lr, lg, lb);
+            this.canvas.PreviewActiveLayerAdjustments(br, ct, st, wm, hu, hs, lt, bk, wh, gm, lr, lg, lb);
+        }
+        if (lr != 0) { NativeMemory.Free(lr); }
+        if (lg != 0) { NativeMemory.Free(lg); }
+        if (lb != 0) { NativeMemory.Free(lb); }
+    }
+
+    void OnSliderValChanged() {
+        int br = this.brightSlider != null ? this.brightSlider.Value.Get() : 0;
+        int ct = this.contrastSlider != null ? this.contrastSlider.Value.Get() : 0;
+        int st = this.satSlider != null ? this.satSlider.Value.Get() : 0;
+        int wm = this.warmSlider != null ? this.warmSlider.Value.Get() : 0;
+        int hu = this.hueSlider != null ? this.hueSlider.Value.Get() : 0;
+        int hs = this.hslSatSlider != null ? this.hslSatSlider.Value.Get() : 0;
+        int lt = this.lightSlider != null ? this.lightSlider.Value.Get() : 0;
+        int bk = this.blackSlider != null ? this.blackSlider.Value.Get() : 0;
+        int wh = this.whiteSlider != null ? this.whiteSlider.Value.Get() : 255;
+        int gm = this.gammaSlider != null ? this.gammaSlider.Value.Get() : 100;
+
+        if (this.brightVal != null) { this.brightVal.Text = PsAdjustmentsPanel.SignedStr(br); }
+        if (this.contrastVal != null) { this.contrastVal.Text = PsAdjustmentsPanel.SignedStr(ct); }
+        if (this.satVal != null) { this.satVal.Text = PsAdjustmentsPanel.SignedStr(st); }
+        if (this.warmVal != null) { this.warmVal.Text = PsAdjustmentsPanel.SignedStr(wm); }
+        if (this.hueVal != null) { this.hueVal.Text = PsAdjustmentsPanel.SignedStr(hu); }
+        if (this.hslSatVal != null) { this.hslSatVal.Text = PsAdjustmentsPanel.SignedStr(hs); }
+        if (this.lightVal != null) { this.lightVal.Text = PsAdjustmentsPanel.SignedStr(lt); }
+        if (this.blackVal != null) { this.blackVal.Text = Convert.ToString(bk); }
+        if (this.whiteVal != null) { this.whiteVal.Text = Convert.ToString(wh); }
+        if (this.gammaVal != null) { this.gammaVal.Text = Convert.ToString(gm); }
+
+        if (!this.suppressingPreview && this.canvas != null) {
+            this.PreviewCurrentAdjustments(br, ct, st, wm, hu, hs, lt, bk, wh, gm);
+            this.RefreshHistogram();
+        }
+    }
+
+    public void RefreshHistogram() {
+        if (this.histogramCtrl == null || this.canvas == null) { return; }
+        nint ptr = this.canvas.CompositePixelsPtr();
+        int cnt = this.canvas.CompositePixelCount();
+        this.histogramCtrl.UpdateFromPixels(ptr, cnt);
+    }
+
+    public bool HasNonDefaultControls() {
+        int br = this.brightSlider != null ? this.brightSlider.Value.Get() : 0;
+        int ct = this.contrastSlider != null ? this.contrastSlider.Value.Get() : 0;
+        int st = this.satSlider != null ? this.satSlider.Value.Get() : 0;
+        int wm = this.warmSlider != null ? this.warmSlider.Value.Get() : 0;
+        int hu = this.hueSlider != null ? this.hueSlider.Value.Get() : 0;
+        int hs = this.hslSatSlider != null ? this.hslSatSlider.Value.Get() : 0;
+        int lt = this.lightSlider != null ? this.lightSlider.Value.Get() : 0;
+        int bk = this.blackSlider != null ? this.blackSlider.Value.Get() : 0;
+        int wh = this.whiteSlider != null ? this.whiteSlider.Value.Get() : 255;
+        int gm = this.gammaSlider != null ? this.gammaSlider.Value.Get() : 100;
+        bool hasCurve = this.curveEditor != null && !this.curveEditor.IsIdentity();
+        return br != 0 || ct != 0 || st != 0 || wm != 0
+            || hu != 0 || hs != 0 || lt != 0
+            || bk != 0 || wh != 255 || gm != 100 || hasCurve;
+    }
+
+    public void ResetSlidersOnly() {
+        this.suppressingPreview = true;
+        if (this.brightSlider != null) { this.brightSlider.Value = 0; }
+        if (this.contrastSlider != null) { this.contrastSlider.Value = 0; }
+        if (this.satSlider != null) { this.satSlider.Value = 0; }
+        if (this.warmSlider != null) { this.warmSlider.Value = 0; }
+        if (this.hueSlider != null) { this.hueSlider.Value = 0; }
+        if (this.hslSatSlider != null) { this.hslSatSlider.Value = 0; }
+        if (this.lightSlider != null) { this.lightSlider.Value = 0; }
+        if (this.blackSlider != null) { this.blackSlider.Value = 0; }
+        if (this.whiteSlider != null) { this.whiteSlider.Value = 255; }
+        if (this.gammaSlider != null) { this.gammaSlider.Value = 100; }
+        if (this.curveEditor != null) { this.curveEditor.ResetAll(); }
+        this.OnSliderValChanged();
+        this.suppressingPreview = false;
+    }
+
+    void OnResetSliders() {
+        this.ResetSlidersOnly();
+        if (this.canvas != null) {
+            this.canvas.ClearLayerPreview(true);
+            this.RefreshHistogram();
+        }
+    }
+
+    void OnApplySliders() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        int br = this.brightSlider != null ? this.brightSlider.Value.Get() : 0;
+        int ct = this.contrastSlider != null ? this.contrastSlider.Value.Get() : 0;
+        int st = this.satSlider != null ? this.satSlider.Value.Get() : 0;
+        int wm = this.warmSlider != null ? this.warmSlider.Value.Get() : 0;
+        int hu = this.hueSlider != null ? this.hueSlider.Value.Get() : 0;
+        int hs = this.hslSatSlider != null ? this.hslSatSlider.Value.Get() : 0;
+        int lt = this.lightSlider != null ? this.lightSlider.Value.Get() : 0;
+        int bk = this.blackSlider != null ? this.blackSlider.Value.Get() : 0;
+        int wh = this.whiteSlider != null ? this.whiteSlider.Value.Get() : 255;
+        int gm = this.gammaSlider != null ? this.gammaSlider.Value.Get() : 100;
+        bool hasCurve = this.curveEditor != null && !this.curveEditor.IsIdentity();
+
+        bool any = br != 0 || ct != 0 || st != 0 || wm != 0
+            || hu != 0 || hs != 0 || lt != 0
+            || bk != 0 || wh != 255 || gm != 100 || hasCurve;
+        if (!any) { return; }
+
+        this.PreviewCurrentAdjustments(br, ct, st, wm, hu, hs, lt, bk, wh, gm);
+        string commitTitle = hasCurve && br == 0 && ct == 0 && st == 0 && wm == 0 && hu == 0 && hs == 0 && lt == 0 && bk == 0 && wh == 255 && gm == 100
+            ? "Tone Curve 曲线调整"
+            : "色彩、色阶与曲线调整";
+        if (!this.canvas.CommitLayerPreview(commitTitle)) {
+            this.canvas.ClearLayerPreview(false);
+            if (br != 0 || ct != 0 || st != 0 || wm != 0) {
+                this.canvas.doc.ApplyColorAdjustNamed(br, ct, st, wm, "色彩调节");
+            }
+            if (hu != 0 || hs != 0 || lt != 0) {
+                this.canvas.doc.ApplyHslActiveLayer(hu, hs, lt);
+            }
+            if (bk != 0 || wh != 255 || gm != 100) {
+                this.canvas.doc.ApplyLevelsActiveLayer(bk, wh, gm, 0, 255);
+            }
+            if (hasCurve && this.curveEditor != null) {
+                nint lr = NativeMemory.Alloc(256);
+                nint lg = NativeMemory.Alloc(256);
+                nint lb = NativeMemory.Alloc(256);
+                if (lr != 0 && lg != 0 && lb != 0) {
+                    this.curveEditor.FillCompositeLuts(lr, lg, lb);
+                    this.canvas.doc.ApplyCurveLutsActiveLayer(lr, lg, lb, "Tone Curve 曲线调整");
+                }
+                if (lr != 0) { NativeMemory.Free(lr); }
+                if (lg != 0) { NativeMemory.Free(lg); }
+                if (lb != 0) { NativeMemory.Free(lb); }
+            }
+            this.canvas.CompositeRefresh();
+        }
+        this.ResetSlidersOnly();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void ClearPendingModesBeforeMutate() {
+        if (this.canvas != null && this.canvas.state != null) {
+            this.canvas.state.transformPending = false;
+            this.canvas.state.cropPending = false;
+        }
+    }
+
+    void ApplyAdjustPreset(int br, int ct, int sat, int warm, string title) {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        this.canvas.doc.ApplyColorAdjustNamed(br, ct, sat, warm, title);
+        this.canvas.CompositeRefresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnAdjWarm() { this.ApplyAdjustPreset(4, 8, 12, 26, "暖调胶片"); }
+    void OnAdjCool() { this.ApplyAdjustPreset(-2, 10, 8, -28, "冷调青橙"); }
+    void OnAdjAuto() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyAutoLevelsActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+    void OnAdjBw() { this.ApplyAdjustPreset(0, 22, -100, 0, "黑白高反差"); }
+
+    void OnFilterVignette() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyVignetteActiveLayer(55, 45)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterMosaic() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyMosaicActiveLayer(12)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterNoise() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyNoiseActiveLayer(10, true, 202611)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnColorBalanceWarm() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyColorBalanceActiveLayer(28, -4, -22, true)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterThreshold() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyThresholdActiveLayer(128)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnShadowsHighlights() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyShadowsHighlightsActiveLayer(45, 35, 16)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnVibranceBoost() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyVibranceActiveLayer(40)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnPosterize() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyPosterizeActiveLayer(5)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterRadialZoom() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyRadialBlurActiveLayer(0, 35, 50, 50)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterEmboss() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyEmbossActiveLayer(135, 3, 120)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterFindEdges() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyFindEdgesActiveLayer(2, false)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterSurfaceBlur() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplySurfaceBlurActiveLayer(5, 24)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterDehaze() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyDehazeActiveLayer(55)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnSplitToning() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplySplitToningActiveLayer(40, 45, 205, 50, 0)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnBlackWhiteMix() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyBlackWhiteMixActiveLayer(60, 70, 50, 10, -25, 65)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnPhotoFilterWarm() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyPhotoFilterActiveLayer(unchecked((int)0xFFEC8A00), 30, true)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnPhotoFilterCool() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyPhotoFilterActiveLayer(unchecked((int)0xFF006DFF), 30, true)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnChannelMixerSwap() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyChannelMixerActiveLayer(0, 0, 100, 0, 100, 0, 100, 0, 0, false)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnEqualize() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyEqualizeActiveLayer()) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnFilterMedian() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyMedianFilterActiveLayer(2)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnGradientMap() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyGradientMapActiveLayer(
+            unchecked((int)0xFF0F1C3F), unchecked((int)0xFF8C3B6B), unchecked((int)0xFFF7D99C), 50)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnExposureBoost() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyExposureActiveLayer(60, 0, 100)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnLut3dTealOrange() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyLut3dPresetActiveLayer("teal_orange", 80)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnClarityTexture() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplyClarityTextureActiveLayer(35, 25)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnSelectiveColor() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (this.canvas.doc.ApplySelectiveColorActiveLayer(0, -18, 12, 16, 0, false)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnPerspectiveTilt() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        int w256 = this.canvas.doc.width * 256;
+        int h256 = this.canvas.doc.height * 256;
+        if (this.canvas.doc.ApplyPerspectiveTransformActiveLayer(
+            w256 * 12 / 100, h256 * 4 / 100,
+            w256 * 88 / 100, h256 * 4 / 100,
+            w256, h256, 0, h256)) {
+            this.canvas.CompositeRefresh();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnStrokeSelection() {
+        if (this.canvas == null || this.canvas.doc == null || this.canvas.state == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        if (!this.canvas.state.hasSelection || !this.canvas.doc.StrokeSelectionActiveLayer(this.canvas.state.fgColor, 3)) {
+            if (this.onNotice != null) { this.onNotice("请先创建选区再执行描边"); }
+            return;
+        }
+        this.canvas.CompositeRefresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnSharpenUsm() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        this.canvas.doc.ApplyUnsharpMaskActiveLayer(2, 120, 4);
+        this.canvas.CompositeRefresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnBlurLight() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        this.canvas.doc.ApplyGaussianBlurActiveLayer(2);
+        this.canvas.CompositeRefresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnBlurStrong() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        this.canvas.ClearLayerPreview(false);
+        this.ClearPendingModesBeforeMutate();
+        this.canvas.doc.ApplyGaussianBlurActiveLayer(6);
+        this.canvas.CompositeRefresh();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    public void DisposeResources() {
+        PsUiCleanup.DetachControlTree(this.root);
+        this.onMutated = null;
+        this.onNotice = null;
+        this.canvas = null;
+        this.root = null;
+    }
+}
+
+// 颜色与历史记录面板：拾色器、前景/背景交换与快照跳转。
+public class PsColorHistoryPanel {
+    public PsEditorState state;
+    public PsCanvasControl canvas;
+    public PsPanelCb onMutated;
+
+    public Panel root;
+    public ColorPicker colorPicker;
+    public Label hexReadoutLabel;
+    public ScrollColumn historyCol;
+    private List<Button> recentButtons;
+
+    public PsColorHistoryPanel(PsEditorState state, PsCanvasControl canvas, PsPanelCb onMutated) {
+        this.state = state;
+        this.canvas = canvas;
+        this.onMutated = onMutated;
+        this.recentButtons = new List<Button>();
+    }
+
+    public Panel Build() {
+        this.root = new Panel();
+        this.root.SetProp("style", "flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;gap:8px;padding:8px;");
+
+        this.colorPicker = new ColorPicker();
+        this.colorPicker.SetColor(this.state.fgColor);
+        this.colorPicker.Change.Add(this.OnColorPicked);
+        this.root.Add(this.colorPicker);
+
+        this.hexReadoutLabel = new Label { Text = PsColorHistoryPanel.FormatColorReadout(this.state.fgColor), Class = "small" };
+        this.hexReadoutLabel.SetProp("style", "padding:3px 6px;background:#1a1a1a;border:1px solid #353535;border-radius:3px;color:#d4d4d8;");
+        this.root.Add(this.hexReadoutLabel);
+
+        int[] studioPalette = new int[] {
+            unchecked((int)0xFF18181B), unchecked((int)0xFFFFFFFF), unchecked((int)0xFFEF4444), unchecked((int)0xFFF97316), unchecked((int)0xFFF59E0B), unchecked((int)0xFF22C55E),
+            unchecked((int)0xFF14B8A6), unchecked((int)0xFF38BDF8), unchecked((int)0xFF2680EB), unchecked((int)0xFF6366F1), unchecked((int)0xFFA855F7), unchecked((int)0xFFEC4899)
+        };
+        string[] studioHex = new string[] {
+            "#18181B", "#FFFFFF", "#EF4444", "#F97316", "#F59E0B", "#22C55E",
+            "#14B8A6", "#38BDF8", "#2680EB", "#6366F1", "#A855F7", "#EC4899"
+        };
+        for (int rowIdx = 0; rowIdx < 2; rowIdx = rowIdx + 1) {
+            Control swRow = new Control("color-swatches-row-" + Convert.ToString(rowIdx));
+            swRow.SetProp("style", "display:flex;flex-direction:row;gap:4px;");
+            for (int colIdx = 0; colIdx < 6; colIdx = colIdx + 1) {
+                int sIdx = rowIdx * 6 + colIdx;
+                Button sw = new Button("") { Class = "tiny", Tip = "选择色板 " + studioHex[sIdx] };
+                sw.SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:" + studioHex[sIdx] + ";border:1px solid #4a4a4a;");
+                PsSwatchPickAction sAct = new PsSwatchPickAction(this, studioPalette[sIdx]);
+                sw.Click.Add(sAct.Invoke);
+                swRow.Add(sw);
+            }
+            this.root.Add(swRow);
+        }
+
+        Label recLbl = new Label { Text = "最近采样", Class = "secondary small" };
+        this.root.Add(recLbl);
+        Control recRow = new Control("recent-colors-row");
+        recRow.SetProp("style", "display:flex;flex-direction:row;gap:4px;flex-shrink:0;");
+        this.recentButtons.Clear();
+        for (int rIdx = 0; rIdx < 6; rIdx = rIdx + 1) {
+            Button rb = new Button("") { Class = "tiny", Tip = "最近使用色 #" + Convert.ToString(rIdx + 1) };
+            rb.name = "recent-color-" + Convert.ToString(rIdx);
+            rb.SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:#18181b;border:1px solid #4a4a4a;");
+            PsRecentPickAction rAct = new PsRecentPickAction(this, rIdx);
+            rb.Click.Add(rAct.Invoke);
+            this.recentButtons.Add(rb);
+            recRow.Add(rb);
+        }
+        this.root.Add(recRow);
+        this.RefreshColorReadout();
+
+        Control colorBtns = new Control("color-btns");
+        colorBtns.SetProp("style", "display:flex;flex-direction:row;gap:8px;");
+        Button swapBtn = new Button("交换前景/背景 (X)") { Class = "tiny secondary" };
+        swapBtn.SetProp("style", "flex:1;");
+        swapBtn.Click.Add(this.OnSwapColor);
+        Button resetBtn = new Button("默认黑白 (D)") { Class = "tiny ghost" };
+        resetBtn.SetProp("style", "flex:1;");
+        resetBtn.Click.Add(this.OnResetColor);
+        colorBtns.Add(swapBtn);
+        colorBtns.Add(resetBtn);
+        this.root.Add(colorBtns);
+
+        Control hHeader = new Control("history-header-row");
+        hHeader.SetProp("style", "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:6px;flex-shrink:0;");
+        Label hLbl = new Label { Text = "历史记录 & 快照", Class = "secondary small" };
+        Button snapBtn = new Button("+ 快照") { Class = "tiny secondary", Tip = "保存当前画布为命名历史快照" };
+        snapBtn.Click.Add(this.OnCreateSnapshot);
+        hHeader.Add(hLbl);
+        hHeader.Add(snapBtn);
+        this.root.Add(hHeader);
+
+        this.historyCol = new ScrollColumn();
+        this.historyCol.SetProp("style", "flex:1;min-height:0;gap:4px;");
+        this.root.Add(this.historyCol);
+
+        this.RefreshHistory();
+        return this.root;
+    }
+
+    static string FormatHexOnly(int argb) {
+        string hexDigits = "0123456789ABCDEF";
+        int r = (argb >> 16) & 255;
+        int g = (argb >> 8) & 255;
+        int b = argb & 255;
+        return "#"
+            + hexDigits.Substring((r >> 4) & 15, 1) + hexDigits.Substring(r & 15, 1)
+            + hexDigits.Substring((g >> 4) & 15, 1) + hexDigits.Substring(g & 15, 1)
+            + hexDigits.Substring((b >> 4) & 15, 1) + hexDigits.Substring(b & 15, 1);
+    }
+
+    static string FormatColorReadout(int argb) {
+        int r = (argb >> 16) & 255;
+        int g = (argb >> 8) & 255;
+        int b = argb & 255;
+        return PsColorHistoryPanel.FormatHexOnly(argb) + " · RGB(" + Convert.ToString(r) + ", " + Convert.ToString(g) + ", " + Convert.ToString(b) + ")";
+    }
+
+    public void RefreshColorReadout() {
+        if (this.hexReadoutLabel != null && this.state != null) {
+            this.hexReadoutLabel.Text = PsColorHistoryPanel.FormatColorReadout(this.state.fgColor);
+        }
+        if (this.state != null && this.state.recentColors != null && this.recentButtons != null) {
+            int n = Math.Min(this.recentButtons.Count, this.state.recentColors.Count);
+            for (int i = 0; i < n; i = i + 1) {
+                int col = this.state.recentColors[i];
+                string hx = PsColorHistoryPanel.FormatHexOnly(col);
+                this.recentButtons[i].SetProp("style", "flex:1;min-width:0;height:18px;padding:0;background:" + hx + ";border:1px solid #4a4a4a;");
+                this.recentButtons[i].Tip = "最近采样 " + hx;
+            }
+        }
+    }
+
+    public void PickSwatchColor(int argb) {
+        if (this.state == null) { return; }
+        this.state.fgColor = argb;
+        this.state.RecordRecentColor(argb);
+        if (this.colorPicker != null) { this.colorPicker.SetColor(argb); }
+        this.RefreshColorReadout();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    public void PickRecentIndex(int idx) {
+        if (this.state == null || this.state.recentColors == null) { return; }
+        if (idx < 0 || idx >= this.state.recentColors.Count) { return; }
+        int col = this.state.recentColors[idx];
+        this.state.fgColor = col;
+        if (this.colorPicker != null) { this.colorPicker.SetColor(col); }
+        this.RefreshColorReadout();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnColorPicked() {
+        if (this.colorPicker != null && this.state != null) {
+            int col = this.colorPicker.Value.Get();
+            this.state.fgColor = col;
+            this.state.RecordRecentColor(col);
+            this.RefreshColorReadout();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    void OnSwapColor() {
+        if (this.state == null) { return; }
+        this.state.SwapColors();
+        if (this.colorPicker != null) { this.colorPicker.SetColor(this.state.fgColor); }
+        this.RefreshColorReadout();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnResetColor() {
+        if (this.state == null) { return; }
+        this.state.ResetColors();
+        if (this.colorPicker != null) { this.colorPicker.SetColor(this.state.fgColor); }
+        this.RefreshColorReadout();
+        if (this.onMutated != null) { this.onMutated(); }
+    }
+
+    void OnCreateSnapshot() {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        int idx = this.canvas.doc.CreateNamedSnapshot("");
+        if (idx >= 0) {
+            this.RefreshHistory();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    public void RestoreSnapshot(int idx) {
+        if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.canvas.doc.RestoreNamedSnapshot(idx)) {
+            this.canvas.CompositeRefresh();
+            this.RefreshHistory();
+            if (this.onMutated != null) { this.onMutated(); }
+        }
+    }
+
+    public void RefreshHistory() {
+        if (this.historyCol == null || this.canvas == null || this.canvas.doc == null) { return; }
+        PsTileDocument doc = this.canvas.doc;
+        PsUiCleanup.DetachControlTree(this.historyCol);
+        this.historyCol.RemoveAll();
+        if (doc.namedSnapshots != null && doc.namedSnapshots.Count > 0) {
+            for (int si = 0; si < doc.namedSnapshots.Count; si = si + 1) {
+                PsDocSnapshot ns = doc.namedSnapshots[si];
+                Button sb = new Button("★ " + ns.actionName) { Class = "tiny primary", Tip = "点击恢复此命名历史快照" };
+                sb.SetProp("style", "justify-content:flex-start;");
+                PsSnapshotRowAction sAct = new PsSnapshotRowAction(this, si);
+                sb.Click.Add(sAct.Invoke);
+                this.historyCol.Add(sb);
+            }
+        }
+        for (int i = doc.history.Count - 1; i >= 0; i = i - 1) {
+            PsDocSnapshot snap = doc.history[i];
+            string prefix = snap.isAi ? "✦ " : (i == doc.historyIndex ? "● " : "• ");
+            string cls = i == doc.historyIndex ? "tiny secondary" : "tiny ghost";
+            Button hb = new Button(prefix + snap.actionName) { Class = cls };
+            hb.SetProp("style", "justify-content:flex-start;");
+            PsHistoryRowAction hAct = new PsHistoryRowAction(this, i);
+            hb.Click.Add(hAct.Invoke);
+            this.historyCol.Add(hb);
+        }
+    }
+
+    public void JumpHistory(int idx) {
+        if (this.canvas != null) {
+            this.canvas.JumpToHistory(idx);
+        }
+    }
+
+    public void DisposeResources() {
+        if (this.colorPicker != null && this.colorPicker.Change != null) {
+            this.colorPicker.Change.Clear();
+            this.colorPicker = null;
+        }
+        PsUiCleanup.DetachControlTree(this.root);
+        this.onMutated = null;
+        this.canvas = null;
+        this.state = null;
+        this.root = null;
+        if (this.recentButtons != null) {
+            this.recentButtons.Clear();
+            this.recentButtons = null;
+        }
+    }
+}
+
+public class PsSnapshotRowAction {
+    weak PsColorHistoryPanel owner;
+    int index;
+
+    public PsSnapshotRowAction(PsColorHistoryPanel owner, int index) {
+        this.owner = owner;
+        this.index = index;
+    }
+
+    public void Invoke() {
+        PsColorHistoryPanel p = this.owner;
+        if (p == null) { return; }
+        p.RestoreSnapshot(this.index);
+    }
+}
+
+public class PsHistoryRowAction {
+    weak PsColorHistoryPanel owner;
+    int index;
+
+    public PsHistoryRowAction(PsColorHistoryPanel owner, int index) {
+        this.owner = owner;
+        this.index = index;
+    }
+
+    public void Invoke() {
+        PsColorHistoryPanel p = this.owner;
+        if (p == null) { return; }
+        p.JumpHistory(this.index);
+    }
+}
+
+class PsAdjCurveRelay {
+    weak PsAdjustmentsPanel owner;
+
+    public PsAdjCurveRelay(PsAdjustmentsPanel owner) {
+        this.owner = owner;
+    }
+
+    public void Invoke() {
+        PsAdjustmentsPanel p = this.owner;
+        if (p == null) { return; }
+        p.OnCurveChangedFromUi();
+    }
+}
+
+class PsSwatchPickAction {
+    weak PsColorHistoryPanel owner;
+    int colorArgb;
+
+    public PsSwatchPickAction(PsColorHistoryPanel owner, int colorArgb) {
+        this.owner = owner;
+        this.colorArgb = colorArgb;
+    }
+
+    public void Invoke() {
+        PsColorHistoryPanel p = this.owner;
+        if (p == null) { return; }
+        p.PickSwatchColor(this.colorArgb);
+    }
+}
+
+class PsRecentPickAction {
+    weak PsColorHistoryPanel owner;
+    int index;
+
+    public PsRecentPickAction(PsColorHistoryPanel owner, int index) {
+        this.owner = owner;
+        this.index = index;
+    }
+
+    public void Invoke() {
+        PsColorHistoryPanel p = this.owner;
+        if (p == null) { return; }
+        p.PickRecentIndex(this.index);
+    }
+}

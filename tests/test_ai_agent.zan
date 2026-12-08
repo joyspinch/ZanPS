@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Threading;
@@ -35,6 +36,345 @@ class AiAgentTests {
             // Probe check (TestCustomConnectionAsync)
             if (req.body.Contains("connection probe")) {
                 return HttpResponse.Json("{\"id\":\"probe_1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 31 pro blend mode + perspective_transform + gradient_map + exposure_adjust tool calls test
+            if (req.body.Contains("STAGE31_PRO_COMPOSITE_TRANSFORM")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload31 = "{\"id\":\"chat_31\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_31a\",\"type\":\"function\",\"function\":{\"name\":\"exposure_adjust\",\"arguments\":\"{\\\"exposure_x100\\\":100,\\\"offset_x100\\\":0,\\\"gamma_x100\\\":100}\"}},"
+                        + "{\"id\":\"tc_31b\",\"type\":\"function\",\"function\":{\"name\":\"gradient_map\",\"arguments\":\"{\\\"shadow_hex\\\":\\\"#0a145a\\\",\\\"mid_hex\\\":\\\"#8c28a0\\\",\\\"highlight_hex\\\":\\\"#fadc78\\\",\\\"midpoint_pct\\\":50}\"}},"
+                        + "{\"id\":\"tc_31c\",\"type\":\"function\",\"function\":{\"name\":\"perspective_transform\",\"arguments\":\"{\\\"tl_x_pct\\\":25,\\\"tl_y_pct\\\":0,\\\"tr_x_pct\\\":75,\\\"tr_y_pct\\\":0,\\\"br_x_pct\\\":100,\\\"br_y_pct\\\":100,\\\"bl_x_pct\\\":0,\\\"bl_y_pct\\\":100}\"}},"
+                        + "{\"id\":\"tc_31d\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_style\",\"arguments\":\"{\\\"blend_mode\\\":\\\"color\\\",\\\"opacity\\\":100}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload31);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_31_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成曝光提升、三色渐变映射、梯形透视变形与颜色混合模式设置。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 30 channel_mixer + equalize_histogram + median_denoise tool calls test
+            if (req.body.Contains("STAGE30_CHANNEL_DENOISE")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload30 = "{\"id\":\"chat_30\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_30a\",\"type\":\"function\",\"function\":{\"name\":\"channel_mixer\",\"arguments\":\"{\\\"rr\\\":0,\\\"rg\\\":0,\\\"rb\\\":100,\\\"gr\\\":0,\\\"gg\\\":100,\\\"gb\\\":0,\\\"br\\\":100,\\\"bg\\\":0,\\\"bb\\\":0,\\\"monochrome\\\":false}\"}},"
+                        + "{\"id\":\"tc_30b\",\"type\":\"function\",\"function\":{\"name\":\"equalize_histogram\",\"arguments\":\"{}\"}},"
+                        + "{\"id\":\"tc_30c\",\"type\":\"function\",\"function\":{\"name\":\"median_denoise\",\"arguments\":\"{\\\"radius\\\":2}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload30);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_30_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成通道混合、色调均化拉伸与中间值去噪。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 29 select & mask + black_white_mix + photo_filter tool calls test
+            if (req.body.Contains("STAGE29_SELECT_MASK_COLOR_PRO")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload29 = "{\"id\":\"chat_29\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_29a\",\"type\":\"function\",\"function\":{\"name\":\"refine_selection_edge\",\"arguments\":\"{\\\"smooth_px\\\":2,\\\"feather_px\\\":2,\\\"contrast_pct\\\":70,\\\"shift_px\\\":2}\"}},"
+                        + "{\"id\":\"tc_29b\",\"type\":\"function\",\"function\":{\"name\":\"black_white_mix\",\"arguments\":\"{\\\"reds\\\":120,\\\"yellows\\\":60,\\\"greens\\\":40,\\\"cyans\\\":60,\\\"blues\\\":-40,\\\"magentas\\\":80}\"}},"
+                        + "{\"id\":\"tc_29c\",\"type\":\"function\",\"function\":{\"name\":\"photo_filter\",\"arguments\":\"{\\\"hex_color\\\":\\\"#ec8a00\\\",\\\"density_pct\\\":40,\\\"preserve_luma\\\":true}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload29);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_29_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成选区边缘精修、黑白六色混合及暖色光学滤镜。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 28 camera raw & retouch pro tool calls test (surface_blur + dehaze + split_toning)
+            if (req.body.Contains("STAGE28_CAMERA_RAW_PRO")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload28 = "{\"id\":\"chat_28\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_28a\",\"type\":\"function\",\"function\":{\"name\":\"surface_blur\",\"arguments\":\"{\\\"radius\\\":3,\\\"threshold\\\":24}\"}},"
+                        + "{\"id\":\"tc_28b\",\"type\":\"function\",\"function\":{\"name\":\"dehaze\",\"arguments\":\"{\\\"amount\\\":60}\"}},"
+                        + "{\"id\":\"tc_28c\",\"type\":\"function\",\"function\":{\"name\":\"split_toning\",\"arguments\":\"{\\\"hi_hue\\\":40,\\\"hi_sat\\\":80,\\\"sh_hue\\\":200,\\\"sh_sat\\\":80,\\\"balance\\\":0}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload28);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_28_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成表面模糊磨皮、去雾霾增强与分离色调调色。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 27 stylize & radial blur tool calls test (radial_blur + emboss + find_edges)
+            if (req.body.Contains("STAGE27_STYLIZE_FILTERS")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload27 = "{\"id\":\"chat_27\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_27a\",\"type\":\"function\",\"function\":{\"name\":\"radial_blur\",\"arguments\":\"{\\\"mode\\\":\\\"zoom\\\",\\\"amount\\\":50,\\\"cx_pct\\\":50,\\\"cy_pct\\\":50}\"}},"
+                        + "{\"id\":\"tc_27b\",\"type\":\"function\",\"function\":{\"name\":\"emboss\",\"arguments\":\"{\\\"angle_deg\\\":0,\\\"height_px\\\":2,\\\"amount_pct\\\":100}\"}},"
+                        + "{\"id\":\"tc_27c\",\"type\":\"function\",\"function\":{\"name\":\"find_edges\",\"arguments\":\"{\\\"strength\\\":3,\\\"invert\\\":true}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload27);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_27_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成径向模糊、浮雕雕刻与霓虹边缘提取。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 26 tone grading tool calls test (shadows_highlights + vibrance + posterize)
+            if (req.body.Contains("STAGE26_TONE_GRADING")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload26 = "{\"id\":\"chat_26\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_26a\",\"type\":\"function\",\"function\":{\"name\":\"shadows_highlights\",\"arguments\":\"{\\\"shadows_pct\\\":80,\\\"highlights_pct\\\":60,\\\"radius\\\":8}\"}},"
+                        + "{\"id\":\"tc_26b\",\"type\":\"function\",\"function\":{\"name\":\"vibrance\",\"arguments\":\"{\\\"vibrance\\\":65}\"}},"
+                        + "{\"id\":\"tc_26c\",\"type\":\"function\",\"function\":{\"name\":\"posterize\",\"arguments\":\"{\\\"levels\\\":4}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload26);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_26_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成阴影高光恢复、自然饱和度增强与色调分离。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 25 bezier pen path tool call test
+            if (req.body.Contains("STAGE25_BEZIER_PATH")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload25 = "{\"id\":\"chat_25\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_25\",\"type\":\"function\",\"function\":{\"name\":\"draw_bezier_path\",\"arguments\":\"{\\\"points\\\":\\\"16,16;48,16;48,48;16,48\\\",\\\"smooth\\\":true,\\\"closed\\\":true,\\\"action\\\":\\\"fill\\\",\\\"hex_color\\\":\\\"#ef4444\\\"}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload25);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_25_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已使用平滑贝塞尔路径填充红色曲线区域。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 24 content_aware_fill + high_pass + motion_blur tool call test
+            if (req.body.Contains("STAGE24_CAF_AND_FILTERS")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload24 = "{\"id\":\"chat_24\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_24a\",\"type\":\"function\",\"function\":{\"name\":\"content_aware_fill\",\"arguments\":\"{}\"}},"
+                        + "{\"id\":\"tc_24b\",\"type\":\"function\",\"function\":{\"name\":\"motion_blur\",\"arguments\":\"{\\\"angle_deg\\\":0,\\\"distance_px\\\":10}\"}},"
+                        + "{\"id\":\"tc_24c\",\"type\":\"function\",\"function\":{\"name\":\"high_pass\",\"arguments\":\"{\\\"radius\\\":3}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload24);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_24_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成内容识别修补并叠加动感模糊与高反差保留。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 23 vector shape tool call test
+            if (req.body.Contains("STAGE23_DRAW_SHAPE")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload23 = "{\"id\":\"chat_23\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_23\",\"type\":\"function\",\"function\":{\"name\":\"draw_shape\",\"arguments\":\"{\\\"kind\\\":\\\"ellipse\\\",\\\"x0\\\":16,\\\"y0\\\":16,\\\"x1\\\":48,\\\"y1\\\":48,\\\"fill_color\\\":\\\"#22c55e\\\",\\\"stroke_color\\\":\\\"#ffffff\\\",\\\"stroke_width\\\":3,\\\"new_layer\\\":true}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload23);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_23_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已绘制抗锯齿椭圆矢量图形。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 22 color range selection tool call test
+            if (req.body.Contains("STAGE22_COLOR_RANGE")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload22 = "{\"id\":\"chat_22\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_22\",\"type\":\"function\",\"function\":{\"name\":\"select_color_range\",\"arguments\":\"{\\\"hex_color\\\":\\\"#ee3322\\\",\\\"fuzziness\\\":40,\\\"mode\\\":\\\"new\\\",\\\"sample_composite\\\":true}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload22);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_22_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已按色彩范围选中红色区域。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 21 adjustment layer tool call test
+            if (req.body.Contains("STAGE21_ADJ_LAYER")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload21 = "{\"id\":\"chat_21\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_21\",\"type\":\"function\",\"function\":{\"name\":\"add_adjustment_layer\",\"arguments\":\"{\\\"kind\\\":\\\"threshold\\\",\\\"threshold_level\\\":120,\\\"name\\\":\\\"AI 阈值调层\\\"}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload21);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_21_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已新建阈值非破坏性调整图层。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 20 layer effects (fx) tool call test
+            if (req.body.Contains("STAGE20_LAYER_FX")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload20 = "{\"id\":\"chat_20\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_20\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_effects\",\"arguments\":\"{\\\"shadow_enabled\\\":1,\\\"shadow_blur\\\":12,\\\"shadow_off_x\\\":6,\\\"shadow_off_y\\\":6,\\\"shadow_opacity\\\":70,\\\"stroke_enabled\\\":1,\\\"stroke_color\\\":\\\"#ef4444\\\",\\\"stroke_size\\\":4}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload20);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_20_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已应用投影与描边图层样式。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 38 Color Management + CMYK Soft-Proofing + Linear HDR Tone Mapping tool call test
+            if (req.body.Contains("STAGE38_COLOR_MANAGEMENT_HDR")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload38 = "{\"id\":\"chat_38\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_38_1\",\"type\":\"function\",\"function\":{\"name\":\"convert_colorspace\",\"arguments\":\"{\\\"src\\\":\\\"srgb\\\",\\\"dst\\\":\\\"display_p3\\\"}\"}},"
+                        + "{\"id\":\"tc_38_2\",\"type\":\"function\",\"function\":{\"name\":\"hdr_tonemap\",\"arguments\":\"{\\\"operator\\\":\\\"agx\\\",\\\"exposure_x100\\\":120,\\\"rolloff\\\":75,\\\"shadow_lift\\\":15,\\\"dither\\\":1}\"}},"
+                        + "{\"id\":\"tc_38_3\",\"type\":\"function\",\"function\":{\"name\":\"cmyk_soft_proof\",\"arguments\":\"{\\\"ink_limit\\\":300,\\\"gamut_warning\\\":0}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload38);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_38_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成色彩空间转换、线性光 AgX HDR 色调映射与 CMYK 软打样。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 37 Smart Objects + Non-Destructive Smart Filters tool call test
+            if (req.body.Contains("STAGE37_SMART_OBJECTS")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload37 = "{\"id\":\"chat_37\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_37_1\",\"type\":\"function\",\"function\":{\"name\":\"convert_to_smart_object\",\"arguments\":\"{}\"}},"
+                        + "{\"id\":\"tc_37_2\",\"type\":\"function\",\"function\":{\"name\":\"set_smart_transform\",\"arguments\":\"{\\\"scale_x\\\":50,\\\"scale_y\\\":50,\\\"angle\\\":0,\\\"tx\\\":0,\\\"ty\\\":0}\"}},"
+                        + "{\"id\":\"tc_37_3\",\"type\":\"function\",\"function\":{\"name\":\"set_smart_filters\",\"arguments\":\"{\\\"blur\\\":2,\\\"sharpen\\\":50,\\\"clarity\\\":25,\\\"vignette\\\":20}\"}},"
+                        + "{\"id\":\"tc_37_4\",\"type\":\"function\",\"function\":{\"name\":\"set_smart_transform\",\"arguments\":\"{\\\"scale_x\\\":100,\\\"scale_y\\\":100,\\\"angle\\\":0,\\\"tx\\\":0,\\\"ty\\\":0}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload37);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_37_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已转换为智能对象并无损设置缩放与智能滤镜。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 43 Multi-turn Conversation + Outpaint + Dithered Linear Tonal Adjust test
+            if (req.body.Contains("STAGE43_TURN2_FOLLOWUP")) {
+                if (!req.body.Contains("STAGE43_TURN1_SEED")) {
+                    return HttpResponse.BadRequest("missing turn 1 context in multi-turn history");
+                }
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload43 = "{\"id\":\"chat_43\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_43_1\",\"type\":\"function\",\"function\":{\"name\":\"prepare_outpaint\",\"arguments\":\"{\\\"left\\\":16,\\\"top\\\":8,\\\"right\\\":16,\\\"bottom\\\":8}\"}},"
+                        + "{\"id\":\"tc_43_2\",\"type\":\"function\",\"function\":{\"name\":\"tonal_adjust_dithered\",\"arguments\":\"{\\\"exposure_x100\\\":100,\\\"gamma_x100\\\":100,\\\"lift_x100\\\":0,\\\"gain_x100\\\":100}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload43);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_43_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已结合上一轮上下文完成画布扩图与线性光抖动曝光调整。\"},\"finish_reason\":\"stop\"}]}");
+            }
+            if (req.body.Contains("STAGE43_TURN1_SEED")) {
+                return HttpResponse.Json("{\"id\":\"chat_43_t1\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已记住第一轮设定：蓝调赛博风格。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 42 Mesh Warp + Mertens Exposure Fusion + Focus Stacking tool call test
+            if (req.body.Contains("STAGE42_MESH_WARP_AND_FUSION")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload42 = "{\"id\":\"chat_42\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_42_1\",\"type\":\"function\",\"function\":{\"name\":\"mesh_warp\",\"arguments\":\"{\\\"center_dx\\\":8,\\\"center_dy\\\":-4}\"}},"
+                        + "{\"id\":\"tc_42_2\",\"type\":\"function\",\"function\":{\"name\":\"exposure_fusion\",\"arguments\":\"{\\\"contrast_w\\\":50,\\\"sat_w\\\":50,\\\"exposed_w\\\":100}\"}},"
+                        + "{\"id\":\"tc_42_3\",\"type\":\"function\",\"function\":{\"name\":\"focus_stack\",\"arguments\":\"{\\\"smooth_radius\\\":4}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload42);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_42_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成网格变形、Mertens 曝光融合与景深合成。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 41 Text Warp + Layer FX v3 (Bevel & Emboss + Gradient Overlay) tool call test
+            if (req.body.Contains("STAGE41_TEXT_WARP_AND_FX_V3")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload41 = "{\"id\":\"chat_41\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_41_1\",\"type\":\"function\",\"function\":{\"name\":\"add_text_layer\",\"arguments\":\"{\\\"text\\\":\\\"赞图艺术字\\\",\\\"x\\\":16,\\\"y\\\":28,\\\"font_size\\\":26,\\\"bold\\\":1}\"}},"
+                        + "{\"id\":\"tc_41_2\",\"type\":\"function\",\"function\":{\"name\":\"set_text_warp\",\"arguments\":\"{\\\"style\\\":\\\"arc\\\",\\\"bend\\\":65}\"}},"
+                        + "{\"id\":\"tc_41_3\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_fx_v3\",\"arguments\":\"{\\\"bevel_enabled\\\":1,\\\"bevel_depth\\\":80,\\\"bevel_size\\\":4,\\\"bevel_angle\\\":135,\\\"grad_enabled\\\":1,\\\"grad_start_hex\\\":\\\"#f59e0b\\\",\\\"grad_end_hex\\\":\\\"#ef4444\\\",\\\"grad_angle\\\":45,\\\"grad_opacity\\\":90}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload41);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_41_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已创建弧形立体浮雕渐变文字。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 40 Optics Lens Correction + YCbCr Chroma/Luma Denoise tool call test
+            if (req.body.Contains("STAGE40_OPTICS_DENOISE")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload40 = "{\"id\":\"chat_40\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_40_1\",\"type\":\"function\",\"function\":{\"name\":\"lens_correction\",\"arguments\":\"{\\\"distortion\\\":-20,\\\"ca_red\\\":30,\\\"ca_blue\\\":-30,\\\"vignette_fix\\\":40,\\\"auto_scale\\\":1}\"}},"
+                        + "{\"id\":\"tc_40_2\",\"type\":\"function\",\"function\":{\"name\":\"denoise_pro\",\"arguments\":\"{\\\"luma\\\":35,\\\"chroma\\\":85,\\\"detail\\\":80}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload40);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_40_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成光学镜头畸变校正与 YCbCr 专业降噪。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 39 TrueType CJK Text + Disk Folder Batch Action Processor tool call test
+            if (req.body.Contains("STAGE39_TRUETYPE_AND_BATCH_FOLDER")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload39 = "{\"id\":\"chat_39\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_39_1\",\"type\":\"function\",\"function\":{\"name\":\"add_text_layer\",\"arguments\":\"{\\\"text\\\":\\\"赞图 Pro\\\",\\\"font_family\\\":\\\"Microsoft YaHei UI\\\",\\\"x\\\":8,\\\"y\\\":12,\\\"font_size\\\":24,\\\"hex_color\\\":\\\"#ffe040\\\",\\\"bold\\\":1,\\\"italic\\\":1}\"}},"
+                        + "{\"id\":\"tc_39_2\",\"type\":\"function\",\"function\":{\"name\":\"batch_process_folder\",\"arguments\":\"{\\\"input_dir\\\":\\\"_scratch/s39_batch_in\\\",\\\"output_dir\\\":\\\"_scratch/s39_batch_out\\\",\\\"format\\\":\\\".png\\\",\\\"quality\\\":95}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload39);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_39_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成中英文 TrueType 文字图层与磁盘文件夹批处理导出。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 36 Guides + Named Snapshots + Win32 Clipboard tool call test
+            if (req.body.Contains("STAGE36_WORKFLOW_PRO")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload36 = "{\"id\":\"chat_36\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_36_1\",\"type\":\"function\",\"function\":{\"name\":\"add_guide\",\"arguments\":\"{\\\"orientation\\\":\\\"vertical\\\",\\\"pos_px\\\":32}\"}},"
+                        + "{\"id\":\"tc_36_2\",\"type\":\"function\",\"function\":{\"name\":\"create_snapshot\",\"arguments\":\"{\\\"name\\\":\\\"精修前快照\\\"}\"}},"
+                        + "{\"id\":\"tc_36_3\",\"type\":\"function\",\"function\":{\"name\":\"invert_colors\",\"arguments\":\"{}\"}},"
+                        + "{\"id\":\"tc_36_4\",\"type\":\"function\",\"function\":{\"name\":\"restore_snapshot\",\"arguments\":\"{\\\"index\\\":-1}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload36);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_36_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已添加参考线、创建并还原快照。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 35 Alpha Channels + Saved Paths + Decontaminate + Freq-Heal + Sponge tool call test
+            if (req.body.Contains("STAGE35_CHANNELS_PATHS_RETOUCH")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload35 = "{\"id\":\"chat_35\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_35_1\",\"type\":\"function\",\"function\":{\"name\":\"save_path\",\"arguments\":\"{\\\"name\\\":\\\"AI框\\\",\\\"points\\\":\\\"8,8;40,8;40,40;8,40\\\",\\\"closed\\\":1}\"}},"
+                        + "{\"id\":\"tc_35_2\",\"type\":\"function\",\"function\":{\"name\":\"path_to_selection\",\"arguments\":\"{\\\"index\\\":-1}\"}},"
+                        + "{\"id\":\"tc_35_3\",\"type\":\"function\",\"function\":{\"name\":\"save_alpha_channel\",\"arguments\":\"{\\\"name\\\":\\\"AI通道\\\"}\"}},"
+                        + "{\"id\":\"tc_35_4\",\"type\":\"function\",\"function\":{\"name\":\"load_alpha_channel\",\"arguments\":\"{\\\"index\\\":0}\"}},"
+                        + "{\"id\":\"tc_35_5\",\"type\":\"function\",\"function\":{\"name\":\"decontaminate_colors\",\"arguments\":\"{\\\"amount\\\":80,\\\"radius\\\":4}\"}},"
+                        + "{\"id\":\"tc_35_6\",\"type\":\"function\",\"function\":{\"name\":\"sponge_stroke\",\"arguments\":\"{\\\"x0\\\":16,\\\"y0\\\":24,\\\"x1\\\":32,\\\"y1\\\":24,\\\"radius\\\":6,\\\"hardness\\\":80,\\\"flow\\\":100,\\\"saturate\\\":0}\"}},"
+                        + "{\"id\":\"tc_35_7\",\"type\":\"function\",\"function\":{\"name\":\"heal_patch_freq\",\"arguments\":\"{\\\"src_x\\\":16,\\\"src_y\\\":16,\\\"dst_x\\\":32,\\\"dst_y\\\":32,\\\"radius\\\":6,\\\"hardness\\\":70,\\\"flow\\\":100}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload35);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_35_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成矢量路径、Alpha 通道、边缘净化、海绵与频率分离修复。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 34 3D LUT + Selective Color + Clarity/Texture + 8-band HSL tool call test
+            if (req.body.Contains("STAGE34_COLOR_GRADING_PRO")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload34 = "{\"id\":\"chat_34\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_34_1\",\"type\":\"function\",\"function\":{\"name\":\"apply_lut3d\",\"arguments\":\"{\\\"preset\\\":\\\"teal_orange\\\",\\\"intensity\\\":85}\"}},"
+                        + "{\"id\":\"tc_34_2\",\"type\":\"function\",\"function\":{\"name\":\"selective_color\",\"arguments\":\"{\\\"range\\\":\\\"reds\\\",\\\"cyan\\\":-20,\\\"yellow\\\":20,\\\"absolute\\\":0}\"}},"
+                        + "{\"id\":\"tc_34_3\",\"type\":\"function\",\"function\":{\"name\":\"clarity_texture\",\"arguments\":\"{\\\"clarity\\\":40,\\\"texture\\\":30}\"}},"
+                        + "{\"id\":\"tc_34_4\",\"type\":\"function\",\"function\":{\"name\":\"hsl_8band\",\"arguments\":\"{\\\"band\\\":\\\"blue\\\",\\\"saturation\\\":-100}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload34);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_34_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成 3D LUT 青橙、可选颜色、清晰度纹理与 8 频段 HSL 调色。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 33 Layer Groups + Live Editable Text + 11 Adjustment Layers tool call test
+            if (req.body.Contains("STAGE33_GROUPS_TEXT_ADJ11")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload33 = "{\"id\":\"chat_33\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_33_1\",\"type\":\"function\",\"function\":{\"name\":\"add_text_layer\",\"arguments\":\"{\\\"text\\\":\\\"HI\\\",\\\"x\\\":6,\\\"y\\\":8,\\\"font_size\\\":18,\\\"hex_color\\\":\\\"#ff2222\\\",\\\"bold\\\":1}\"}},"
+                        + "{\"id\":\"tc_33_2\",\"type\":\"function\",\"function\":{\"name\":\"update_text_layer\",\"arguments\":\"{\\\"text\\\":\\\"OK\\\",\\\"x\\\":6,\\\"y\\\":8,\\\"font_size\\\":18,\\\"hex_color\\\":\\\"#22ee44\\\",\\\"bold\\\":1}\"}},"
+                        + "{\"id\":\"tc_33_3\",\"type\":\"function\",\"function\":{\"name\":\"add_adjustment_layer\",\"arguments\":\"{\\\"kind\\\":\\\"exposure\\\",\\\"exposure_x100\\\":100,\\\"offset_x100\\\":0,\\\"gamma_x100\\\":100}\"}},"
+                        + "{\"id\":\"tc_33_4\",\"type\":\"function\",\"function\":{\"name\":\"add_layer_group\",\"arguments\":\"{\\\"name\\\":\\\"标题特效组\\\",\\\"pass_through\\\":1,\\\"top_idx\\\":0,\\\"bot_idx\\\":1}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload33);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_33_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已创建可编辑文字图层、曝光调整层并编入穿透图层组。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 32 complete 27 blend modes + Blend If + FX v2 tool call test
+            if (req.body.Contains("STAGE32_COMPLETE_BLENDS_FX_V2")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload32 = "{\"id\":\"chat_32\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_32_1\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_style\",\"arguments\":\"{\\\"blend_mode\\\":\\\"vivid_light\\\",\\\"opacity\\\":100,\\\"fill_opacity\\\":0}\"}},"
+                        + "{\"id\":\"tc_32_2\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_blend_if\",\"arguments\":\"{\\\"fill_opacity\\\":0,\\\"src_lo\\\":20,\\\"src_hi\\\":240,\\\"dst_lo\\\":0,\\\"dst_hi\\\":255,\\\"feather\\\":8}\"}},"
+                        + "{\"id\":\"tc_32_3\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_fx_extra\",\"arguments\":\"{\\\"glow_enabled\\\":1,\\\"glow_color\\\":\\\"#ffff66\\\",\\\"glow_opacity\\\":100,\\\"glow_radius\\\":8,\\\"inner_shadow_enabled\\\":0,\\\"color_overlay_enabled\\\":0}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload32);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_32_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已完成亮光+Fill=0%+外发光扩展样式。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 19 extended blend mode tool call test
+            if (req.body.Contains("STAGE19_EXT_BLEND")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload19 = "{\"id\":\"chat_19\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_19\",\"type\":\"function\",\"function\":{\"name\":\"set_layer_style\",\"arguments\":\"{\\\"blend_mode\\\":\\\"difference\\\",\\\"opacity\\\":90}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload19);
+                }
+                return HttpResponse.Json("{\"id\":\"chat_19_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已设置差值混合模式。\"},\"finish_reason\":\"stop\"}]}");
+            }
+
+            // Stage 17 escaped layer name tool call test
+            if (req.body.Contains("STAGE17_ESCAPED_LAYER")) {
+                if (!req.body.Contains("\"role\":\"tool\"")) {
+                    string toolPayload17 = "{\"id\":\"chat_17\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":["
+                        + "{\"id\":\"tc_17\",\"type\":\"function\",\"function\":{\"name\":\"add_layer\",\"arguments\":\"{\\\"name\\\":\\\"图层\\\\\\\"A\\\\\\\"\\\\\\\\B\\\"}\"}}"
+                        + "]},\"finish_reason\":\"tool_calls\"}]}";
+                    return HttpResponse.Json(toolPayload17);
+                }
+                if (!req.body.Contains("\\\"ok\\\":true")) {
+                    return HttpResponse.BadRequest("tool result json invalid");
+                }
+                return HttpResponse.Json("{\"id\":\"chat_17_done\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"已创建转义图层。\"},\"finish_reason\":\"stop\"}]}");
             }
 
             // Multi-step tool-calling flow
@@ -104,6 +444,7 @@ class AiAgentTests {
         AssertTrue(doc.layers.Count == 3, "new AI layer created");
         PsTileLayer active = doc.ActiveLayer();
         AssertTrue(active != null && active.name == "AI 柔光润色", "active layer renamed");
+        if (active == null) { return; }
         AssertTrue(active.blendMode == PsBlendMode.SoftLight(), "SoftLight blend applied");
         AssertTrue(active.opacity == 75, "opacity 75 applied");
         AssertTrue(doc.history.Count == histBefore + 3, "all 3 AI steps recorded in HistoryStack");
@@ -115,7 +456,530 @@ class AiAgentTests {
         AssertTrue(doc.Undo(), "undo AI add layer");
         AssertTrue(doc.layers.Count == 2, "layer count restored after undo");
 
-        // 5. Verify local custom endpoint (no key required)
+        // 5. Verify newly added AI tools (HSL, USM, Levels, Invert, Desaturate, Layer Mask)
+        List<PsAiOp> extraOps = new List<PsAiOp>();
+        PsAiOp opMask = new PsAiOp("add_layer_mask");
+        PsAiOp opHsl = new PsAiOp("adjust_hsl");
+        opHsl.intArg1 = 15; opHsl.intArg2 = 10; opHsl.intArg3 = 5;
+        PsAiOp opUsm = new PsAiOp("unsharp_mask");
+        opUsm.intArg1 = 1; opUsm.intArg2 = 90; opUsm.intArg3 = 2;
+        PsAiOp opLvl = new PsAiOp("apply_levels");
+        opLvl.intArg1 = 8; opLvl.intArg2 = 246; opLvl.intArg3 = 105;
+        PsAiOp opInv = new PsAiOp("invert_colors");
+        PsAiOp opDesat = new PsAiOp("desaturate_layer");
+        extraOps.Add(opHsl);
+        extraOps.Add(opUsm);
+        extraOps.Add(opLvl);
+        extraOps.Add(opInv);
+        extraOps.Add(opDesat);
+        PsAiOp opAutoLvl = new PsAiOp("auto_levels");
+        PsAiOp opVig = new PsAiOp("vignette");
+        opVig.intArg1 = 50; opVig.intArg2 = 45;
+        PsAiOp opMos = new PsAiOp("mosaic_pixelate");
+        opMos.intArg1 = 10;
+        PsAiOp opCb = new PsAiOp("color_balance");
+        opCb.intArg1 = 25; opCb.intArg2 = 0; opCb.intArg3 = -20;
+        PsAiOp opLoadSel = new PsAiOp("load_layer_selection");
+        PsAiOp opExpSel = new PsAiOp("expand_contract_selection");
+        opExpSel.intArg1 = 2;
+        PsAiOp opStroke = new PsAiOp("stroke_selection");
+        opStroke.strArg = "#ffffff"; opStroke.intArg1 = unchecked((int)0xFFFFFFFF); opStroke.intArg2 = 2;
+        PsAiOp opRot = new PsAiOp("rotate_active_layer");
+        opRot.strArg = "cw"; opRot.intArg1 = 1;
+        PsAiOp opApplyMask = new PsAiOp("apply_layer_mask");
+        extraOps.Add(opAutoLvl);
+        extraOps.Add(opVig);
+        extraOps.Add(opMos);
+        extraOps.Add(opCb);
+        extraOps.Add(opMask);
+        extraOps.Add(opLoadSel);
+        extraOps.Add(opExpSel);
+        extraOps.Add(opStroke);
+        extraOps.Add(opRot);
+        extraOps.Add(opApplyMask);
+        int extraApplied = PsAiService.ApplyOpsToDocument(doc, st, extraOps);
+        AssertTrue(extraApplied == 15, "all 15 new AI ops applied");
+        PsTileLayer maskedLayer = doc.ActiveLayer();
+        AssertTrue(maskedLayer != null && maskedLayer.maskBuf == null, "AI apply_layer_mask baked and cleared mask");
+
+        // 6. Verify stroke_selection without active selection is safely rejected
+        doc.ClearSelection();
+        st.hasSelection = false;
+        List<PsAiOp> noSelOps = new List<PsAiOp>();
+        PsAiOp opNoSelStroke = new PsAiOp("stroke_selection");
+        opNoSelStroke.strArg = "#ff0000"; opNoSelStroke.intArg1 = unchecked((int)0xFFFF0000); opNoSelStroke.intArg2 = 3;
+        noSelOps.Add(opNoSelStroke);
+        int noSelApplied = PsAiService.ApplyOpsToDocument(doc, st, noSelOps);
+        AssertTrue(noSelApplied == 0, "AI stroke_selection rejected when no selection active");
+
+        // 7. Verify ToolAddLayer JSON escaping + undo_last selection sync (Stage 17)
+        PsTileDocument doc17 = PsDocumentIo.NewDemoDocument(128, 128, 128, 10);
+        PsEditorState st17 = new PsEditorState();
+        PsAiRunResult escRes = await PsAiService.RunPromptAsync(cfg, "STAGE17_ESCAPED_LAYER", PsAiService.BuildSystemPrompt(doc17, st17));
+        AssertTrue(escRes.ok, "escaped ToolAddLayer run ok: " + escRes.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, escRes.ops) == 1, "escaped add_layer op applied");
+        PsTileLayer added17 = doc17.ActiveLayer();
+        AssertTrue(added17 != null && added17.name == "图层\"A\"\\B", "escaped layer name preserved");
+
+        // Stage 18 AI toggle_clipping_mask check
+        List<PsAiOp> clipOps18 = new List<PsAiOp>();
+        clipOps18.Add(new PsAiOp("toggle_clipping_mask"));
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, clipOps18) == 1, "AI toggle_clipping_mask applied");
+        PsTileLayer clipped18 = doc17.ActiveLayer();
+        AssertTrue(clipped18 != null && clipped18.clippedToBelow, "AI toggled clippedToBelow true");
+        AssertTrue(doc17.Undo(), "undo AI toggle_clipping_mask");
+
+        // Stage 19 AI extended blend modes check (difference via ToolSetLayerStyle end-to-end)
+        PsAiRunResult bmRes19 = await PsAiService.RunPromptAsync(cfg, "STAGE19_EXT_BLEND", PsAiService.BuildSystemPrompt(doc17, st17));
+        AssertTrue(bmRes19.ok, "STAGE19_EXT_BLEND run ok: " + bmRes19.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, bmRes19.ops) == 1, "AI set_layer_style difference applied");
+        PsTileLayer bmLayer19 = doc17.ActiveLayer();
+        AssertTrue(bmLayer19 != null && bmLayer19.blendMode == PsBlendMode.Difference() && bmLayer19.opacity == 90, "AI set difference blendMode and opacity");
+        AssertTrue(doc17.Undo(), "undo AI set_layer_style difference");
+
+        // Stage 20 AI set_layer_effects end-to-end check
+        PsAiRunResult fxRes20 = await PsAiService.RunPromptAsync(cfg, "STAGE20_LAYER_FX", PsAiService.BuildSystemPrompt(doc17, st17));
+        AssertTrue(fxRes20.ok, "STAGE20_LAYER_FX run ok: " + fxRes20.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, fxRes20.ops) == 1, "AI set_layer_effects applied");
+        PsTileLayer fxLayer20 = doc17.ActiveLayer();
+        AssertTrue(fxLayer20 != null && fxLayer20.fxShadowEnabled && fxLayer20.fxShadowBlur == 12 && fxLayer20.fxStrokeEnabled && fxLayer20.fxStrokeSize == 4, "AI set_layer_effects fields exact");
+        AssertTrue(doc17.Undo(), "undo AI set_layer_effects");
+        PsTileLayer afterUndo20 = doc17.ActiveLayer();
+        AssertTrue(afterUndo20 != null && !afterUndo20.HasFx(), "undo cleared AI layer fx");
+
+        // Stage 21 AI add_adjustment_layer end-to-end check
+        PsAiRunResult adjRes21 = await PsAiService.RunPromptAsync(cfg, "STAGE21_ADJ_LAYER", PsAiService.BuildSystemPrompt(doc17, st17));
+        AssertTrue(adjRes21.ok, "STAGE21_ADJ_LAYER run ok: " + adjRes21.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, adjRes21.ops) == 1, "AI add_adjustment_layer applied");
+        PsTileLayer adjLayer21 = doc17.ActiveLayer();
+        AssertTrue(adjLayer21 != null && adjLayer21.IsAdjustment() && adjLayer21.adjKind == PsAdjKind.Threshold() && adjLayer21.adjP1 == 120,
+            "AI add_adjustment_layer created Threshold layer with p1=120");
+        AssertTrue(doc17.Undo(), "undo AI add_adjustment_layer");
+
+        doc17.SelectRect(20, 24, 40, 32);
+        st17.hasSelection = true; st17.selX = 20; st17.selY = 24; st17.selW = 40; st17.selH = 32;
+        List<PsAiOp> expOps17 = new List<PsAiOp>();
+        PsAiOp opExp17 = new PsAiOp("expand_contract_selection");
+        opExp17.intArg1 = 4;
+        expOps17.Add(opExp17);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, expOps17) == 1, "expand selection applied");
+        AssertTrue(st17.selW == 48, "selection width expanded to 48");
+
+        // undo_last undoes the previous AI add_layer while keeping st17 selection synced with doc17
+        st17.selW = 999; // simulate stale UI state before undo_last sync
+        List<PsAiOp> undoOps17 = new List<PsAiOp>();
+        PsAiOp opUndo17 = new PsAiOp("undo_last");
+        opUndo17.intArg1 = 1;
+        undoOps17.Add(opUndo17);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, undoOps17) == 1, "undo_last undid escaped add_layer");
+        AssertTrue(doc17.layers.Count == 2, "undo_last restored layer count to 2");
+        AssertTrue(st17.hasSelection && st17.selX == 16 && st17.selW == 48, "undo_last synced st17 selection bounds from doc17");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc17, st17, undoOps17) == 0, "undo_last returns 0 when at history root");
+        doc17.Dispose();
+
+        // Stage 22 AI select_color_range end-to-end check
+        PsTileDocument doc22 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF2244EE), 64, 8);
+        PsEditorState st22 = new PsEditorState();
+        doc22.SelectRect(10, 10, 20, 20);
+        doc22.FillSelectionOrLayer(unchecked((int)0xFFEE3322), "红块22");
+        doc22.ClearSelection();
+        st22.hasSelection = false;
+        PsAiRunResult crRes22 = await PsAiService.RunPromptAsync(cfg, "STAGE22_COLOR_RANGE", PsAiService.BuildSystemPrompt(doc22, st22));
+        AssertTrue(crRes22.ok, "STAGE22_COLOR_RANGE run ok: " + crRes22.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc22, st22, crRes22.ops) == 1, "AI select_color_range applied");
+        AssertTrue(st22.hasSelection && st22.selW >= 18 && st22.selW <= 24, "AI select_color_range synced selection bounds");
+        doc22.Dispose();
+
+        // Stage 23 AI draw_shape end-to-end check
+        PsTileDocument doc23 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF101010), 64, 8);
+        PsEditorState st23 = new PsEditorState();
+        PsAiRunResult shRes23 = await PsAiService.RunPromptAsync(cfg, "STAGE23_DRAW_SHAPE", PsAiService.BuildSystemPrompt(doc23, st23));
+        AssertTrue(shRes23.ok, "STAGE23_DRAW_SHAPE run ok: " + shRes23.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc23, st23, shRes23.ops) == 1, "AI draw_shape applied");
+        AssertTrue(doc23.layers.Count == 2, "AI draw_shape created new layer");
+        nint shBuf23 = NativeMemory.Alloc(64 * 64 * 4);
+        doc23.CompositeToBuffer(shBuf23);
+        int shMid23 = doc23.ReadCompositePixel(32, 32, shBuf23);
+        AssertTrue(((shMid23 >> 8) & 0xFF) > 170 && ((shMid23 >> 16) & 0xFF) < 60, "AI draw_shape rendered green ellipse center");
+        NativeMemory.Free(shBuf23);
+        doc23.Dispose();
+
+        // Stage 24 AI content_aware_fill + motion_blur + high_pass end-to-end check
+        PsTileDocument doc24 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF1E78E6), 64, 8);
+        PsEditorState st24 = new PsEditorState();
+        doc24.SelectRect(24, 24, 12, 12);
+        doc24.FillSelectionOrLayer(unchecked((int)0xFF14F014), "绿块24");
+        st24.hasSelection = true; st24.selX = 24; st24.selY = 24; st24.selW = 12; st24.selH = 12;
+        PsAiRunResult cafRes24 = await PsAiService.RunPromptAsync(cfg, "STAGE24_CAF_AND_FILTERS", PsAiService.BuildSystemPrompt(doc24, st24));
+        AssertTrue(cafRes24.ok, "STAGE24_CAF_AND_FILTERS run ok: " + cafRes24.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc24, st24, cafRes24.ops) == 3, "AI Stage 24 applied 3 ops (CAF + MotionBlur + HighPass)");
+        nint cafBuf24 = NativeMemory.Alloc(64 * 64 * 4);
+        doc24.CompositeToBuffer(cafBuf24);
+        int cafOut24 = doc24.ReadCompositePixel(8, 8, cafBuf24);
+        int cafIn24 = doc24.ReadCompositePixel(30, 30, cafBuf24);
+        AssertTrue(((cafOut24 >> 16) & 0xFF) == 30 && ((cafIn24 >> 16) & 0xFF) == 128, "AI HighPass respected selection mask (outside=30, inside=128)");
+        NativeMemory.Free(cafBuf24);
+        doc24.Dispose();
+
+        // Stage 25 AI draw_bezier_path end-to-end check
+        PsTileDocument doc25 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF101010), 64, 8);
+        PsEditorState st25 = new PsEditorState();
+        PsAiRunResult penRes25 = await PsAiService.RunPromptAsync(cfg, "STAGE25_BEZIER_PATH", PsAiService.BuildSystemPrompt(doc25, st25));
+        AssertTrue(penRes25.ok, "STAGE25_BEZIER_PATH run ok: " + penRes25.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc25, st25, penRes25.ops) == 1, "AI draw_bezier_path applied");
+        nint penBuf25 = NativeMemory.Alloc(64 * 64 * 4);
+        doc25.CompositeToBuffer(penBuf25);
+        int penMid25 = doc25.ReadCompositePixel(32, 32, penBuf25);
+        AssertTrue(((penMid25 >> 16) & 0xFF) > 210 && ((penMid25 >> 8) & 0xFF) < 90, "AI draw_bezier_path rendered red smooth curve center");
+        NativeMemory.Free(penBuf25);
+        doc25.Dispose();
+
+        // Stage 26 AI shadows_highlights + vibrance + posterize end-to-end check
+        PsTileDocument doc26 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF2882DC), 64, 8);
+        PsEditorState st26 = new PsEditorState();
+        PsAiRunResult toneRes26 = await PsAiService.RunPromptAsync(cfg, "STAGE26_TONE_GRADING", PsAiService.BuildSystemPrompt(doc26, st26));
+        AssertTrue(toneRes26.ok, "STAGE26_TONE_GRADING run ok: " + toneRes26.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc26, st26, toneRes26.ops) == 3, "AI Stage 26 applied 3 ops");
+        nint toneBuf26 = NativeMemory.Alloc(64 * 64 * 4);
+        doc26.CompositeToBuffer(toneBuf26);
+        int tonePx26 = doc26.ReadCompositePixel(32, 32, toneBuf26);
+        int pR26 = (tonePx26 >> 16) & 0xFF;
+        int pG26 = (tonePx26 >> 8) & 0xFF;
+        int pB26 = tonePx26 & 0xFF;
+        AssertTrue((pR26 == 0 || pR26 == 85 || pR26 == 170 || pR26 == 255)
+                && (pG26 == 0 || pG26 == 85 || pG26 == 170 || pG26 == 255)
+                && (pB26 == 0 || pB26 == 85 || pB26 == 170 || pB26 == 255),
+            "AI Stage 26 quantized channels to posterize levels=4");
+        NativeMemory.Free(toneBuf26);
+        doc26.Dispose();
+
+        // Stage 27 AI radial_blur + emboss + find_edges end-to-end check
+        PsTileDocument doc27 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF282828), 64, 8);
+        PsEditorState st27 = new PsEditorState();
+        doc27.SelectRect(32, 0, 32, 64);
+        doc27.FillSelectionOrLayer(unchecked((int)0xFFDCDCDC), "亮半区27");
+        doc27.ClearSelection();
+        PsAiRunResult stRes27 = await PsAiService.RunPromptAsync(cfg, "STAGE27_STYLIZE_FILTERS", PsAiService.BuildSystemPrompt(doc27, st27));
+        AssertTrue(stRes27.ok, "STAGE27_STYLIZE_FILTERS run ok: " + stRes27.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc27, st27, stRes27.ops) == 3, "AI Stage 27 applied 3 ops");
+        nint stBuf27 = NativeMemory.Alloc(64 * 64 * 4);
+        doc27.CompositeToBuffer(stBuf27);
+        int stFlat27 = doc27.ReadCompositePixel(8, 32, stBuf27);
+        int stEdge27 = doc27.ReadCompositePixel(30, 32, stBuf27);
+        AssertTrue(((stFlat27 >> 16) & 0xFF) < 20 && ((stEdge27 >> 16) & 0xFF) > 120,
+            "AI Stage 27 neon inverted Find Edges highlights bevel boundary");
+        NativeMemory.Free(stBuf27);
+        doc27.Dispose();
+
+        // Stage 28 AI surface_blur + dehaze + split_toning end-to-end check
+        PsTileDocument doc28 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF889098), 64, 8);
+        PsEditorState st28 = new PsEditorState();
+        doc28.SelectRect(32, 0, 32, 64);
+        doc28.FillSelectionOrLayer(unchecked((int)0xFFE8ECF0), "亮部28");
+        doc28.ClearSelection();
+        PsAiRunResult rawRes28 = await PsAiService.RunPromptAsync(cfg, "STAGE28_CAMERA_RAW_PRO", PsAiService.BuildSystemPrompt(doc28, st28));
+        AssertTrue(rawRes28.ok, "STAGE28_CAMERA_RAW_PRO run ok: " + rawRes28.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc28, st28, rawRes28.ops) == 3, "AI Stage 28 applied 3 ops");
+        nint rawBuf28 = NativeMemory.Alloc(64 * 64 * 4);
+        doc28.CompositeToBuffer(rawBuf28);
+        int rawSh28 = doc28.ReadCompositePixel(8, 32, rawBuf28);
+        int rawHi28 = doc28.ReadCompositePixel(54, 32, rawBuf28);
+        AssertTrue((rawSh28 & 0xFF) > ((rawSh28 >> 16) & 0xFF) + 8
+                && ((rawHi28 >> 16) & 0xFF) > (rawHi28 & 0xFF) + 15,
+            "AI Stage 28 Dehaze + Split Toning produced cool shadows and warm highlights");
+        NativeMemory.Free(rawBuf28);
+        doc28.Dispose();
+
+        // Stage 29 AI refine_selection_edge + black_white_mix + photo_filter end-to-end check
+        PsTileDocument doc29 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFFDC1414), 64, 8);
+        PsEditorState st29 = new PsEditorState();
+        doc29.SelectRect(16, 16, 32, 32);
+        st29.hasSelection = true; st29.selX = 16; st29.selY = 16; st29.selW = 32; st29.selH = 32;
+        PsAiRunResult proRes29 = await PsAiService.RunPromptAsync(cfg, "STAGE29_SELECT_MASK_COLOR_PRO", PsAiService.BuildSystemPrompt(doc29, st29));
+        AssertTrue(proRes29.ok, "STAGE29_SELECT_MASK_COLOR_PRO run ok: " + proRes29.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc29, st29, proRes29.ops) == 3, "AI Stage 29 applied 3 ops");
+        AssertTrue(st29.hasSelection && st29.selW > 32, "AI Stage 29 refined & expanded selection bounds");
+        nint proBuf29 = NativeMemory.Alloc(64 * 64 * 4);
+        doc29.CompositeToBuffer(proBuf29);
+        int proIn29 = doc29.ReadCompositePixel(32, 32, proBuf29);
+        int proOut29 = doc29.ReadCompositePixel(4, 4, proBuf29);
+        AssertTrue(((proIn29 >> 16) & 0xFF) > (proIn29 & 0xFF) + 40 && ((proOut29 >> 16) & 0xFF) > 200 && (proOut29 & 0xFF) < 30,
+            "AI Stage 29 applied B&W mix + warm Photo Filter strictly inside refined selection");
+        NativeMemory.Free(proBuf29);
+        doc29.Dispose();
+
+        // Stage 30 AI channel_mixer + equalize_histogram + median_denoise end-to-end check
+        PsTileDocument doc30 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF205090), 64, 8);
+        PsEditorState st30 = new PsEditorState();
+        doc30.SelectRect(0, 0, 32, 64);
+        doc30.FillSelectionOrLayer(unchecked((int)0xFF285898), "半区30");
+        doc30.SelectRect(32, 32, 1, 1);
+        doc30.FillSelectionOrLayer(unchecked((int)0xFFFFFFFF), "噪点30");
+        doc30.ClearSelection();
+        PsAiRunResult proRes30 = await PsAiService.RunPromptAsync(cfg, "STAGE30_CHANNEL_DENOISE", PsAiService.BuildSystemPrompt(doc30, st30));
+        AssertTrue(proRes30.ok, "STAGE30_CHANNEL_DENOISE run ok: " + proRes30.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc30, st30, proRes30.ops) == 3, "AI Stage 30 applied 3 ops");
+        nint proBuf30 = NativeMemory.Alloc(64 * 64 * 4);
+        doc30.CompositeToBuffer(proBuf30);
+        int left30 = doc30.ReadCompositePixel(8, 32, proBuf30);
+        int right30 = doc30.ReadCompositePixel(48, 32, proBuf30);
+        int spike30 = doc30.ReadCompositePixel(32, 32, proBuf30);
+        AssertTrue(((left30 >> 16) & 0xFF) > (left30 & 0xFF) + 50
+                && ((left30 >> 16) & 0xFF) > ((right30 >> 16) & 0xFF) + 40
+                && ((spike30 >> 16) & 0xFF) < 230,
+            "AI Stage 30 swapped R/B channels, equalized contrast, and removed impulse noise");
+        NativeMemory.Free(proBuf30);
+        doc30.Dispose();
+
+        // Stage 31 AI exposure_adjust + gradient_map + perspective_transform + color blend end-to-end check
+        PsTileDocument doc31 = PsDocumentIo.NewBlankDocument(64, 64, unchecked((int)0xFF808080), 64, 8);
+        doc31.AddLayer("前景层31");
+        doc31.FillSelectionOrLayer(unchecked((int)0xFF707070), "中灰层31");
+        PsEditorState st31 = new PsEditorState();
+        PsAiRunResult proRes31 = await PsAiService.RunPromptAsync(cfg, "STAGE31_PRO_COMPOSITE_TRANSFORM", PsAiService.BuildSystemPrompt(doc31, st31));
+        AssertTrue(proRes31.ok, "STAGE31_PRO_COMPOSITE_TRANSFORM run ok: " + proRes31.errorText);
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc31, st31, proRes31.ops) == 4, "AI Stage 31 applied 4 ops");
+        AssertTrue(doc31.layers[0].blendMode == PsBlendMode.Color(), "AI Stage 31 set Color blend mode");
+        nint proBuf31 = NativeMemory.Alloc(64 * 64 * 4);
+        doc31.CompositeToBuffer(proBuf31);
+        int corner31 = doc31.ReadCompositePixel(4, 4, proBuf31);
+        int center31 = doc31.ReadCompositePixel(32, 32, proBuf31);
+        AssertTrue(((corner31 >> 16) & 0xFF) == 128 && (corner31 & 0xFF) == 128
+                && ((center31 >> 16) & 0xFF) > ((center31 >> 8) & 0xFF) + 20,
+            "AI Stage 31 applied trapezoid perspective + gradient map + Color blend over gray base");
+        NativeMemory.Free(proBuf31);
+        doc31.Dispose();
+
+        // 7j. Verify Stage 32 complete 27 blend modes + Blend If + FX v2 AI pipeline
+        PsTileDocument doc32 = new PsTileDocument(64, 64, 64, 8);
+        doc32.FillSelectionOrLayer(unchecked((int)0xFF202020), "底图32");
+        doc32.AddLayer("霓虹块32");
+        doc32.SelectRect(20, 20, 24, 24);
+        doc32.FillSelectionOrLayer(unchecked((int)0xFFDC2020), "红心32");
+        doc32.ClearSelection();
+        PsEditorState st32 = new PsEditorState();
+        PsAiRunResult r32 = await PsAiService.RunPromptAsync(cfg, "STAGE32_COMPLETE_BLENDS_FX_V2", PsAiService.BuildSystemPrompt(doc32, st32));
+        AssertTrue(r32.ok && r32.ops.Count == 3, "Stage 32 AI returned 3 ops (style + blend_if + fx_extra)");
+        int app32 = PsAiService.ApplyOpsToDocument(doc32, st32, r32.ops);
+        AssertTrue(app32 == 3, "Stage 32 AI applied all 3 ops");
+        AssertTrue(doc32.layers[0].blendMode == PsBlendMode.VividLight()
+                && doc32.layers[0].fillOpacity == 0
+                && doc32.layers[0].blendIfSrcLo == 20
+                && doc32.layers[0].fxGlowEnabled,
+            "AI Stage 32 set VividLight + Fill=0% + BlendIf + OuterGlow");
+        nint proBuf32 = NativeMemory.Alloc(64 * 64 * 4);
+        doc32.CompositeToBuffer(proBuf32);
+        int center32 = doc32.ReadCompositePixel(32, 32, proBuf32);
+        int halo32 = doc32.ReadCompositePixel(17, 32, proBuf32);
+        AssertTrue(((center32 >> 16) & 0xFF) == 0x20 && ((halo32 >> 16) & 0xFF) > 0x35,
+            "AI Stage 32 Fill=0% hides red interior while OuterGlow halo renders on canvas");
+        NativeMemory.Free(proBuf32);
+        doc32.Dispose();
+
+        // 7k. Verify Stage 33 Layer Groups + Live Editable Text + 11 Adjustment Layers AI pipeline
+        PsTileDocument doc33 = new PsTileDocument(64, 64, 64, 12);
+        doc33.FillSelectionOrLayer(unchecked((int)0xFF404040), "底图33");
+        PsEditorState st33 = new PsEditorState();
+        PsAiRunResult r33 = await PsAiService.RunPromptAsync(cfg, "STAGE33_GROUPS_TEXT_ADJ11", PsAiService.BuildSystemPrompt(doc33, st33));
+        AssertTrue(r33.ok && r33.ops.Count == 4, "Stage 33 AI returned 4 ops (add_text + update_text + adj_exposure + group)");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc33, st33, r33.ops) == 4, "Stage 33 AI applied all 4 ops");
+        AssertTrue(doc33.layers.Count == 5 && doc33.layers[0].IsGroupStart() && doc33.layers[1].adjKind == PsAdjKind.Exposure()
+                && doc33.layers[2].IsText() && doc33.layers[2].textContent == "OK",
+            "AI Stage 33 created Pass-Through group containing Exposure adj + live updated text 'OK'");
+        nint proBuf33 = NativeMemory.Alloc(64 * 64 * 4);
+        doc33.CompositeToBuffer(proBuf33);
+        int bgExp33 = (doc33.ReadCompositePixel(56, 56, proBuf33) >> 16) & 0xFF;
+        AssertTrue(bgExp33 == 128, "AI Stage 33 Pass-Through Exposure +1EV brightened base 64->128");
+        NativeMemory.Free(proBuf33);
+        doc33.Dispose();
+
+        // 7l. Verify Stage 34 3D LUT + Selective Color + Clarity/Texture + 8-band HSL AI pipeline
+        PsTileDocument doc34 = new PsTileDocument(64, 64, 64, 12);
+        doc34.FillSelectionOrLayer(unchecked((int)0xFF2828DC), "纯蓝底34");
+        PsEditorState st34 = new PsEditorState();
+        PsAiRunResult r34 = await PsAiService.RunPromptAsync(cfg, "STAGE34_COLOR_GRADING_PRO", PsAiService.BuildSystemPrompt(doc34, st34));
+        AssertTrue(r34.ok && r34.ops.Count == 4, "Stage 34 AI returned 4 color grading ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc34, st34, r34.ops) == 4, "Stage 34 AI applied all 4 ops");
+        nint proBuf34 = NativeMemory.Alloc(64 * 64 * 4);
+        doc34.CompositeToBuffer(proBuf34);
+        int graded34 = doc34.ReadCompositePixel(32, 32, proBuf34);
+        AssertTrue(Math.Abs(((graded34 >> 16) & 0xFF) - (graded34 & 0xFF)) < 35,
+            "AI Stage 34 3D LUT + 8-Band Blue desaturation neutralized blue base");
+        NativeMemory.Free(proBuf34);
+        doc34.Dispose();
+
+        // 7m. Verify Stage 35 Channels + Saved Paths + Decontaminate + Sponge + Freq-Heal AI pipeline
+        PsTileDocument doc35 = new PsTileDocument(64, 64, 64, 12);
+        doc35.FillSelectionOrLayer(unchecked((int)0xFFDC2828), "红底35");
+        PsEditorState st35 = new PsEditorState();
+        PsAiRunResult r35 = await PsAiService.RunPromptAsync(cfg, "STAGE35_CHANNELS_PATHS_RETOUCH", PsAiService.BuildSystemPrompt(doc35, st35));
+        AssertTrue(r35.ok && r35.ops.Count == 7, "Stage 35 AI returned 7 channel/path/retouch ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc35, st35, r35.ops) == 7, "Stage 35 AI applied all 7 ops");
+        AssertTrue(doc35.savedPaths.Count == 1 && doc35.alphaChannels.Count == 1 && doc35.hasSelection,
+            "AI Stage 35 saved path, stored Alpha channel, and reloaded selection");
+        doc35.Dispose();
+
+        // 7n. Verify Stage 36 Guides + Snapshots AI pipeline + Actions Macro JSON/Batch engine
+        PsTileDocument doc36 = new PsTileDocument(64, 64, 64, 12);
+        doc36.FillSelectionOrLayer(unchecked((int)0xFF2050DC), "蓝底36");
+        PsEditorState st36 = new PsEditorState();
+        PsAiRunResult r36 = await PsAiService.RunPromptAsync(cfg, "STAGE36_WORKFLOW_PRO", PsAiService.BuildSystemPrompt(doc36, st36));
+        AssertTrue(r36.ok && r36.ops.Count == 4, "Stage 36 AI returned 4 workflow ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc36, st36, r36.ops) == 4, "Stage 36 AI applied all 4 ops");
+        AssertTrue(doc36.guides.Count == 1 && doc36.guides[0].posPx == 32 && doc36.namedSnapshots.Count == 1,
+            "AI Stage 36 created guide and snapshot and restored pre-invert state");
+        nint proBuf36 = NativeMemory.Alloc(64 * 64 * 4);
+        doc36.CompositeToBuffer(proBuf36);
+        AssertTrue((doc36.ReadCompositePixel(32, 32, proBuf36) & 0xFF) > 200, "Snapshot restore reverted AI invert cleanly");
+
+        // Actions Macro Engine: Preset -> JSON round-trip -> BatchPlay across 2 documents
+        PsActionMacro origMacro = PsActionMacro.PresetTealOrangeRetouch();
+        string macroJson = origMacro.ToJson();
+        PsActionMacro loadedMacro = PsActionMacro.FromJson(macroJson);
+        AssertTrue(loadedMacro != null && loadedMacro.name == origMacro.name && loadedMacro.steps.Count == 3,
+            "PsActionMacro JSON export/import preserves name and all steps");
+        PsTileDocument batchDoc2 = new PsTileDocument(64, 64, 64, 8);
+        batchDoc2.FillSelectionOrLayer(unchecked((int)0xFF808080), "灰底Batch");
+        List<PsTileDocument> batchDocs = new List<PsTileDocument>();
+        batchDocs.Add(doc36);
+        batchDocs.Add(batchDoc2);
+        if (loadedMacro != null) {
+            AssertTrue(loadedMacro.BatchPlayDocuments(batchDocs, st36) == 6, "PsActionMacro.BatchPlayDocuments executes all 3 steps across 2 docs");
+        }
+        batchDoc2.Dispose();
+        NativeMemory.Free(proBuf36);
+        doc36.Dispose();
+
+        // 7o. Verify Stage 37 Smart Objects + Smart Filters AI pipeline
+        PsTileDocument doc37 = new PsTileDocument(64, 64, 64, 12);
+        doc37.FillSelectionOrLayer(unchecked((int)0xFF3060E0), "蓝底37");
+        PsEditorState st37 = new PsEditorState();
+        PsAiRunResult r37 = await PsAiService.RunPromptAsync(cfg, "STAGE37_SMART_OBJECTS", PsAiService.BuildSystemPrompt(doc37, st37));
+        AssertTrue(r37.ok && r37.ops.Count == 4, "Stage 37 AI returned 4 smart object ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc37, st37, r37.ops) == 4, "Stage 37 AI applied all 4 smart object ops");
+        PsTileLayer aiSoL = doc37.ActiveLayer();
+        AssertTrue(aiSoL != null && aiSoL.IsSmartObject() && aiSoL.smartScaleX == 100 && aiSoL.smartBlurRadius == 2 && aiSoL.smartClarity == 25,
+            "AI Stage 37 Smart Object & Smart Filters active and non-destructive");
+        doc37.Dispose();
+
+        // 7p. Verify Stage 38 Color Management + HDR Tone Mapping + CMYK Soft-Proofing AI pipeline
+        PsTileDocument doc38 = new PsTileDocument(64, 64, 64, 12);
+        doc38.FillSelectionOrLayer(unchecked((int)0xFF282828), "暗灰38");
+        PsEditorState st38 = new PsEditorState();
+        PsAiRunResult r38 = await PsAiService.RunPromptAsync(cfg, "STAGE38_COLOR_MANAGEMENT_HDR", PsAiService.BuildSystemPrompt(doc38, st38));
+        AssertTrue(r38.ok && r38.ops.Count == 3, "Stage 38 AI returned 3 color management/HDR ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc38, st38, r38.ops) == 3, "Stage 38 AI applied all 3 ops");
+        doc38.Dispose();
+
+        // 7q. Verify Stage 39 TrueType CJK Text Layer + Real Disk Folder Batch Action Processor
+        string inDir39 = "_scratch/s39_batch_in";
+        string outDir39 = "_scratch/s39_batch_out";
+        Directory.CreateDirectory(inDir39);
+        Directory.CreateDirectory(outDir39);
+        PsTileDocument seedA = new PsTileDocument(32, 32, 64, 4);
+        seedA.FillSelectionOrLayer(unchecked((int)0xFF607080), "种子A");
+        AssertTrue(PsDocumentIo.ExportComposite(seedA, inDir39 + "/a.png", 95), "Export seed a.png");
+        seedA.Dispose();
+        PsTileDocument seedB = new PsTileDocument(32, 32, 64, 4);
+        seedB.FillSelectionOrLayer(unchecked((int)0xFF409060), "种子B");
+        AssertTrue(PsDocumentIo.ExportComposite(seedB, inDir39 + "/b.png", 95), "Export seed b.png");
+        seedB.Dispose();
+
+        PsTileDocument doc39 = new PsTileDocument(160, 64, 128, 12);
+        PsEditorState st39 = new PsEditorState();
+        PsAiRunResult r39 = await PsAiService.RunPromptAsync(cfg, "STAGE39_TRUETYPE_AND_BATCH_FOLDER", PsAiService.BuildSystemPrompt(doc39, st39));
+        AssertTrue(r39.ok && r39.ops.Count == 2, "Stage 39 AI returned 2 ops (TrueType text + batch folder)");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc39, st39, r39.ops) == 2, "Stage 39 AI applied TrueType text + disk folder batch");
+        PsTileLayer aiTxt39 = doc39.ActiveLayer();
+        AssertTrue(aiTxt39 != null && aiTxt39.IsText() && aiTxt39.textItalic && aiTxt39.textFontFamily == "Microsoft YaHei UI",
+            "Stage 39 AI created TrueType italic CJK text layer");
+        AssertTrue(File.Exists(outDir39 + "/a.png") && File.Exists(outDir39 + "/b.png"),
+            "Stage 39 disk folder batch exported both a.png and b.png");
+        PsTileDocument checkA = PsDocumentIo.ImportImageAsDocument(outDir39 + "/a.png", 64, 4);
+        AssertTrue(checkA != null && checkA.width == 32 && checkA.height == 32, "Re-imported batch output a.png cleanly");
+        if (checkA != null) {
+            nint chkBuf = NativeMemory.Alloc(32 * 32 * 4);
+            checkA.CompositeToBuffer(chkBuf);
+            int pOut = checkA.ReadCompositePixel(16, 16, chkBuf);
+            AssertTrue(pOut != unchecked((int)0xFF607080), "Teal-Orange batch macro visibly graded output a.png");
+            NativeMemory.Free(chkBuf);
+            checkA.Dispose();
+        }
+        File.Delete(inDir39 + "/a.png");
+        File.Delete(inDir39 + "/b.png");
+        File.Delete(outDir39 + "/a.png");
+        File.Delete(outDir39 + "/b.png");
+        doc39.Dispose();
+
+        // 7r. Verify Stage 40 Camera Raw Optical Lens Correction + YCbCr Denoise AI pipeline
+        PsTileDocument doc40 = new PsTileDocument(64, 64, 64, 12);
+        doc40.FillSelectionOrLayer(unchecked((int)0xFF646464), "中性灰40");
+        PsEditorState st40 = new PsEditorState();
+        PsAiRunResult r40 = await PsAiService.RunPromptAsync(cfg, "STAGE40_OPTICS_DENOISE", PsAiService.BuildSystemPrompt(doc40, st40));
+        AssertTrue(r40.ok && r40.ops.Count == 2, "Stage 40 AI returned 2 optics/denoise ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc40, st40, r40.ops) == 2, "Stage 40 AI applied both optics/denoise ops");
+        doc40.Dispose();
+
+        // 7s. Verify Stage 41 Text Warp + Layer FX v3 AI pipeline
+        PsTileDocument doc41 = new PsTileDocument(160, 96, 128, 12);
+        PsEditorState st41 = new PsEditorState();
+        PsAiRunResult r41 = await PsAiService.RunPromptAsync(cfg, "STAGE41_TEXT_WARP_AND_FX_V3", PsAiService.BuildSystemPrompt(doc41, st41));
+        AssertTrue(r41.ok && r41.ops.Count == 3, "Stage 41 AI returned 3 text warp / FX v3 ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc41, st41, r41.ops) == 3, "Stage 41 AI applied all 3 ops");
+        PsTileLayer aiL41 = doc41.ActiveLayer();
+        AssertTrue(aiL41 != null && aiL41.IsText() && aiL41.textWarpStyle == 1 && aiL41.textWarpBend == 65
+                && aiL41.fxBevelEnabled && aiL41.fxGradOverlayEnabled,
+            "Stage 41 AI created warped text layer with Bevel & Emboss + Gradient Overlay");
+        doc41.Dispose();
+
+        // 7t. Verify Stage 42 Mesh Warp + Mertens Exposure Fusion + Focus Stacking AI pipeline
+        PsTileDocument doc42 = new PsTileDocument(64, 64, 64, 12);
+        doc42.FillSelectionOrLayer(unchecked((int)0xFF303030), "底曝光42");
+        doc42.AddLayer("顶曝光42");
+        doc42.FillSelectionOrLayer(unchecked((int)0xFF90A0B0), "亮曝光42");
+        PsEditorState st42 = new PsEditorState();
+        PsAiRunResult r42 = await PsAiService.RunPromptAsync(cfg, "STAGE42_MESH_WARP_AND_FUSION", PsAiService.BuildSystemPrompt(doc42, st42));
+        AssertTrue(r42.ok && r42.ops.Count == 3, "Stage 42 AI returned 3 mesh warp/fusion/focus ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc42, st42, r42.ops) == 3, "Stage 42 AI applied all 3 ops");
+        AssertTrue(doc42.layers.Count == 4, "Exposure Fusion + Focus Stack produced 2 new fused layers");
+        doc42.Dispose();
+
+        // 7u. Verify Stage 43 Multi-turn Conversation (sliding window + pinned system prompt) + Cancel + Outpaint/Dither tools
+        PsAiConversation conv43 = new PsAiConversation(4);
+        PsTileDocument doc43 = new PsTileDocument(64, 64, 64, 12);
+        doc43.FillSelectionOrLayer(unchecked((int)0xFF808080), "中灰底43");
+        PsEditorState st43 = new PsEditorState();
+        PsAiRunResult r43a = await PsAiService.RunPromptWithHistoryAsync(
+            cfg, conv43, "STAGE43_TURN1_SEED 设定赛博蓝调", PsAiService.BuildSystemPrompt(doc43, st43), null);
+        AssertTrue(r43a.ok && conv43.Count() == 2, "Stage 43 Turn 1 succeeded and stored 2 history entries");
+        PsAiRunResult r43b = await PsAiService.RunPromptWithHistoryAsync(
+            cfg, conv43, "STAGE43_TURN2_FOLLOWUP 按刚才风格扩图并+1EV", PsAiService.BuildSystemPrompt(doc43, st43), null);
+        AssertTrue(r43b.ok && r43b.ops.Count == 2 && conv43.Count() == 4,
+            "Stage 43 Turn 2 carried Turn 1 history and returned 2 ops");
+        AssertTrue(PsAiService.ApplyOpsToDocument(doc43, st43, r43b.ops) == 2,
+            "Stage 43 applied prepare_outpaint + tonal_adjust_dithered");
+        AssertTrue(doc43.width == 96 && doc43.height == 80 && doc43.hasSelection,
+            "Stage 43 prepare_outpaint expanded canvas to 96x80 with border selection");
+
+        // Sliding window trims old turns while keeping System Prompt pinned at index 0
+        conv43.AddUser("u3");
+        conv43.AddAssistant("a3");
+        AssertTrue(conv43.Count() == 4, "Sliding window bounded conversation to maxTurns=4");
+        var built43 = conv43.BuildMessages("PINNED_SYS", "now");
+        AssertTrue(built43.Count == 6 && built43[0].content == "PINNED_SYS",
+            "System prompt remains pinned at index 0 after sliding window trim");
+
+        // Pre-cancelled token aborts without network request
+        PsCancelToken tok43 = new PsCancelToken();
+        tok43.Cancel();
+        PsAiRunResult r43c = await PsAiService.RunPromptWithHistoryAsync(
+            cfg, conv43, "should cancel", "sys", tok43);
+        AssertTrue(!r43c.ok && r43c.cancelled, "Cancelled PsCancelToken aborts agent run immediately");
+        conv43.Clear();
+        AssertTrue(conv43.Count() == 0, "Conversation Clear() empties history");
+        doc43.Dispose();
+
+        // 8. Verify local custom endpoint (no key required)
         cfg.aiMode = "custom";
         cfg.custom.chatEndpoint = baseUrl;
         cfg.custom.chatApiKey = "";
