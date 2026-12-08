@@ -1967,6 +1967,48 @@ class TileEngineTests {
         NativeMemory.Free(variantComposite);
         variantDoc.Dispose();
 
+        // 32. 治理回归：几何操作可撤销 + 元数据同步 + 图层组整体移动/复制/删除 + 橡皮擦稀疏瓦片回收
+        PsTileDocument govDoc = new PsTileDocument(80, 60, 32, 16);
+        govDoc.AddGuide(true, 20);
+        govDoc.AddGuide(false, 15);
+        List<int> pxs = new List<int>(); pxs.Add(10); pxs.Add(50);
+        List<int> pys = new List<int>(); pys.Add(12); pys.Add(40);
+        govDoc.SavePath("p1", pxs, pys, false);
+        AssertTrue(govDoc.CropDocument(8, 6, 48, 40), "gov crop ok");
+        AssertTrue(govDoc.width == 48 && govDoc.height == 40, "gov crop dims 48x40");
+        AssertTrue(govDoc.guides[0].posPx == 12 && govDoc.guides[1].posPx == 9, "gov crop shifts guides");
+        AssertTrue(govDoc.savedPaths[0].xs[0] == 2 && govDoc.savedPaths[0].ys[0] == 6, "gov crop shifts paths");
+        AssertTrue(govDoc.Undo(), "gov undo crop restores dims and metadata");
+        AssertTrue(govDoc.width == 80 && govDoc.height == 60, "gov undo crop restored 80x60");
+        AssertTrue(govDoc.guides[0].posPx == 20 && govDoc.guides[1].posPx == 15, "gov undo crop restored guides");
+        AssertTrue(govDoc.RotateDocument90CW(), "gov rotate 90 CW ok");
+        AssertTrue(govDoc.width == 60 && govDoc.height == 80, "gov rotated 60x80");
+        AssertTrue(govDoc.Undo(), "gov undo rotate restores 80x60");
+        AssertTrue(govDoc.width == 80 && govDoc.height == 60, "gov undo rotate dims ok");
+        AssertTrue(govDoc.ResizeDocument(120, 90), "gov resize 120x90 ok");
+        AssertTrue(govDoc.Undo() && govDoc.width == 80 && govDoc.height == 60, "gov undo resize restores 80x60");
+
+        // 图层组整体复制 / 下移 / 删除（永不产生孤立 GroupStart/GroupEnd 标记）
+        int grpIdx = govDoc.AddLayerGroup("测试组", false);
+        AssertTrue(grpIdx >= 0 && govDoc.FindMatchingGroupEnd(grpIdx) == grpIdx + 1, "group start/end balanced");
+        govDoc.activeLayerIndex = grpIdx;
+        AssertTrue(govDoc.MoveLayerDown(), "move group down as atomic span");
+        AssertTrue(govDoc.FindMatchingGroupEnd(govDoc.activeLayerIndex) == govDoc.activeLayerIndex + 1, "group still balanced after move down");
+        AssertTrue(govDoc.DuplicateActiveLayer(), "duplicate group as atomic span");
+        AssertTrue(govDoc.FindMatchingGroupEnd(govDoc.activeLayerIndex) == govDoc.activeLayerIndex + 1, "duplicated group balanced");
+        int beforeDel = govDoc.layers.Count;
+        AssertTrue(govDoc.DeleteActiveLayer(), "delete group deletes whole span");
+        AssertTrue(govDoc.layers.Count == beforeDel - 2, "delete group removed both start and end markers");
+
+        // 橡皮擦擦空瓦片后稀疏回收为 null
+        govDoc.AddLayer("稀疏层");
+        govDoc.PaintBrushDab(10, 10, 4, 1000, unchecked((int)0xFFFF0000), 255, false);
+        PsTileLayer sparseL = govDoc.ActiveLayer();
+        AssertTrue(sparseL != null && sparseL.GetTile(0, 0) != null, "painted tile allocated");
+        govDoc.PaintBrushDab(10, 10, 24, 1000, 0, 255, true);
+        AssertTrue(sparseL != null && sparseL.GetTile(0, 0) == null, "fully erased tile reclaimed to null");
+        govDoc.Dispose();
+
         NativeMemory.Free(comp);
         doc.Dispose();
         Console.WriteLine("All ZanPS COW TileEngine tests passed with zero leaks.");

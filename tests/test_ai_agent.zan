@@ -432,6 +432,7 @@ class AiAgentTests {
         int histBefore = doc.history.Count;
 
         string sysPrompt = PsAiService.BuildSystemPrompt(doc, st);
+        AssertTrue(sysPrompt.Contains("当前图层栈") && sysPrompt.Contains("[0]"), "system prompt includes structured layer stack");
         PsAiRunResult aiRes = await PsAiService.RunPromptAsync(cfg, "帮我新建一个柔和暖色润色图层", sysPrompt);
         AssertTrue(aiRes.ok, "ToolAgent run ok: " + aiRes.errorText);
         AssertTrue(AiAgentTests.lastAuthHeader.Contains("tok_official_999"), "Bearer token sent");
@@ -447,14 +448,12 @@ class AiAgentTests {
         if (active == null) { return; }
         AssertTrue(active.blendMode == PsBlendMode.SoftLight(), "SoftLight blend applied");
         AssertTrue(active.opacity == 75, "opacity 75 applied");
-        AssertTrue(doc.history.Count == histBefore + 3, "all 3 AI steps recorded in HistoryStack");
+        AssertTrue(doc.history.Count == histBefore + 1, "multi-step AI batch collapsed into 1 atomic HistoryStack entry");
         AssertTrue(doc.history[doc.history.Count - 1].isAi, "history step marked isAi=true");
 
-        // 4. Verify Undo works cleanly after AI ops
-        AssertTrue(doc.Undo(), "undo AI color adjust");
-        AssertTrue(doc.Undo(), "undo AI layer style");
-        AssertTrue(doc.Undo(), "undo AI add layer");
-        AssertTrue(doc.layers.Count == 2, "layer count restored after undo");
+        // 4. Verify single atomic Undo reverts entire 3-op AI batch cleanly
+        AssertTrue(doc.Undo(), "single atomic undo reverts entire AI batch");
+        AssertTrue(doc.layers.Count == 2, "layer count restored after atomic undo");
 
         // 5. Verify newly added AI tools (HSL, USM, Levels, Invert, Desaturate, Layer Mask)
         List<PsAiOp> extraOps = new List<PsAiOp>();
@@ -986,6 +985,11 @@ class AiAgentTests {
         cfg.custom.chatModel = "local-ollama";
         AssertTrue(PsAiService.IsChatConfigured(cfg), "local custom endpoint allowed without key");
         AssertTrue(cfg.ActiveStatusLabel().Contains("(本地)"), "local status label shown");
+
+        // 8b. Verify BatchProcessFolder blocks path traversal and system roots
+        PsActionMacro safeMacro = PsActionMacro.PresetByName("bw_dramatic");
+        AssertTrue(safeMacro.BatchProcessFolder("../escape", "./out", ".png", 90) == 0, "batch folder blocks .. traversal");
+        AssertTrue(safeMacro.BatchProcessFolder("C:\\Windows", "./out", ".png", 90) == 0, "batch folder blocks system root");
 
         doc.Dispose();
         server.Stop();

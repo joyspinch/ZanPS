@@ -338,12 +338,16 @@ public partial class PsAiPlanner {
         string inDir = GetStr(args, "input_dir", "");
         string outDir = GetStr(args, "output_dir", "");
         string fmt = GetStr(args, "format", ".png");
+        string preset = GetStr(args, "preset", "teal_orange").Trim().ToLower();
         int qual = Clamp(GetInt(args, "quality", 92), 60, 100);
         PsAiOp op = new PsAiOp("batch_process_folder");
         op.strArg = inDir;
         op.strArg2 = outDir;
         op.intArg1 = qual;
         op.intArg2 = (fmt == ".jpg" || fmt == ".jpeg") ? 1 : (fmt == ".zps" ? 2 : 0);
+        op.intArg3 = (preset == "bw_dramatic" || preset == "bw") ? 1
+            : ((preset == "warm_film" || preset == "film") ? 2
+            : ((preset == "clean_sharpen" || preset == "sharpen") ? 3 : 0));
         this.ops.Add(op);
         this.notes.Add("文件夹批处理导出: " + inDir + " -> " + outDir);
         return "{\"ok\":true}";

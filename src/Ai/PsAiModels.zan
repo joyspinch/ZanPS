@@ -196,11 +196,30 @@ public class PsActionMacro {
         return low == ".png" || low == ".jpg" || low == ".jpeg" || low == ".bmp" || low == ".tga" || low == ".psd" || low == ".zps";
     }
 
+    static bool IsSafeBatchPath(string dirPath) {
+        if (dirPath == null) { return false; }
+        string trimmed = dirPath.Trim();
+        if (trimmed == "" || trimmed.Contains("..")) { return false; }
+        string full = "";
+        try { full = Path.GetFullPath(trimmed); } catch (Exception ex) { return false; }
+        if (full == null || full == "") { return false; }
+        string low = full.Replace("\\", "/").ToLower();
+        while (low.Length > 1 && low.EndsWith("/")) { low = low.Substring(0, low.Length - 1); }
+        if (low == "/" || low.Length <= 2 || low == "/etc" || low == "/usr" || low == "/bin" || low == "/system") {
+            return false;
+        }
+        if (low.Length == 2 && low.EndsWith(":")) { return false; }
+        if (low == "c:/windows" || low.StartsWith("c:/windows/") || low == "c:/program files" || low == "c:/program files (x86)") {
+            return false;
+        }
+        return true;
+    }
+
     // 真实磁盘文件夹批处理：扫描 inputDir 下所有图片，逐张加载 -> 回放本动作宏 -> 导出到 outputDir -> 严格释放文档内存。
     public int BatchProcessFolder(string inputDir, string outputDir, string outExt, int quality) {
-        if (inputDir == null || inputDir == "" || outputDir == null || outputDir == "") { return 0; }
-        if (!Directory.Exists(inputDir)) { return 0; }
-        if (!Directory.Exists(outputDir)) { Directory.CreateDirectory(outputDir); }
+        if (!PsActionMacro.IsSafeBatchPath(inputDir) || !PsActionMacro.IsSafeBatchPath(outputDir)) { return 0; }
+        if (!Directory.ExistsOnDisk(inputDir)) { return 0; }
+        if (!Directory.ExistsOnDisk(outputDir)) { Directory.CreateDirectory(outputDir); }
         string ext = (outExt != null && outExt != "") ? outExt : ".png";
         if (!ext.StartsWith(".")) { ext = "." + ext; }
         int q = quality > 0 ? Math.Max(60, Math.Min(100, quality)) : 92;
@@ -296,6 +315,33 @@ public class PsActionMacro {
             }
         }
         return m;
+    }
+
+    public static PsActionMacro PresetByName(string presetName) {
+        string low = presetName != null ? presetName.Trim().ToLower() : "";
+        if (low == "bw_dramatic" || low == "bw") {
+            PsActionMacro m = new PsActionMacro("戏剧黑白精修");
+            PsAiOp s1 = new PsAiOp("black_white_mix"); s1.intArg1 = 60; s1.intArg2 = 70; s1.intArg3 = 40; s1.intArg4 = 10; s1.intArg5 = -25; s1.intArg6 = 60;
+            PsAiOp s2 = new PsAiOp("clarity_texture"); s2.intArg1 = 35; s2.intArg2 = 20;
+            PsAiOp s3 = new PsAiOp("vignette"); s3.intArg1 = 45; s3.intArg2 = 40;
+            m.RecordStep(s1); m.RecordStep(s2); m.RecordStep(s3);
+            return m;
+        }
+        if (low == "warm_film" || low == "film") {
+            PsActionMacro m = new PsActionMacro("暖调胶片精修");
+            PsAiOp s1 = new PsAiOp("photo_filter"); s1.intArg1 = unchecked((int)0xFFEC8A00); s1.intArg2 = 25; s1.intArg3 = 1;
+            PsAiOp s2 = new PsAiOp("vignette"); s2.intArg1 = 25; s2.intArg2 = 50;
+            m.RecordStep(s1); m.RecordStep(s2);
+            return m;
+        }
+        if (low == "clean_sharpen" || low == "sharpen") {
+            PsActionMacro m = new PsActionMacro("通透清晰锐化");
+            PsAiOp s1 = new PsAiOp("auto_levels");
+            PsAiOp s2 = new PsAiOp("unsharp_mask"); s2.intArg1 = 2; s2.intArg2 = 85; s2.intArg3 = 2;
+            m.RecordStep(s1); m.RecordStep(s2);
+            return m;
+        }
+        return PsActionMacro.PresetTealOrangeRetouch();
     }
 
     public static PsActionMacro PresetTealOrangeRetouch() {

@@ -72,6 +72,7 @@ public class PsSettingsModal {
         this.officialPasswordIn = new Input("官方账号密码");
         this.officialPasswordIn.password = true;
         this.officialTokenIn = new Input("访问令牌 Token（登录成功自动填入）");
+        this.officialTokenIn.password = true;
         this.officialTokenIn.Text = this.config.official.accessToken;
         this.officialChatModelIn = new Input("官方对话模型");
         this.officialChatModelIn.Text = this.config.official.chatModel;
@@ -103,12 +104,14 @@ public class PsSettingsModal {
         this.customChatEndpointIn = new Input("Chat Endpoint (如 https://api.openai.com/v1)");
         this.customChatEndpointIn.Text = this.config.custom.chatEndpoint;
         this.customChatKeyIn = new Input("Chat API Key (sk-...，本地模型可留空)");
+        this.customChatKeyIn.password = true;
         this.customChatKeyIn.Text = this.config.custom.chatApiKey;
         this.customChatModelIn = new Input("Chat 模型名");
         this.customChatModelIn.Text = this.config.custom.chatModel;
         this.customImageEndpointIn = new Input("Image Endpoint");
         this.customImageEndpointIn.Text = this.config.custom.imageEndpoint;
         this.customImageKeyIn = new Input("Image API Key");
+        this.customImageKeyIn.password = true;
         this.customImageKeyIn.Text = this.config.custom.imageApiKey;
         this.customImageModelIn = new Input("Image 模型名");
         this.customImageModelIn.Text = this.config.custom.imageModel;
@@ -193,7 +196,14 @@ public class PsSettingsModal {
 
     async void LoginWorkerAsync(string endpoint, string email, string password) {
         App host = this.HostApp();
-        PsOfficialLoginResult res = await PsAiService.LoginOfficialAsync(endpoint, email, password);
+        PsOfficialLoginResult res = null;
+        try {
+            res = await PsAiService.LoginOfficialAsync(endpoint, email, password);
+        } catch (Exception ex) {
+            res = new PsOfficialLoginResult();
+            res.ok = false;
+            res.errorText = ex != null ? ex.Message : "官方登录后台异常";
+        }
         if (host != null) {
             host.Post(() => { this.ApplyOfficialLoginResult(res); }, "PsSettingsModal.Login");
         }
@@ -257,12 +267,18 @@ public class PsSettingsModal {
         }
         App host = this.HostApp();
         if (host != null) { host.RequestRedraw(); }
-        this.TestConnectionWorkerAsync();
+        PsAppConfig cfgSnap = this.config != null ? this.config.Clone() : new PsAppConfig();
+        this.TestConnectionWorkerAsync(cfgSnap);
     }
 
-    async void TestConnectionWorkerAsync() {
+    async void TestConnectionWorkerAsync(PsAppConfig cfgSnap) {
         App host = this.HostApp();
-        string result = await PsAiService.TestCustomConnectionAsync(this.config);
+        string result = "ERR:连接测试异常";
+        try {
+            result = await PsAiService.TestCustomConnectionAsync(cfgSnap);
+        } catch (Exception ex) {
+            result = "ERR:" + (ex != null ? ex.Message : "网络异常");
+        }
         if (host != null) {
             host.Post(() => { this.ApplyTestResult(result); }, "PsSettingsModal.TestConn");
         }

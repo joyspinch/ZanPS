@@ -380,12 +380,16 @@ public partial class PsTileDocument {
             if (sIdx < 0 || eIdx < sIdx) { return false; }
             string grpName = this.layers[sIdx].name;
             int count = eIdx - sIdx + 1;
+            List<PsTileLayer> copies = new List<PsTileLayer>();
             for (int k = 0; k < count; k = k + 1) {
                 PsTileLayer copy = this.layers[sIdx + k].CloneShallow();
                 copy.id = "layer-dup-" + Convert.ToString(this.layers.Count + 1 + k);
                 if (k == 0) { copy.name = grpName + " 拷贝"; }
                 else if (k == count - 1 && copy.IsGroupEnd()) { copy.name = "</" + grpName + " 拷贝>"; }
-                this.layers.Insert(sIdx + k, copy);
+                copies.Add(copy);
+            }
+            for (int k = 0; k < copies.Count; k = k + 1) {
+                this.layers.Insert(sIdx + k, copies[k]);
             }
             this.activeLayerIndex = sIdx;
             this.CommitHistory("复制图层组 " + grpName, false);
@@ -465,7 +469,21 @@ public partial class PsTileDocument {
         return true;
     }
 
+    public void SnapshotCurrentMetadataForUndo() {
+        if (this.historyIndex >= 0 && this.historyIndex < this.history.Count) {
+            this.history[this.historyIndex].CaptureMetadata(this.guides, this.savedPaths);
+        }
+    }
+
     public void CommitHistory(string actionName, bool isAi) {
+        this.CommitHistoryInternal(actionName, isAi, false);
+    }
+
+    public void CommitHistoryWithMeta(string actionName, bool isAi) {
+        this.CommitHistoryInternal(actionName, isAi, true);
+    }
+
+    void CommitHistoryInternal(string actionName, bool isAi, bool includeMeta) {
         // 截断 Redo 分支
         while (this.history.Count - 1 > this.historyIndex) {
             int last = this.history.Count - 1;
@@ -473,7 +491,7 @@ public partial class PsTileDocument {
             this.history.RemoveAt(last);
         }
         PsDocSnapshot snap = new PsDocSnapshot(actionName, isAi, this.activeLayerIndex, this.layers,
-            this.width, this.height, this.guides, this.savedPaths);
+            this.width, this.height, includeMeta ? this.guides : null, includeMeta ? this.savedPaths : null);
         this.history.Add(snap);
         if (this.history.Count > this.maxHistorySteps) {
             this.history[0].Dispose();

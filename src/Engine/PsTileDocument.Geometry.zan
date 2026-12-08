@@ -101,6 +101,7 @@ public partial class PsTileDocument {
             oldL.Dispose();
             this.layers[i] = newL;
         }
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -116,7 +117,7 @@ public partial class PsTileDocument {
                 }
             }
         }
-        this.CommitHistory("裁剪画布 " + Convert.ToString(nw) + "×" + Convert.ToString(nh), false);
+        this.CommitHistoryWithMeta("裁剪画布 " + Convert.ToString(nw) + "×" + Convert.ToString(nh), false);
         return true;
     }
 
@@ -345,6 +346,7 @@ public partial class PsTileDocument {
                 }
             }
         }
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -359,7 +361,7 @@ public partial class PsTileDocument {
                 }
             }
         }
-        this.CommitHistory("水平翻转画布", false);
+        this.CommitHistoryWithMeta("水平翻转画布", false);
         return true;
     }
 
@@ -456,6 +458,7 @@ public partial class PsTileDocument {
             oldL.Dispose();
             this.layers[i] = newL;
         }
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -478,7 +481,7 @@ public partial class PsTileDocument {
                 }
             }
         }
-        this.CommitHistory("顺时针旋转 90°", false);
+        this.CommitHistoryWithMeta("顺时针旋转 90°", false);
         return true;
     }
 
@@ -575,6 +578,7 @@ public partial class PsTileDocument {
             oldL.Dispose();
             this.layers[i] = newL;
         }
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -597,7 +601,7 @@ public partial class PsTileDocument {
                 }
             }
         }
-        this.CommitHistory("逆时针旋转 90°", false);
+        this.CommitHistoryWithMeta("逆时针旋转 90°", false);
         return true;
     }
 
@@ -654,6 +658,7 @@ public partial class PsTileDocument {
                 }
             }
         }
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -668,7 +673,7 @@ public partial class PsTileDocument {
                 }
             }
         }
-        this.CommitHistory("垂直翻转画布", false);
+        this.CommitHistoryWithMeta("垂直翻转画布", false);
         return true;
     }
 
@@ -789,6 +794,7 @@ public partial class PsTileDocument {
             oldL.Dispose();
             this.layers[i] = newL;
         }
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -806,7 +812,7 @@ public partial class PsTileDocument {
                 }
             }
         }
-        this.CommitHistory("图像大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
+        this.CommitHistoryWithMeta("图像大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
         return true;
     }
 
@@ -910,6 +916,7 @@ public partial class PsTileDocument {
             oldL.Dispose();
             this.layers[i] = newL;
         }
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -925,7 +932,7 @@ public partial class PsTileDocument {
                 }
             }
         }
-        this.CommitHistory("画布大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
+        this.CommitHistoryWithMeta("画布大小 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
         return true;
     }
 
@@ -1030,6 +1037,7 @@ public partial class PsTileDocument {
         }
 
         // 平移参考线与已保存矢量路径
+        this.SnapshotCurrentMetadataForUndo();
         if (this.guides != null) {
             for (int i = 0; i < this.guides.Count; i = i + 1) {
                 PsGuide g = this.guides[i];
@@ -1067,7 +1075,7 @@ public partial class PsTileDocument {
             this.hasSelection = true;
         }
 
-        this.CommitHistory("画布扩图准备 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
+        this.CommitHistoryWithMeta("画布扩图准备 " + Convert.ToString(newW) + "×" + Convert.ToString(newH), false);
         return true;
     }
 

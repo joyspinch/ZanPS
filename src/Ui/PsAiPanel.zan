@@ -292,7 +292,7 @@ public class PsAiPanel {
             this.canvas.doc.ApplyColorAdjustNamed(4, 8, 12, 26, "暖色调润色");
             this.canvas.CompositeRefresh();
             this.chatMsgs.Add(ChatMessage.Create("user", "暖色调润色"));
-            this.chatMsgs.Add(ChatMessage.Create("assistant", "已通过 zanps_core 像素内核对当前图层（及选区）应用暖色调润色，并记入 Undo 历史。"));
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "已通过纯 Zan 像素内核对当前图层（及选区）应用暖色调润色，并记入 Undo 历史。"));
             if (this.chatView != null) { this.chatView.Invalidate(); }
             if (this.onMutated != null) { this.onMutated(); }
             return;
@@ -311,6 +311,16 @@ public class PsAiPanel {
 
     void OnQuickExpand() {
         if (this.canvas == null || this.canvas.doc == null) { return; }
+        if (this.aiBusy) {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "AI 正在处理上一个任务，可点击「停止」中止或稍候..."));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            return;
+        }
+        if (!PsImageGenService.IsImageConfigured(this.config)) {
+            this.chatMsgs.Add(ChatMessage.Create("assistant", "尚未配置图像生成/重绘端点或登录官方账号，请点击「配置」完成设置后再使用 AI 扩图。"));
+            if (this.chatView != null) { this.chatView.Invalidate(); }
+            return;
+        }
         PsTileDocument doc = this.canvas.doc;
         int exW = Math.Max(32, doc.width * 15 / 100);
         int exH = Math.Max(32, doc.height * 15 / 100);
@@ -396,8 +406,15 @@ public class PsAiPanel {
         PsAppConfig cfgSnap, string actionKind, string prompt, PsImageEditPayload payload,
         int nVariants, PsCancelToken tok, PsTileDocument targetDoc, int pendingIdx) {
         App host = this.HostApp();
-        PsImageGenResult res = await PsImageGenService.RunImageActionAsync(
-            cfgSnap, actionKind, prompt, payload, nVariants, tok, false);
+        PsImageGenResult res = null;
+        try {
+            res = await PsImageGenService.RunImageActionAsync(
+                cfgSnap, actionKind, prompt, payload, nVariants, tok, false);
+        } catch (Exception ex) {
+            res = new PsImageGenResult();
+            res.ok = false;
+            res.errorText = ex != null ? ex.Message : "图像生成后台异常";
+        }
         if (host != null) {
             host.Post(() => { this.ApplyImageGenResult(res, targetDoc, pendingIdx); }, "PsAiPanel.ApplyImageGen");
         } else if (res != null) {
@@ -530,14 +547,29 @@ public class PsAiPanel {
     async void RunAiWorkerAsync(
         PsAppConfig cfgSnap, string prompt, string sysPrompt, PsCancelToken tok, PsTileDocument targetDoc, int pendingIdx) {
         App host = this.HostApp();
-        PsAiRunResult res = await PsAiService.RunPromptWithHistoryAsync(
-            cfgSnap, this.conversation, prompt, sysPrompt, tok);
+        PsAiConversation convSnap = new PsAiConversation(this.conversation != null ? this.conversation.maxTurns : 24);
+        if (this.conversation != null && this.conversation.turns != null) {
+            for (int i = 0; i < this.conversation.turns.Count; i = i + 1) {
+                PsAiChatTurn turn = this.conversation.turns[i];
+                if (turn.role == "assistant") { convSnap.AddAssistant(turn.content); }
+                else { convSnap.AddUser(turn.content); }
+            }
+        }
+        PsAiRunResult res = null;
+        try {
+            res = await PsAiService.RunPromptWithHistoryAsync(
+                cfgSnap, convSnap, prompt, sysPrompt, tok);
+        } catch (Exception ex) {
+            res = new PsAiRunResult();
+            res.ok = false;
+            res.errorText = ex != null ? ex.Message : "AI 规划后台异常";
+        }
         if (host != null) {
-            host.Post(() => { this.ApplyAiRunResult(res, targetDoc, pendingIdx); }, "PsAiPanel.ApplyAi");
+            host.Post(() => { this.ApplyAiRunResult(res, prompt, targetDoc, pendingIdx); }, "PsAiPanel.ApplyAi");
         }
     }
 
-    void ApplyAiRunResult(PsAiRunResult res, PsTileDocument targetDoc, int pendingIdx) {
+    void ApplyAiRunResult(PsAiRunResult res, string userPrompt, PsTileDocument targetDoc, int pendingIdx) {
         if (!this.alive) { return; }
         bool cancelled = this.activeCancel != null && this.activeCancel.IsCancelled();
         bool stateMatches = this.canvas != null && this.canvas.doc == targetDoc && !this.canvas.HasPendingEdit() && this.RequestStateMatches(targetDoc);
@@ -568,14 +600,20 @@ public class PsAiPanel {
                 this.canvas.CompositeRefresh();
             }
             string noteBlock = "";
-            if (res.toolNotes != null && res.toolNotes.Count > 0) {
-                noteBlock = "已执行 " + Convert.ToString(res.toolNotes.Count) + " 步修图：\n";
+            if (applied > 0 && res.toolNotes != null && res.toolNotes.Count > 0) {
+                noteBlock = "已执行 " + Convert.ToString(applied) + "/" + Convert.ToString(res.toolNotes.Count) + " 步修图：\n";
                 for (int i = 0; i < res.toolNotes.Count; i = i + 1) {
                     noteBlock = noteBlock + "• " + res.toolNotes[i] + "\n";
                 }
+            } else if (res.ops != null && res.ops.Count > 0 && applied == 0) {
+                noteBlock = "规划的 " + Convert.ToString(res.ops.Count) + " 步操作未满足前置条件（如缺少选区或目标图层不匹配），未修改画布。\n";
             }
             string reply = (res.replyText != null && res.replyText != "") ? res.replyText : "操作已完成并记入历史栈。";
             msgText = noteBlock + reply;
+            if (this.conversation != null) {
+                this.conversation.AddUser(userPrompt);
+                this.conversation.AddAssistant(reply);
+            }
         }
 
         if (this.chatMsgs != null) {

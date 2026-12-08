@@ -90,6 +90,12 @@ class ImageGenTests {
 
         if (req.method == "POST" && req.path == "/v1/images/generations") {
             ImageGenTests.genCalls = ImageGenTests.genCalls + 1;
+            if (ImageGenTests.genMode == "error_400") {
+                HttpResponse errResp = HttpResponse.Json("{\"error\":{\"message\":\"mock quota exceeded\"}}");
+                errResp.statusCode = 400;
+                errResp.statusText = "Bad Request";
+                return errResp;
+            }
             if (ImageGenTests.genMode == "data_uri") {
                 byte[] png = ImageGenTests.MakeSolidPng(64, 64, unchecked((int)0xFF38BDF8));
                 string b64 = Convert.ToBase64String(png);
@@ -155,6 +161,8 @@ class ImageGenTests {
         doc.SelectRect(64, 48, 64, 64);
         PsImageEditPayload payload = PsImageGenService.CaptureSelectionPayload(doc);
         AssertTrue(payload.hasMask, "selection mask captured");
+        AssertTrue(payload.boxX == 32 && payload.boxY == 16 && payload.boxW == 128 && payload.boxH == 128,
+            "inpainting capture includes 32px surrounding context padding");
         AssertTrue(payload.apiW == 512 && payload.apiH == 512, "selection mapped to 512x512");
         AssertTrue(payload.imagePng != null && payload.imagePng.Length > 20, "cropped composite PNG encoded");
         AssertTrue(payload.maskPng != null && payload.maskPng.Length > 20, "edit mask PNG encoded");
@@ -250,6 +258,15 @@ class ImageGenTests {
         AssertTrue(ImageGenTests.cdnCalls == 1, "cross_origin CDN fetched once");
         AssertTrue(ImageGenTests.lastCdnAuth == "", "cross-origin CDN must NOT receive Authorization header");
         cdnRes.Dispose();
+        // 2d. Non-2xx error body JSON message surfaced clearly
+        ImageGenTests.genMode = "error_400";
+        PsImageGenResult errRes = await PsImageGenService.RunImageActionAsync(
+            cfg, "gen_fill", "错误测试", fullPayload);
+        AssertTrue(!errRes.ok && errRes.errorText.Contains("mock quota exceeded"),
+            "non-2xx error surfaces JSON error.message: " + errRes.errorText);
+        errRes.Dispose();
+        ImageGenTests.genMode = "same_origin";
+
         doc.PasteGeneratedRegionAsNewLayer(
             urlRes.layerName, urlRes.historyTitle,
             urlRes.resultImage.Pixels, urlRes.resultImage.Width, urlRes.resultImage.Height,

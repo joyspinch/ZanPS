@@ -215,6 +215,24 @@ public class PsDocSnapshot {
         }
     }
 
+    public void CaptureMetadata(List<PsGuide> srcGuides, List<PsSavedPath> srcPaths) {
+        if (this.guides != null) { this.guides.Clear(); }
+        if (srcGuides != null) {
+            if (this.guides == null) { this.guides = new List<PsGuide>(); }
+            for (int i = 0; i < srcGuides.Count; i = i + 1) {
+                this.guides.Add(new PsGuide(srcGuides[i].isVertical, srcGuides[i].posPx));
+            }
+        }
+        if (this.savedPaths != null) { this.savedPaths.Clear(); }
+        if (srcPaths != null) {
+            if (this.savedPaths == null) { this.savedPaths = new List<PsSavedPath>(); }
+            for (int i = 0; i < srcPaths.Count; i = i + 1) {
+                PsSavedPath sp = srcPaths[i];
+                this.savedPaths.Add(new PsSavedPath(sp.name, sp.xs, sp.ys, sp.closed));
+            }
+        }
+    }
+
     public void Dispose() {
         if (this.layers != null) {
             for (int i = 0; i < this.layers.Count; i = i + 1) {

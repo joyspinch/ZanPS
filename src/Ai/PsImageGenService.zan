@@ -202,7 +202,8 @@ public class PsImageGenService {
         return sz;
     }
 
-    // 将任意选区包围盒等比信箱映射到标准 API 尺寸，并编码为快速 C11 PNG（用于 /images/edits）。
+    // 将任意选区包围盒按周围上下文边距（至少 32px 或 35% 选区尺寸）扩展并等比信箱映射到标准 API 尺寸，
+    // 编码为纯 Zan PNG（用于 /images/edits），使模型能观察选区外围光照与纹理上下文。
     public static PsImageEditPayload CaptureSelectionPayload(PsTileDocument doc) {
         PsImageEditPayload p = new PsImageEditPayload();
         if (doc == null || doc.width <= 0 || doc.height <= 0) { return p; }
@@ -215,10 +216,20 @@ public class PsImageGenService {
         if (doc.hasSelection && doc.selectionMask != 0) {
             var box = doc.SelectionBounds();
             if (box[2] > 0 && box[3] > 0) {
-                bx = box[0];
-                by = box[1];
-                bw = box[2];
-                bh = box[3];
+                int sx = box[0];
+                int sy = box[1];
+                int sw = box[2];
+                int sh = box[3];
+                int padX = Math.Max(32, sw * 35 / 100);
+                int padY = Math.Max(32, sh * 35 / 100);
+                int x0 = Math.Max(0, sx - padX);
+                int y0 = Math.Max(0, sy - padY);
+                int x1 = Math.Min(doc.width, sx + sw + padX);
+                int y1 = Math.Min(doc.height, sy + sh + padY);
+                bx = x0;
+                by = y0;
+                bw = Math.Max(1, x1 - x0);
+                bh = Math.Max(1, y1 - y0);
                 hasMask = true;
             }
         }
@@ -453,7 +464,7 @@ public class PsImageGenService {
         try {
             HttpResponse resp = null;
             if (useEdits && !legacyJsonEdits) {
-                string boundary = "----ZanPSBoundary7f9e3c2a";
+                string boundary = "----ZanPSBoundary" + Guid.New();
                 byte[] mpBody = PsImageGenService.BuildMultipartEditBody(
                     boundary, aiCfg.model, effectivePrompt, reqN, sizeStr, payload.imagePng, payload.maskPng);
                 http = PsImageGenService.CreateMultipartClient(ep, aiCfg.apiKey, boundary);
@@ -465,7 +476,9 @@ public class PsImageGenService {
                 w.WriteProperty("model", aiCfg.model);
                 w.WriteProperty("prompt", effectivePrompt);
                 w.WriteProperty("n", reqN);
-                w.WriteProperty("response_format", "b64_json");
+                if (PsImageGenService.SupportsResponseFormatField(aiCfg.model)) {
+                    w.WriteProperty("response_format", "b64_json");
+                }
                 w.WriteProperty("size", sizeStr);
                 if (useEdits) {
                     w.WriteProperty("image_b64", Convert.ToBase64String(payload.imagePng));
@@ -489,7 +502,10 @@ public class PsImageGenService {
             }
             if (resp == null || resp.statusCode < 200 || resp.statusCode >= 300) {
                 int sc = resp != null ? resp.statusCode : 0;
-                res.errorText = "生图接口返回 HTTP " + Convert.ToString(sc);
+                string detail = PsImageGenService.ExtractApiErrorMessage(resp);
+                res.errorText = detail != ""
+                    ? ("生图接口返回 HTTP " + Convert.ToString(sc) + ": " + detail)
+                    : ("生图接口返回 HTTP " + Convert.ToString(sc));
                 return res;
             }
 
@@ -570,6 +586,41 @@ public class PsImageGenService {
         }
     }
 
+    static bool SupportsResponseFormatField(string model) {
+        if (model == null) { return true; }
+        string low = model.Trim().ToLower();
+        return !low.StartsWith("gpt-image");
+    }
+
+    static string ExtractApiErrorMessage(HttpResponse resp) {
+        if (resp == null) { return ""; }
+        string body = resp.body;
+        if ((body == null || body == "") && resp.bodyBytes != null && resp.bodyBytesLen > 0) {
+            body = Encoding.GetString(resp.bodyBytes, 0, resp.bodyBytesLen);
+        }
+        if (body == null || body.Trim() == "") { return ""; }
+        string trimmed = body.Trim();
+        if (trimmed.StartsWith("{")) {
+            try {
+                JsonValue root = JsonValue.Parse(trimmed);
+                if (root != null && root.IsObject()) {
+                    JsonValue errObj = root.Get("error");
+                    if (errObj != null && errObj.IsObject()) {
+                        string msg = PsImageGenService.ReadStr(errObj, "message", "");
+                        if (msg != "") { return msg; }
+                    }
+                    if (errObj != null && errObj.IsString() && errObj.strVal != null && errObj.strVal != "") {
+                        return errObj.strVal;
+                    }
+                    string topMsg = PsImageGenService.ReadStr(root, "message", "");
+                    if (topMsg != "") { return topMsg; }
+                }
+            } catch (Exception ex) {
+            }
+        }
+        return trimmed.Length > 180 ? trimmed.Substring(0, 180) : trimmed;
+    }
+
     // 构造 RFC 7578 标准 multipart/form-data 二进制请求体（支持真实 OpenAI /images/edits）。
     public static byte[] BuildMultipartEditBody(
         string boundary, string model, string prompt, int n, string sizeStr, byte[] imagePng, byte[] maskPng) {
@@ -587,10 +638,13 @@ public class PsImageGenService {
             + Convert.ToString(n) + "\r\n"
             + "--" + boundary + "\r\n"
             + "Content-Disposition: form-data; name=\"size\"\r\n\r\n"
-            + sizeStr + "\r\n"
-            + "--" + boundary + "\r\n"
-            + "Content-Disposition: form-data; name=\"response_format\"\r\n\r\n"
-            + "b64_json\r\n";
+            + sizeStr + "\r\n";
+        if (PsImageGenService.SupportsResponseFormatField(model)) {
+            fModel = fModel
+                + "--" + boundary + "\r\n"
+                + "Content-Disposition: form-data; name=\"response_format\"\r\n\r\n"
+                + "b64_json\r\n";
+        }
         byte[] bFields = Encoding.GetBytes(fModel);
         chunks.Add(bFields);
         totalLen = totalLen + bFields.Length;
@@ -677,8 +731,8 @@ public class PsImageGenService {
             .ReadTimeout(60000)
             .TotalTimeout(90000)
             .ResponseLimit(32 * 1024 * 1024)
-            .Redirects(0)
-            .RetryNetwork(false);
+            .Redirects(3)
+            .RetryNetwork(true);
         if (ep.Local()) { policy.AllowLocalHttp(); }
         http.SetCallPolicy(policy);
         http.SetHeader("Accept", "image/*,*/*");
@@ -697,8 +751,8 @@ public class PsImageGenService {
             .ReadTimeout(60000)
             .TotalTimeout(90000)
             .ResponseLimit(32 * 1024 * 1024)
-            .Redirects(0)
-            .RetryNetwork(false);
+            .Redirects(3)
+            .RetryNetwork(true);
         if (ep.Local()) { policy.AllowLocalHttp(); }
         http.SetCallPolicy(policy);
         http.SetHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
@@ -718,8 +772,8 @@ public class PsImageGenService {
             .ReadTimeout(60000)
             .TotalTimeout(90000)
             .ResponseLimit(32 * 1024 * 1024)
-            .Redirects(0)
-            .RetryNetwork(false);
+            .Redirects(3)
+            .RetryNetwork(true);
         if (ep.Local()) { policy.AllowLocalHttp(); }
         http.SetCallPolicy(policy);
         http.SetHeader("Content-Type", "application/json");

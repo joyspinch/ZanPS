@@ -131,20 +131,39 @@ public class PsAppConfig {
     }
 
     public static PsAppConfig Load() {
+        return PsAppConfig.LoadFromPath(PsAppConfig.ConfigPath());
+    }
+
+    public static PsAppConfig LoadFromPath(string primaryPath) {
         PsAppConfig cfg = new PsAppConfig();
-        string path = PsAppConfig.ConfigPath();
+        string path = primaryPath != null && primaryPath != "" ? primaryPath : PsAppConfig.ConfigPath();
         if (!File.Exists(path)) {
             path = "config/app.example.json";
         }
         if (!File.Exists(path)) {
+            PsAppConfig.ApplyEnvFallbacks(cfg);
             return cfg;
         }
-        string text = File.ReadAllText(path);
+        string text = "";
+        try {
+            text = File.ReadAllText(path);
+        } catch (Exception) {
+            PsAppConfig.ApplyEnvFallbacks(cfg);
+            return cfg;
+        }
         if (text == null || text.Length == 0) {
+            PsAppConfig.ApplyEnvFallbacks(cfg);
             return cfg;
         }
-        JsonValue root = JsonValue.Parse(text);
+        JsonValue root = null;
+        try {
+            root = JsonValue.Parse(text);
+        } catch (Exception) {
+            PsAppConfig.ApplyEnvFallbacks(cfg);
+            return cfg;
+        }
         if (root == null || !root.IsObject()) {
+            PsAppConfig.ApplyEnvFallbacks(cfg);
             return cfg;
         }
 
@@ -177,51 +196,78 @@ public class PsAppConfig {
 
         JsonValue ws = root.Get("workspace");
         if (ws != null && ws.IsObject()) {
-            cfg.workspace.defaultWidth = PsAppConfig.ReadInt(ws, "defaultWidth", cfg.workspace.defaultWidth);
-            cfg.workspace.defaultHeight = PsAppConfig.ReadInt(ws, "defaultHeight", cfg.workspace.defaultHeight);
-            cfg.workspace.tileSize = PsAppConfig.ReadInt(ws, "tileSize", cfg.workspace.tileSize);
-            cfg.workspace.maxHistorySteps = PsAppConfig.ReadInt(ws, "maxHistorySteps", cfg.workspace.maxHistorySteps);
+            cfg.workspace.defaultWidth = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "defaultWidth", cfg.workspace.defaultWidth), 16, 8192);
+            cfg.workspace.defaultHeight = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "defaultHeight", cfg.workspace.defaultHeight), 16, 8192);
+            cfg.workspace.tileSize = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "tileSize", cfg.workspace.tileSize), 64, 512);
+            cfg.workspace.maxHistorySteps = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "maxHistorySteps", cfg.workspace.maxHistorySteps), 5, 200);
         }
+        PsAppConfig.ApplyEnvFallbacks(cfg);
         return cfg;
     }
 
-    public bool Save() {
-        if (!Directory.Exists("config")) {
-            Directory.CreateDirectory("config");
+    static void ApplyEnvFallbacks(PsAppConfig cfg) {
+        if (cfg == null || cfg.custom == null) { return; }
+        if (cfg.custom.chatApiKey == null || cfg.custom.chatApiKey == "") {
+            string envKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+            if (envKey != null && envKey != "") {
+                cfg.custom.chatApiKey = envKey;
+            }
         }
-        JsonValue root = JsonValue.NewObject();
-        JsonValue ai = JsonValue.NewObject();
-        ai.Set("mode", JsonValue.NewStr(this.aiMode));
+    }
 
-        JsonValue off = JsonValue.NewObject();
-        off.Set("authEndpoint", JsonValue.NewStr(this.official.authEndpoint));
-        off.Set("accountEmail", JsonValue.NewStr(this.official.accountEmail));
-        off.Set("displayName", JsonValue.NewStr(this.official.displayName));
-        off.Set("plan", JsonValue.NewStr(this.official.plan));
-        off.Set("accessToken", JsonValue.NewStr(this.official.accessToken));
-        off.Set("chatModel", JsonValue.NewStr(this.official.chatModel));
-        off.Set("imageModel", JsonValue.NewStr(this.official.imageModel));
-        ai.Set("official", off);
+    static int ClampInt(int v, int lo, int hi) {
+        if (v < lo) { return lo; }
+        if (v > hi) { return hi; }
+        return v;
+    }
 
-        JsonValue cus = JsonValue.NewObject();
-        cus.Set("chatEndpoint", JsonValue.NewStr(this.custom.chatEndpoint));
-        cus.Set("chatApiKey", JsonValue.NewStr(this.custom.chatApiKey));
-        cus.Set("chatModel", JsonValue.NewStr(this.custom.chatModel));
-        cus.Set("imageEndpoint", JsonValue.NewStr(this.custom.imageEndpoint));
-        cus.Set("imageApiKey", JsonValue.NewStr(this.custom.imageApiKey));
-        cus.Set("imageModel", JsonValue.NewStr(this.custom.imageModel));
-        ai.Set("custom", cus);
-        root.Set("ai", ai);
+    public bool Save() {
+        return this.SaveToPath(PsAppConfig.ConfigPath());
+    }
 
-        JsonValue ws = JsonValue.NewObject();
-        ws.Set("defaultWidth", JsonValue.NewInt(this.workspace.defaultWidth));
-        ws.Set("defaultHeight", JsonValue.NewInt(this.workspace.defaultHeight));
-        ws.Set("tileSize", JsonValue.NewInt(this.workspace.tileSize));
-        ws.Set("maxHistorySteps", JsonValue.NewInt(this.workspace.maxHistorySteps));
-        root.Set("workspace", ws);
+    public bool SaveToPath(string targetPath) {
+        if (targetPath == null || targetPath == "") { return false; }
+        try {
+            string dir = Path.GetDirectoryName(targetPath);
+            if (dir != null && dir != "" && !Directory.ExistsOnDisk(dir)) {
+                Directory.CreateDirectory(dir);
+            }
+            JsonValue root = JsonValue.NewObject();
+            JsonValue ai = JsonValue.NewObject();
+            ai.Set("mode", JsonValue.NewStr(this.aiMode));
 
-        File.WriteAllText(PsAppConfig.ConfigPath(), root.PrettyToJson());
-        return true;
+            JsonValue off = JsonValue.NewObject();
+            off.Set("authEndpoint", JsonValue.NewStr(this.official.authEndpoint));
+            off.Set("accountEmail", JsonValue.NewStr(this.official.accountEmail));
+            off.Set("displayName", JsonValue.NewStr(this.official.displayName));
+            off.Set("plan", JsonValue.NewStr(this.official.plan));
+            off.Set("accessToken", JsonValue.NewStr(this.official.accessToken));
+            off.Set("chatModel", JsonValue.NewStr(this.official.chatModel));
+            off.Set("imageModel", JsonValue.NewStr(this.official.imageModel));
+            ai.Set("official", off);
+
+            JsonValue cus = JsonValue.NewObject();
+            cus.Set("chatEndpoint", JsonValue.NewStr(this.custom.chatEndpoint));
+            cus.Set("chatApiKey", JsonValue.NewStr(this.custom.chatApiKey));
+            cus.Set("chatModel", JsonValue.NewStr(this.custom.chatModel));
+            cus.Set("imageEndpoint", JsonValue.NewStr(this.custom.imageEndpoint));
+            cus.Set("imageApiKey", JsonValue.NewStr(this.custom.imageApiKey));
+            cus.Set("imageModel", JsonValue.NewStr(this.custom.imageModel));
+            ai.Set("custom", cus);
+            root.Set("ai", ai);
+
+            JsonValue ws = JsonValue.NewObject();
+            ws.Set("defaultWidth", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.defaultWidth, 16, 8192)));
+            ws.Set("defaultHeight", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.defaultHeight, 16, 8192)));
+            ws.Set("tileSize", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.tileSize, 64, 512)));
+            ws.Set("maxHistorySteps", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.maxHistorySteps, 5, 200)));
+            root.Set("workspace", ws);
+
+            File.WriteAllText(targetPath, root.PrettyToJson());
+            return true;
+        } catch (Exception) {
+            return false;
+        }
     }
 
     static string ReadStr(JsonValue obj, string key, string fallback) {

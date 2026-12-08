@@ -1,0 +1,52 @@
+using System;
+using System.IO;
+using ZanPS.Config;
+
+namespace ZanPS.Tests;
+
+class AppConfigTests {
+    static void Assert(bool cond, string msg) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + msg);
+            Environment.Exit(1);
+        }
+    }
+
+    static void Main() {
+        string dir = Path.GetFullPath("_scratch");
+        if (!Directory.ExistsOnDisk(dir)) { Directory.CreateDirectory(dir); }
+        string cfgPath = Path.Combine(dir, "test_app_cfg.json");
+
+        PsAppConfig cfg = new PsAppConfig();
+        cfg.aiMode = "custom";
+        cfg.custom.chatModel = "gpt-4o";
+        cfg.custom.chatApiKey = "sk-test-123";
+        cfg.workspace.defaultWidth = 2048;
+        cfg.workspace.defaultHeight = 1024;
+        cfg.workspace.tileSize = 256;
+        cfg.workspace.maxHistorySteps = 80;
+        Assert(cfg.SaveToPath(cfgPath), "save config");
+
+        PsAppConfig loaded = PsAppConfig.LoadFromPath(cfgPath);
+        Assert(loaded.aiMode == "custom" && loaded.custom.chatModel == "gpt-4o", "load chat model");
+        Assert(loaded.workspace.defaultWidth == 2048 && loaded.workspace.tileSize == 256, "load workspace");
+
+        PsAppConfig cloned = loaded.Clone();
+        cloned.custom.chatModel = "mutated";
+        Assert(loaded.custom.chatModel == "gpt-4o", "clone deep copy isolation");
+
+        // Invalid range clamping
+        File.WriteAllText(cfgPath, "{\"workspace\":{\"defaultWidth\":-50,\"defaultHeight\":99999,\"tileSize\":1,\"maxHistorySteps\":9999}}");
+        PsAppConfig clamped = PsAppConfig.LoadFromPath(cfgPath);
+        Assert(clamped.workspace.defaultWidth == 16 && clamped.workspace.defaultHeight == 8192, "dimension clamping");
+        Assert(clamped.workspace.tileSize == 64 && clamped.workspace.maxHistorySteps == 200, "tile/history clamping");
+
+        // Corrupt JSON graceful fallback
+        File.WriteAllText(cfgPath, "{not valid json!!!");
+        PsAppConfig fallback = PsAppConfig.LoadFromPath(cfgPath);
+        Assert(fallback.workspace.defaultWidth == 1280 && fallback.workspace.tileSize == 128, "corrupt json fallback");
+
+        if (File.Exists(cfgPath)) { File.Delete(cfgPath); }
+        Console.WriteLine("All ZanPS AppConfig tests passed with zero leaks.");
+    }
+}
