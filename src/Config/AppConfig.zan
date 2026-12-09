@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Json;
 
@@ -56,12 +57,14 @@ public class PsWorkspaceConfig {
     public int defaultHeight;
     public int tileSize;
     public int maxHistorySteps;
+    public List<string> recentFiles;
 
     public PsWorkspaceConfig() {
         this.defaultWidth = 1280;
         this.defaultHeight = 800;
         this.tileSize = 128;
         this.maxHistorySteps = 50;
+        this.recentFiles = new List<string>();
     }
 }
 
@@ -104,8 +107,34 @@ public class PsAppConfig {
             cp.workspace.defaultHeight = this.workspace.defaultHeight;
             cp.workspace.tileSize = this.workspace.tileSize;
             cp.workspace.maxHistorySteps = this.workspace.maxHistorySteps;
+            if (this.workspace.recentFiles != null) {
+                for (int i = 0; i < this.workspace.recentFiles.Count; i = i + 1) {
+                    cp.workspace.recentFiles.Add(this.workspace.recentFiles[i]);
+                }
+            }
         }
         return cp;
+    }
+
+    public void RecordRecentFile(string path) {
+        if (this.workspace == null || path == null || path.Trim() == "") { return; }
+        if (this.workspace.recentFiles == null) { this.workspace.recentFiles = new List<string>(); }
+        string norm = path.Trim();
+        for (int i = this.workspace.recentFiles.Count - 1; i >= 0; i = i - 1) {
+            if (this.workspace.recentFiles[i] == norm) {
+                this.workspace.recentFiles.RemoveAt(i);
+            }
+        }
+        this.workspace.recentFiles.Insert(0, norm);
+        while (this.workspace.recentFiles.Count > 8) {
+            this.workspace.recentFiles.RemoveAt(this.workspace.recentFiles.Count - 1);
+        }
+    }
+
+    public void ClearRecentFiles() {
+        if (this.workspace != null && this.workspace.recentFiles != null) {
+            this.workspace.recentFiles.Clear();
+        }
     }
 
     public string ActiveStatusLabel() {
@@ -200,6 +229,16 @@ public class PsAppConfig {
             cfg.workspace.defaultHeight = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "defaultHeight", cfg.workspace.defaultHeight), 16, 8192);
             cfg.workspace.tileSize = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "tileSize", cfg.workspace.tileSize), 64, 512);
             cfg.workspace.maxHistorySteps = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "maxHistorySteps", cfg.workspace.maxHistorySteps), 5, 200);
+            JsonValue rf = ws.Get("recentFiles");
+            if (rf != null && rf.IsArray()) {
+                int rCount = rf.Count();
+                for (int ri = 0; ri < rCount && ri < 8; ri = ri + 1) {
+                    JsonValue item = rf.At(ri);
+                    if (item != null && item.IsString() && item.strVal != null && item.strVal != "") {
+                        cfg.workspace.recentFiles.Add(item.strVal);
+                    }
+                }
+            }
         }
         PsAppConfig.ApplyEnvFallbacks(cfg);
         return cfg;
@@ -261,6 +300,13 @@ public class PsAppConfig {
             ws.Set("defaultHeight", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.defaultHeight, 16, 8192)));
             ws.Set("tileSize", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.tileSize, 64, 512)));
             ws.Set("maxHistorySteps", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.maxHistorySteps, 5, 200)));
+            JsonValue rfArr = JsonValue.NewArray();
+            if (this.workspace.recentFiles != null) {
+                for (int ri = 0; ri < this.workspace.recentFiles.Count && ri < 8; ri = ri + 1) {
+                    rfArr.Append(JsonValue.NewStr(this.workspace.recentFiles[ri]));
+                }
+            }
+            ws.Set("recentFiles", rfArr);
             root.Set("workspace", ws);
 
             File.WriteAllText(targetPath, root.PrettyToJson());

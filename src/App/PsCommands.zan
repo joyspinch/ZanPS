@@ -201,6 +201,20 @@ public partial class PsWorkspaceController {
             items.Add(MenuItem.Shortcut("新建示例工程 (1280×800)", "photo", "Ctrl+N", PsCommandId.NewDemo()));
             items.Add(MenuItem.Shortcut("新建空白画布...", "plus", "Ctrl+Alt+N", PsCommandId.NewBlank()));
             items.Add(MenuItem.Shortcut("打开图片 / PSD / ZPS 工程...", "folder", "Ctrl+O", PsCommandId.OpenImage()));
+            List<MenuItem> recItems = new List<MenuItem>();
+            if (this.config != null && this.config.workspace != null && this.config.workspace.recentFiles != null && this.config.workspace.recentFiles.Count > 0) {
+                for (int ri = 0; ri < this.config.workspace.recentFiles.Count && ri < 8; ri = ri + 1) {
+                    string rp = this.config.workspace.recentFiles[ri];
+                    string rn = Path.GetFileName(rp);
+                    if (rn == null || rn == "") { rn = rp; }
+                    recItems.Add(MenuItem.Item(rn, "photo", 9200 + ri));
+                }
+                recItems.Add(MenuItem.Separator());
+                recItems.Add(MenuItem.Danger("清空最近打开列表", "trash", 9209));
+            } else {
+                recItems.Add(MenuItem.Disabled("暂无最近打开的文档", "", -1));
+            }
+            items.Add(MenuItem.Submenu("最近打开", "clock", recItems));
             items.Add(MenuItem.Separator());
             items.Add(MenuItem.Shortcut("保存多图层工程 (.psd / .zps)", "stack-2", "Ctrl+S", PsCommandId.SavePsd()));
             items.Add(MenuItem.Shortcut("另存工程为 (.psd / .zps)...", "stack-2", "", PsCommandId.SavePsdAs()));
@@ -347,6 +361,9 @@ public partial class PsWorkspaceController {
             items.Add(MenuItem.Shortcut("图层", "stack-2", "", PsCommandId.WinLayers()));
             items.Add(MenuItem.Shortcut("调整", "sun", "", PsCommandId.WinAdjust()));
             items.Add(MenuItem.Shortcut("颜色与历史记录", "palette", "", PsCommandId.WinColor()));
+            items.Add(MenuItem.Separator());
+            items.Add(MenuItem.Shortcut("专注画布模式 (隐藏/展开侧栏)", "maximize", "Tab", 9210));
+            items.Add(MenuItem.Shortcut("快捷键与高阶手势速查...", "keyboard", "F1", 9211));
         }
         return items;
     }
@@ -384,6 +401,8 @@ public partial class PsWorkspaceController {
             return;
         }
         string title = Path.GetFileName(path);
+        this.config.RecordRecentFile(path);
+        this.config.Save();
         this.AddAndActivateTab(loaded.psdCompositeOnly ? title + " [仅合并图]" : title, loaded);
         if (loaded.psdCompositeOnly) {
             if (this.onNotice != null) { this.onNotice("仅打开了 PSD 合并图。请另存为 ZPS，原 PSD 不会被覆盖。"); }
@@ -469,6 +488,10 @@ public partial class PsWorkspaceController {
         }
         bool ok = PsDocumentIo.ExportComposite(cur.doc, path, 92);
         if (ok) {
+            if (this.config != null) {
+                this.config.RecordRecentFile(path);
+                this.config.Save();
+            }
             if (cur != null && (lower == ".psd" || lower == ".zps")) {
                 cur.title = Path.GetFileName(path);
                 cur.MarkSaved(path);

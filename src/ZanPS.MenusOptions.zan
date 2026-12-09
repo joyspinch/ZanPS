@@ -300,13 +300,12 @@ partial class ZanPS : Form {
         }
         if (id == 9140 && workspace != null) { workspace.CloseTab(tabCtxTargetIdx); return; }
         if (id == 9141) { CloseOtherDocTabs(tabCtxTargetIdx); return; }
+        if (HandleExtraPopupAction(id)) { return; }
         if (id == 9120 && canvasView != null) { canvasView.ApplyPendingTransform(); return; }
         if (id == 9121 && canvasView != null) { canvasView.CancelPendingTransform(); return; }
         if (id == 9122 && canvasView != null) { canvasView.ApplyPendingCrop(); return; }
         if (id == 9123 && canvasView != null) { canvasView.CancelPendingCrop(); return; }
-        if (id >= 0) {
-            workspace.ExecuteCommand(id);
-        }
+        if (id >= 0) { workspace.ExecuteCommand(id); }
     }
 
     static void BuildOptionsBar() {

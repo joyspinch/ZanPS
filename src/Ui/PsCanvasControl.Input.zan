@@ -617,6 +617,12 @@ public partial class PsCanvasControl : Control {
         if (this.draggingTransformMove && this.doc != null) {
             int rawTx = this.transformStartTx + (dx - this.dragStartMouseX);
             int rawTy = this.transformStartTy + (dy - this.dragStartMouseY);
+            if ((e.modifiers & 1) != 0) {
+                int dtx = dx - this.dragStartMouseX;
+                int dty = dy - this.dragStartMouseY;
+                if (Math.Abs(dtx) >= Math.Abs(dty)) { rawTy = this.transformStartTy; }
+                else { rawTx = this.transformStartTx; }
+            }
             bool altHeld = (e.modifiers & 4) != 0;
             this.snapGuideActiveX = false;
             this.snapGuideActiveY = false;
@@ -646,6 +652,10 @@ public partial class PsCanvasControl : Control {
         if (this.draggingMove) {
             int rawDx = dx - this.dragStartMouseX;
             int rawDy = dy - this.dragStartMouseY;
+            if ((e.modifiers & 1) != 0) {
+                if (Math.Abs(rawDx) >= Math.Abs(rawDy)) { rawDy = 0; }
+                else { rawDx = 0; }
+            }
             bool altHeld = (e.modifiers & 4) != 0;
             this.snapGuideActiveX = false;
             this.snapGuideActiveY = false;

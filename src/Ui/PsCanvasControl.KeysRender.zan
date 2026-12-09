@@ -1020,7 +1020,7 @@ public partial class PsCanvasControl : Control {
             c.FillRoundRect(mx - padBox, my - padBox, mw + padBox * 2, mh + padBox * 2, app.Scale(6), navBg);
             c.DrawRoundRect(mx - padBox, my - padBox, mw + padBox * 2, mh + padBox * 2, app.Scale(6), navBd, 1);
             c.BlitImage(this.memKey, mx, my, mw, mh, 0, 0, this.compositeBuffer.Width, this.compositeBuffer.Height);
-            c.DrawRect(mx, my, mw, mh, unchecked((int)0x66FFFFFF), 1);
+            c.DrawRect(mx, my, mw, mh, app.isDark ? unchecked((int)0x66FFFFFF) : unchecked((int)0x55000000), 1);
             int vx0 = mx + Math.Max(0, (this.bx + r - dx) * mw / Math.Max(1, dw));
             int vy0 = my + Math.Max(0, (this.by + r - dy) * mh / Math.Max(1, dh));
             int vx1 = mx + Math.Min(mw, (this.bx + this.bw - dx) * mw / Math.Max(1, dw));
@@ -1029,8 +1029,10 @@ public partial class PsCanvasControl : Control {
             int vh = Math.Max(8, vy1 - vy0);
             if (vx0 + vw > mx + mw) { vx0 = mx + mw - vw; }
             if (vy0 + vh > my + mh) { vy0 = my + mh - vh; }
-            c.DrawRect(vx0, vy0, vw, vh, unchecked((int)0xFF38BDF8), 2);
-            c.DrawRect(vx0 - 1, vy0 - 1, vw + 2, vh + 2, unchecked((int)0x99000000), 1);
+            int vpCol = t != null ? t.primary : unchecked((int)0xFF38BDF8);
+            if (app.isDark) { vpCol = unchecked((int)0xFF38BDF8); }
+            c.DrawRect(vx0, vy0, vw, vh, vpCol, 2);
+            c.DrawRect(vx0 - 1, vy0 - 1, vw + 2, vh + 2, app.isDark ? unchecked((int)0x99000000) : unchecked((int)0xAAFFFFFF), 1);
             string zTag = Convert.ToString(this.state.zoomPercent) + "%";
             int zFs = Math.Max(9, app.Scale(9));
             int zTw = Canvas.MeasureText(zTag, zFs);

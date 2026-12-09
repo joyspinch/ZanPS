@@ -684,6 +684,25 @@ partial class ZanPS : Form {
         if (shortcutsModal != null) { shortcutsModal.Open(); }
     }
 
+    static bool HandleExtraPopupAction(int id) {
+        if (id >= 9200 && id <= 9207 && appConfig != null && appConfig.workspace != null && appConfig.workspace.recentFiles != null && workspace != null) {
+            int ri = id - 9200;
+            if (ri >= 0 && ri < appConfig.workspace.recentFiles.Count) {
+                workspace.OpenFileFromPath(appConfig.workspace.recentFiles[ri]);
+            }
+            return true;
+        }
+        if (id == 9209 && appConfig != null) {
+            appConfig.ClearRecentFiles();
+            appConfig.Save();
+            if (canvasView != null) { canvasView.ShowHudToast("已清空最近打开列表"); }
+            return true;
+        }
+        if (id == 9210) { OnToggleFocusMode(); return true; }
+        if (id == 9211) { OnOpenShortcutsModal(); return true; }
+        return false;
+    }
+
     static void OnToggleFocusMode() {
         if (ui == null) { return; }
         focusCanvasMode = !focusCanvasMode;

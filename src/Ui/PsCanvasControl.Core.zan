@@ -715,7 +715,8 @@ public partial class PsCanvasControl : Control {
         this.miniW = mw;
         this.miniH = mh;
         this.miniX = this.bx + this.bw - mw - pad;
-        this.miniY = this.by + this.bh - mh - pad;
+        int bottomLift = (this.state != null && this.state.hasSelection) ? (app != null ? app.Scale(50) : 50) : 0;
+        this.miniY = this.by + this.bh - mh - pad - bottomLift;
     }
 
     bool HitMinimap(int sx, int sy) {
