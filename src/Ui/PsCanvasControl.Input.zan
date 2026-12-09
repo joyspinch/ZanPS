@@ -31,6 +31,48 @@ public partial class PsCanvasControl : Control {
         base.OnRoutedEvent(e);
     }
 
+    bool CheckActiveLayerPaintable(bool allowMaskEdit) {
+        if (this.doc == null) { return false; }
+        PsTileLayer act = this.doc.ActiveLayer();
+        if (act == null) { return false; }
+        if (!act.visible) {
+            this.ShowHudToast("当前图层已隐藏，请先点击眼睛图标显示");
+            return false;
+        }
+        if (act.IsGroupStart() || act.IsGroupEnd()) {
+            this.ShowHudToast("当前为图层组，请选择组内像素图层绘制");
+            return false;
+        }
+        if (act.IsAdjustment() && !(allowMaskEdit && act.editingMask && act.maskBuf != null)) {
+            this.ShowHudToast("当前为调整图层，请切换像素图层或编辑蒙版");
+            return false;
+        }
+        if (act.IsSmartObject() && !(allowMaskEdit && act.editingMask && act.maskBuf != null)) {
+            this.ShowHudToast("当前为智能对象，请先栅格化或新建图层");
+            return false;
+        }
+        return true;
+    }
+
+    int HitExistingGuideIndex(int screenX, int screenY) {
+        if (this.doc == null || this.doc.guides == null || this.doc.guides.Count == 0) { return -1; }
+        int z = Math.Max(1, this.state.zoomPercent);
+        int ox = this.DocOriginX();
+        int oy = this.DocOriginY();
+        int tol = 6;
+        for (int i = this.doc.guides.Count - 1; i >= 0; i = i - 1) {
+            PsGuide g = this.doc.guides[i];
+            if (g.isVertical) {
+                int gx = ox + g.posPx * z / 100;
+                if (Math.Abs(screenX - gx) <= tol) { return i; }
+            } else {
+                int gy = oy + g.posPx * z / 100;
+                if (Math.Abs(screenY - gy) <= tol) { return i; }
+            }
+        }
+        return -1;
+    }
+
     public override void OnPointerDown(RoutedEventArgs e) {
         base.OnPointerDown(e);
         if (e.button == 1) { return; }
@@ -143,6 +185,14 @@ public partial class PsCanvasControl : Control {
         }
 
         if (this.state.activeTool == PsToolId.Move()) {
+            int hitG = this.HitExistingGuideIndex(e.x, e.y);
+            if (hitG >= 0) {
+                this.draggingExistingGuideIdx = hitG;
+                this.draggingNewGuideVertical = this.doc.guides[hitG].isVertical;
+                this.draggingNewGuidePos = this.doc.guides[hitG].posPx;
+                if (a != null) { a.RequestRedraw(); }
+                return;
+            }
             this.draggingMove = true;
             this.dragStartMouseX = dx;
             this.dragStartMouseY = dy;
@@ -163,6 +213,7 @@ public partial class PsCanvasControl : Control {
                 }
             }
         } else if (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser()) {
+            if (!this.CheckActiveLayerPaintable(true)) { return; }
             this.draggingStroke = true;
             this.strokePrevDocX = dx;
             this.strokePrevDocY = dy;
@@ -203,6 +254,7 @@ public partial class PsCanvasControl : Control {
             this.lastPaintDocX = dx;
             this.lastPaintDocY = dy;
         } else if (this.state.activeTool == PsToolId.SpotHeal()) {
+            if (!this.CheckActiveLayerPaintable(false)) { return; }
             PsTileLayer activeH = this.doc.ActiveLayer();
             if (activeH != null) {
                 this.ReleaseSpotHealBuffers();
@@ -226,6 +278,7 @@ public partial class PsCanvasControl : Control {
                 }
             }
         } else if (this.state.activeTool == PsToolId.DodgeBurn()) {
+            if (!this.CheckActiveLayerPaintable(false)) { return; }
             this.draggingDodgeBurn = true;
             this.strokePrevDocX = dx;
             this.strokePrevDocY = dy;
@@ -234,6 +287,7 @@ public partial class PsCanvasControl : Control {
             this.doc.DodgeBurnDab(dx, dy, radius, this.state.brushHardness * 10, exp, this.state.dodgeBurnMode);
             this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
         } else if (this.state.activeTool == PsToolId.Sponge()) {
+            if (!this.CheckActiveLayerPaintable(false)) { return; }
             this.draggingSponge = true;
             this.strokePrevDocX = dx;
             this.strokePrevDocY = dy;
@@ -242,6 +296,7 @@ public partial class PsCanvasControl : Control {
             this.doc.ApplySpongeStrokeActiveLayer(dx, dy, dx, dy, radius, this.state.brushHardness * 10, flowPct, this.state.spongeSaturate);
             this.CompositeDirtyRectRefresh(dx - radius - 2, dy - radius - 2, dx + radius + 2, dy + radius + 2);
         } else if (this.state.activeTool == PsToolId.Retouch()) {
+            if (!this.CheckActiveLayerPaintable(false)) { return; }
             PsTileLayer activeR = this.doc.ActiveLayer();
             if (activeR != null && !activeR.IsAdjustment()) {
                 this.ReleaseRetouchBuffer();
@@ -263,6 +318,7 @@ public partial class PsCanvasControl : Control {
                 }
             }
         } else if (this.state.activeTool == PsToolId.Liquify()) {
+            if (!this.CheckActiveLayerPaintable(false)) { return; }
             PsTileLayer activeLq = this.doc.ActiveLayer();
             if (activeLq != null && !activeLq.IsAdjustment()) {
                 this.ReleaseLiquifyBuffer();
@@ -380,6 +436,7 @@ public partial class PsCanvasControl : Control {
             this.gradY1 = dy;
             if (a != null) { a.RequestRedraw(); }
         } else if (this.state.activeTool == PsToolId.Fill()) {
+            if (!this.CheckActiveLayerPaintable(true)) { return; }
             int tol = this.state != null ? this.state.fillTolerance : 24;
             int filled = this.doc.FloodFillActiveLayer(dx, dy, this.state.fgColor, tol);
             if (filled > 0) {
@@ -459,6 +516,16 @@ public partial class PsCanvasControl : Control {
         this.state.cursorDocY = dy;
 
         App a = this.FindApp();
+        if (this.draggingExistingGuideIdx >= 0 && this.doc != null && this.doc.guides != null
+                && this.draggingExistingGuideIdx < this.doc.guides.Count) {
+            PsGuide g = this.doc.guides[this.draggingExistingGuideIdx];
+            int rawPos = g.isVertical ? dx : dy;
+            g.posPx = rawPos;
+            this.draggingNewGuidePos = rawPos;
+            if (a != null) { a.RequestRedraw(); }
+            this.NotifyStatus();
+            return;
+        }
         if (this.draggingNewGuide && this.doc != null) {
             int rawPos = this.draggingNewGuideVertical ? dx : dy;
             int lim = this.draggingNewGuideVertical ? this.doc.width : this.doc.height;
@@ -520,10 +587,22 @@ public partial class PsCanvasControl : Control {
             int rawTx = this.transformStartTx + (dx - this.dragStartMouseX);
             int rawTy = this.transformStartTy + (dy - this.dragStartMouseY);
             bool altHeld = (e.modifiers & 4) != 0;
+            this.snapGuideActiveX = false;
+            this.snapGuideActiveY = false;
             if (!altHeld) {
                 int halfW = this.doc.width / 2;
                 int halfH = this.doc.height / 2;
-                List<int> snapped = this.doc.SnapPoint(halfW + rawTx, halfH + rawTy);
+                int origX = halfW + rawTx;
+                int origY = halfH + rawTy;
+                List<int> snapped = this.doc.SnapPoint(origX, origY);
+                if (snapped[0] != origX) {
+                    this.snapGuideActiveX = true;
+                    this.snapGuideDocX = snapped[0];
+                }
+                if (snapped[1] != origY) {
+                    this.snapGuideActiveY = true;
+                    this.snapGuideDocY = snapped[1];
+                }
                 rawTx = snapped[0] - halfW;
                 rawTy = snapped[1] - halfH;
             }
@@ -537,10 +616,22 @@ public partial class PsCanvasControl : Control {
             int rawDx = dx - this.dragStartMouseX;
             int rawDy = dy - this.dragStartMouseY;
             bool altHeld = (e.modifiers & 4) != 0;
+            this.snapGuideActiveX = false;
+            this.snapGuideActiveY = false;
             if (!altHeld && this.doc != null) {
                 int halfW = this.doc.width / 2;
                 int halfH = this.doc.height / 2;
-                List<int> snapped = this.doc.SnapPoint(halfW + rawDx, halfH + rawDy);
+                int origX = halfW + rawDx;
+                int origY = halfH + rawDy;
+                List<int> snapped = this.doc.SnapPoint(origX, origY);
+                if (snapped[0] != origX) {
+                    this.snapGuideActiveX = true;
+                    this.snapGuideDocX = snapped[0];
+                }
+                if (snapped[1] != origY) {
+                    this.snapGuideActiveY = true;
+                    this.snapGuideDocY = snapped[1];
+                }
                 rawDx = snapped[0] - halfW;
                 rawDy = snapped[1] - halfH;
             }
@@ -780,12 +871,34 @@ public partial class PsCanvasControl : Control {
 
     public override void OnPointerUp(RoutedEventArgs e) {
         base.OnPointerUp(e);
+        if (this.draggingExistingGuideIdx >= 0 && this.doc != null && this.doc.guides != null
+                && this.draggingExistingGuideIdx < this.doc.guides.Count) {
+            PsGuide g = this.doc.guides[this.draggingExistingGuideIdx];
+            int lim = g.isVertical ? this.doc.width : this.doc.height;
+            if (g.posPx < 0 || g.posPx > lim) {
+                this.doc.guides.RemoveAt(this.draggingExistingGuideIdx);
+                this.ShowHudToast("已删除参考线");
+            } else {
+                this.ShowHudToast((g.isVertical ? "参考线 X: " : "参考线 Y: ") + Convert.ToString(g.posPx) + " px");
+            }
+            this.draggingExistingGuideIdx = -1;
+            App aGe = this.FindApp();
+            if (aGe != null) {
+                aGe.ReleasePointerCapture();
+                aGe.RequestRedraw();
+            }
+            this.NotifyStatus();
+            return;
+        }
         if (this.draggingNewGuide && this.doc != null) {
             int lim = this.draggingNewGuideVertical ? this.doc.width : this.doc.height;
             if (this.draggingNewGuidePos >= 0 && this.draggingNewGuidePos <= lim) {
                 this.doc.AddGuide(this.draggingNewGuideVertical, this.draggingNewGuidePos);
             }
             this.draggingNewGuide = false;
+        this.draggingExistingGuideIdx = -1;
+        this.snapGuideActiveX = false;
+        this.snapGuideActiveY = false;
             App aG = this.FindApp();
             if (aG != null) {
                 aG.ReleasePointerCapture();
@@ -921,6 +1034,9 @@ public partial class PsCanvasControl : Control {
         this.draggingDodgeBurn = false;
         this.draggingSponge = false;
         this.draggingNewGuide = false;
+        this.draggingExistingGuideIdx = -1;
+        this.snapGuideActiveX = false;
+        this.snapGuideActiveY = false;
         this.draggingClone = false;
         this.draggingGradient = false;
         this.draggingMarquee = false;

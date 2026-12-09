@@ -284,11 +284,13 @@ public partial class PsCanvasControl : Control {
             else if (k == 91 || k == 219) {
                 int step = this.state.brushSize > 60 ? 8 : (this.state.brushSize > 20 ? 4 : 2);
                 this.state.brushSize = Math.Max(2, this.state.brushSize - step);
+                this.ShowBrushPreview();
                 this.ShowHudToast("画笔大小 " + Convert.ToString(this.state.brushSize) + " px");
             }
             else if (k == 93 || k == 221) {
                 int step = this.state.brushSize >= 60 ? 8 : (this.state.brushSize >= 20 ? 4 : 2);
                 this.state.brushSize = Math.Min(256, this.state.brushSize + step);
+                this.ShowBrushPreview();
                 this.ShowHudToast("画笔大小 " + Convert.ToString(this.state.brushSize) + " px");
             }
             else if (!shift && k >= 48 && k <= 57) {
@@ -476,6 +478,38 @@ public partial class PsCanvasControl : Control {
         }
 
         c.DrawRect(dx - 1, dy - 1, dw + 2, dh + 2, canvasFrameCol, 1);
+
+        // 高倍率像素网格（>= 400% 时自动显示，对齐 Photoshop 像素级精修体验）
+        if (this.state.zoomPercent >= 400 && this.doc != null) {
+            int zp = this.state.zoomPercent;
+            int gridCol = app.isDark ? unchecked((int)0x2EFFFFFF) : unchecked((int)0x2E000000);
+            int pX0 = Math.Max(0, (this.bx + r - dx) * 100 / zp);
+            int pX1 = Math.Min(this.doc.width, (this.bx + this.bw - dx) * 100 / zp + 1);
+            int pY0 = Math.Max(0, (this.by + r - dy) * 100 / zp);
+            int pY1 = Math.Min(this.doc.height, (this.by + this.bh - dy) * 100 / zp + 1);
+            for (int px = pX0 + 1; px < pX1; px = px + 1) {
+                int sx = dx + px * zp / 100;
+                c.FillRect(sx, Math.Max(dy, this.by + r), 1, Math.Min(dh, this.bh - r), gridCol);
+            }
+            for (int py = pY0 + 1; py < pY1; py = py + 1) {
+                int sy = dy + py * zp / 100;
+                c.FillRect(Math.Max(dx, this.bx + r), sy, Math.Min(dw, this.bw - r), 1, gridCol);
+            }
+        }
+
+        // 智能吸附品红对齐参考线（Move / 自由变换触发中心或参考线吸附时显示）
+        if (this.snapGuideActiveX || this.snapGuideActiveY) {
+            int zs = Math.Max(1, this.state.zoomPercent);
+            int snapCol = unchecked((int)0xEEFF3B8D);
+            if (this.snapGuideActiveX) {
+                int sgx = dx + this.snapGuideDocX * zs / 100;
+                c.FillRect(sgx, this.by + r, 1, Math.Max(0, this.bh - r), snapCol);
+            }
+            if (this.snapGuideActiveY) {
+                int sgy = dy + this.snapGuideDocY * zs / 100;
+                c.FillRect(this.bx + r, sgy, Math.Max(0, this.bw - r), 1, snapCol);
+            }
+        }
 
         // 实时时间戳驱动蚂蚁线相位
         int curPhase = (int)((DateTime.GetCurrentUnixMilliseconds() / 160L) & 15L);
@@ -851,6 +885,20 @@ public partial class PsCanvasControl : Control {
             }
         }
 
+        // 调整画笔大小/硬度滑块时在画布中央实时预览画笔圆圈与羽化硬度内环
+        if (this.HasActiveBrushPreview() && !this.draggingStroke) {
+            int cxB = this.bx + r + Math.Max(0, this.bw - r) / 2;
+            int cyB = this.by + r + Math.Max(0, this.bh - r) / 2;
+            int radB = Math.Max(3, (this.state.brushSize * this.state.zoomPercent / 100) / 2);
+            int hardB = Math.Max(0, Math.Min(100, this.state.brushHardness));
+            c.DrawCircle(cxB, cyB, radB + 1, unchecked((int)0x99000000), 1);
+            c.DrawCircle(cxB, cyB, radB, unchecked((int)0xF0FFFFFF), 2);
+            if (hardB < 100 && radB >= 6) {
+                int innerRad = Math.Max(2, radB * hardB / 100);
+                c.DrawCircle(cxB, cyB, innerRad, unchecked((int)0xAA38BDF8), 1);
+            }
+        }
+
         // 拖拽实时尺寸 / 位移 / 参考线光标跟随胶囊（商业级实时数值反馈）
         string liveDragHud = "";
         if (this.draggingMove) {
@@ -861,7 +909,7 @@ public partial class PsCanvasControl : Control {
             liveDragHud = "W: " + Convert.ToString(this.marqueeDragW) + "  H: " + Convert.ToString(this.marqueeDragH) + " px";
         } else if (this.draggingCrop) {
             liveDragHud = "裁剪 " + Convert.ToString(this.state.cropW) + " × " + Convert.ToString(this.state.cropH) + " px";
-        } else if (this.draggingNewGuide) {
+        } else if (this.draggingNewGuide || this.draggingExistingGuideIdx >= 0) {
             liveDragHud = (this.draggingNewGuideVertical ? "垂直参考线 X: " : "水平参考线 Y: ") + Convert.ToString(this.draggingNewGuidePos) + " px";
         }
         if (liveDragHud != "") {

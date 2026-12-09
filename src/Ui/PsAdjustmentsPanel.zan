@@ -47,11 +47,14 @@ public class PsAdjustmentsPanel {
     private Panel toneCurveGroup;
     private Panel hslLevelsGroup;
     private Panel filterPresetsGroup;
+    private Button compareBtn;
+    private bool compareBefore;
     private bool suppressingPreview;
 
     public PsAdjustmentsPanel(PsCanvasControl canvas, PsPanelCb onMutated) {
         this.canvas = canvas;
         this.onMutated = onMutated;
+        this.compareBefore = false;
         this.suppressingPreview = false;
     }
 
@@ -157,8 +160,10 @@ public class PsAdjustmentsPanel {
         brLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.brightSlider = new Slider(-60, 60);
         this.brightSlider.Value = 0;
+        this.brightSlider.Tip = "双击复位亮度";
         this.brightSlider.SetProp("style", "flex:1;min-width:0;");
         this.brightSlider.Change.Add(this.OnSliderValChanged);
+        this.brightSlider.OnDoubleClick(new PsAdjResetOneAction(this, 0).Invoke);
         this.brightVal = new Label { Text = "0", Class = "small" };
         this.brightVal.SetProp("style", "min-width:34px;text-align:right;");
         brRow.Add(brLbl);
@@ -172,8 +177,10 @@ public class PsAdjustmentsPanel {
         ctLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.contrastSlider = new Slider(-60, 60);
         this.contrastSlider.Value = 0;
+        this.contrastSlider.Tip = "双击复位对比度";
         this.contrastSlider.SetProp("style", "flex:1;min-width:0;");
         this.contrastSlider.Change.Add(this.OnSliderValChanged);
+        this.contrastSlider.OnDoubleClick(new PsAdjResetOneAction(this, 1).Invoke);
         this.contrastVal = new Label { Text = "0", Class = "small" };
         this.contrastVal.SetProp("style", "min-width:34px;text-align:right;");
         ctRow.Add(ctLbl);
@@ -187,8 +194,10 @@ public class PsAdjustmentsPanel {
         stLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.satSlider = new Slider(-100, 100);
         this.satSlider.Value = 0;
+        this.satSlider.Tip = "双击复位饱和度";
         this.satSlider.SetProp("style", "flex:1;min-width:0;");
         this.satSlider.Change.Add(this.OnSliderValChanged);
+        this.satSlider.OnDoubleClick(new PsAdjResetOneAction(this, 2).Invoke);
         this.satVal = new Label { Text = "0", Class = "small" };
         this.satVal.SetProp("style", "min-width:34px;text-align:right;");
         stRow.Add(stLbl);
@@ -202,8 +211,10 @@ public class PsAdjustmentsPanel {
         wmLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.warmSlider = new Slider(-60, 60);
         this.warmSlider.Value = 0;
+        this.warmSlider.Tip = "双击复位色温";
         this.warmSlider.SetProp("style", "flex:1;min-width:0;");
         this.warmSlider.Change.Add(this.OnSliderValChanged);
+        this.warmSlider.OnDoubleClick(new PsAdjResetOneAction(this, 3).Invoke);
         this.warmVal = new Label { Text = "0", Class = "small" };
         this.warmVal.SetProp("style", "min-width:34px;text-align:right;");
         wmRow.Add(wmLbl);
@@ -223,8 +234,10 @@ public class PsAdjustmentsPanel {
         huLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.hueSlider = new Slider(-180, 180);
         this.hueSlider.Value = 0;
+        this.hueSlider.Tip = "双击复位色相";
         this.hueSlider.SetProp("style", "flex:1;min-width:0;");
         this.hueSlider.Change.Add(this.OnSliderValChanged);
+        this.hueSlider.OnDoubleClick(new PsAdjResetOneAction(this, 4).Invoke);
         this.hueVal = new Label { Text = "0", Class = "small" };
         this.hueVal.SetProp("style", "min-width:34px;text-align:right;");
         huRow.Add(huLbl);
@@ -238,8 +251,10 @@ public class PsAdjustmentsPanel {
         hsLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.hslSatSlider = new Slider(-100, 100);
         this.hslSatSlider.Value = 0;
+        this.hslSatSlider.Tip = "双击复位 HSL 饱和度";
         this.hslSatSlider.SetProp("style", "flex:1;min-width:0;");
         this.hslSatSlider.Change.Add(this.OnSliderValChanged);
+        this.hslSatSlider.OnDoubleClick(new PsAdjResetOneAction(this, 5).Invoke);
         this.hslSatVal = new Label { Text = "0", Class = "small" };
         this.hslSatVal.SetProp("style", "min-width:34px;text-align:right;");
         hsRow.Add(hsLbl);
@@ -253,8 +268,10 @@ public class PsAdjustmentsPanel {
         ltLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.lightSlider = new Slider(-100, 100);
         this.lightSlider.Value = 0;
+        this.lightSlider.Tip = "双击复位明度";
         this.lightSlider.SetProp("style", "flex:1;min-width:0;");
         this.lightSlider.Change.Add(this.OnSliderValChanged);
+        this.lightSlider.OnDoubleClick(new PsAdjResetOneAction(this, 6).Invoke);
         this.lightVal = new Label { Text = "0", Class = "small" };
         this.lightVal.SetProp("style", "min-width:34px;text-align:right;");
         ltRow.Add(ltLbl);
@@ -270,8 +287,10 @@ public class PsAdjustmentsPanel {
         bkLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.blackSlider = new Slider(0, 180);
         this.blackSlider.Value = 0;
+        this.blackSlider.Tip = "双击复位黑场";
         this.blackSlider.SetProp("style", "flex:1;min-width:0;");
         this.blackSlider.Change.Add(this.OnSliderValChanged);
+        this.blackSlider.OnDoubleClick(new PsAdjResetOneAction(this, 7).Invoke);
         this.blackVal = new Label { Text = "0", Class = "small" };
         this.blackVal.SetProp("style", "min-width:34px;text-align:right;");
         bkRow.Add(bkLbl);
@@ -285,8 +304,10 @@ public class PsAdjustmentsPanel {
         whLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.whiteSlider = new Slider(80, 255);
         this.whiteSlider.Value = 255;
+        this.whiteSlider.Tip = "双击复位白场";
         this.whiteSlider.SetProp("style", "flex:1;min-width:0;");
         this.whiteSlider.Change.Add(this.OnSliderValChanged);
+        this.whiteSlider.OnDoubleClick(new PsAdjResetOneAction(this, 8).Invoke);
         this.whiteVal = new Label { Text = "255", Class = "small" };
         this.whiteVal.SetProp("style", "min-width:34px;text-align:right;");
         whRow.Add(whLbl);
@@ -300,8 +321,10 @@ public class PsAdjustmentsPanel {
         gmLbl.SetProp("style", "min-width:44px;flex-shrink:0;");
         this.gammaSlider = new Slider(40, 220);
         this.gammaSlider.Value = 100;
+        this.gammaSlider.Tip = "双击复位伽马";
         this.gammaSlider.SetProp("style", "flex:1;min-width:0;");
         this.gammaSlider.Change.Add(this.OnSliderValChanged);
+        this.gammaSlider.OnDoubleClick(new PsAdjResetOneAction(this, 9).Invoke);
         this.gammaVal = new Label { Text = "100", Class = "small" };
         this.gammaVal.SetProp("style", "min-width:34px;text-align:right;");
         gmRow.Add(gmLbl);
@@ -502,14 +525,19 @@ public class PsAdjustmentsPanel {
         this.root.Add(body);
 
         Control slBtns = new Control("adj-sl-btns");
-        slBtns.SetProp("style", "display:flex;flex-direction:row;gap:6px;padding-top:4px;border-top:1px solid var(--divider);flex-shrink:0;");
+        slBtns.SetProp("style", "display:flex;flex-direction:row;gap:4px;padding-top:4px;border-top:1px solid var(--divider);flex-shrink:0;");
         Button applySlBtn = new Button("应用调整") { Class = "tiny primary" };
         applySlBtn.name = "adj-apply-btn";
         applySlBtn.SetProp("style", "flex:1;");
         applySlBtn.Click.Add(this.OnApplySliders);
-        Button resetSlBtn = new Button("重置预览") { Class = "tiny ghost" };
+        this.compareBtn = new Button("对比原图") { Class = "tiny secondary", Tip = "一键切换原图与调色预览（不丢失参数）" };
+        this.compareBtn.SetProp("style", "flex-shrink:0;padding:0 6px;");
+        this.compareBtn.Click.Add(this.OnToggleCompareBefore);
+        Button resetSlBtn = new Button("重置") { Class = "tiny ghost", Tip = "重置全部调色与曲线参数" };
+        resetSlBtn.SetProp("style", "flex-shrink:0;padding:0 6px;");
         resetSlBtn.Click.Add(this.OnResetSliders);
         slBtns.Add(applySlBtn);
+        slBtns.Add(this.compareBtn);
         slBtns.Add(resetSlBtn);
         this.root.Add(slBtns);
 
@@ -622,9 +650,51 @@ public class PsAdjustmentsPanel {
         if (this.gammaVal != null) { this.gammaVal.Text = Convert.ToString(gm); }
 
         if (!this.suppressingPreview && this.canvas != null) {
+            if (this.compareBefore) {
+                this.compareBefore = false;
+                if (this.compareBtn != null) {
+                    this.compareBtn.Class = "tiny secondary";
+                    this.compareBtn.SetText("对比原图");
+                }
+            }
             this.PreviewCurrentAdjustments(br, ct, st, wm, hu, hs, lt, bk, wh, gm);
             this.RefreshHistogram();
         }
+    }
+
+    public void ResetSingleSlider(int slot) {
+        string name = "";
+        if (slot == 0 && this.brightSlider != null) { this.brightSlider.Value = 0; name = "亮度"; }
+        else if (slot == 1 && this.contrastSlider != null) { this.contrastSlider.Value = 0; name = "对比度"; }
+        else if (slot == 2 && this.satSlider != null) { this.satSlider.Value = 0; name = "饱和度"; }
+        else if (slot == 3 && this.warmSlider != null) { this.warmSlider.Value = 0; name = "色温"; }
+        else if (slot == 4 && this.hueSlider != null) { this.hueSlider.Value = 0; name = "色相"; }
+        else if (slot == 5 && this.hslSatSlider != null) { this.hslSatSlider.Value = 0; name = "HSL饱和度"; }
+        else if (slot == 6 && this.lightSlider != null) { this.lightSlider.Value = 0; name = "明度"; }
+        else if (slot == 7 && this.blackSlider != null) { this.blackSlider.Value = 0; name = "黑场"; }
+        else if (slot == 8 && this.whiteSlider != null) { this.whiteSlider.Value = 255; name = "白场"; }
+        else if (slot == 9 && this.gammaSlider != null) { this.gammaSlider.Value = 100; name = "伽马"; }
+        this.OnSliderValChanged();
+        if (name != "" && this.canvas != null) {
+            this.canvas.ShowHudToast("已复位 " + name);
+        }
+    }
+
+    void OnToggleCompareBefore() {
+        if (this.canvas == null) { return; }
+        this.compareBefore = !this.compareBefore;
+        if (this.compareBtn != null) {
+            this.compareBtn.Class = this.compareBefore ? "tiny primary" : "tiny secondary";
+            this.compareBtn.SetText(this.compareBefore ? "切回预览" : "对比原图");
+        }
+        if (this.compareBefore) {
+            this.canvas.ClearLayerPreview(true);
+            this.canvas.ShowHudToast("正在查看原图（点击「切回预览」恢复调色）");
+        } else {
+            this.OnSliderValChanged();
+            this.canvas.ShowHudToast("已切回调色实时预览");
+        }
+        this.RefreshHistogram();
     }
 
     public void RefreshHistogram() {
@@ -652,6 +722,11 @@ public class PsAdjustmentsPanel {
     }
 
     public void ResetSlidersOnly() {
+        this.compareBefore = false;
+        if (this.compareBtn != null) {
+            this.compareBtn.Class = "tiny secondary";
+            this.compareBtn.SetText("对比原图");
+        }
         this.suppressingPreview = true;
         if (this.brightSlider != null) { this.brightSlider.Value = 0; }
         if (this.contrastSlider != null) { this.contrastSlider.Value = 0; }
@@ -1082,5 +1157,21 @@ class PsAdjCurveRelay {
         PsAdjustmentsPanel p = this.owner;
         if (p == null) { return; }
         p.OnCurveChangedFromUi();
+    }
+}
+
+class PsAdjResetOneAction {
+    weak PsAdjustmentsPanel owner;
+    int slot;
+
+    public PsAdjResetOneAction(PsAdjustmentsPanel owner, int slot) {
+        this.owner = owner;
+        this.slot = slot;
+    }
+
+    public void Invoke() {
+        PsAdjustmentsPanel p = this.owner;
+        if (p == null) { return; }
+        p.ResetSingleSlider(this.slot);
     }
 }

@@ -56,6 +56,16 @@ partial class ZanPS : Form {
         wsChip.SetProp("style", "flex-shrink:0;padding:0 8px;");
         bar.Add(wsChip);
 
+        Button scHelpBtn = new Button("") {
+            Class = "tiny ghost",
+            Icon = "keyboard",
+            Tip = "快捷键与高阶手势速查 (F1)"
+        };
+        scHelpBtn.name = "btn-shortcuts";
+        scHelpBtn.SetProp("style", "width:24px;height:22px;padding:0;flex-shrink:0;");
+        scHelpBtn.Click.Add(OnOpenShortcutsModal);
+        bar.Add(scHelpBtn);
+
         aiAccountTopBtn = new Button(appConfig.ActiveStatusLabel()) {
             Class = "tiny secondary",
             Icon = "user",
@@ -256,10 +266,26 @@ partial class ZanPS : Form {
             else if (id == 9104) { editorState.brushSize = 120; editorState.brushHardness = 0; }
             if (canvasView != null) {
                 canvasView.ShowHudToast("画笔 " + Convert.ToString(editorState.brushSize) + " px · 硬度 " + Convert.ToString(editorState.brushHardness) + "%");
+                canvasView.ShowBrushPreview();
             }
             RefreshStatusAndUi();
             return;
         }
+        if (id >= 9131 && id <= 9136 && canvasView != null) {
+            int pct = 100;
+            if (id == 9131) { pct = 25; }
+            else if (id == 9132) { pct = 50; }
+            else if (id == 9133) { pct = 100; }
+            else if (id == 9134) { pct = 150; }
+            else if (id == 9135) { pct = 200; }
+            else if (id == 9136) { pct = 400; }
+            canvasView.SetZoomPercent(pct);
+            canvasView.ShowHudToast("缩放 " + Convert.ToString(pct) + "%");
+            RefreshStatusAndUi();
+            return;
+        }
+        if (id == 9140 && workspace != null) { workspace.CloseTab(tabCtxTargetIdx); return; }
+        if (id == 9141) { CloseOtherDocTabs(tabCtxTargetIdx); return; }
         if (id == 9120 && canvasView != null) { canvasView.ApplyPendingTransform(); return; }
         if (id == 9121 && canvasView != null) { canvasView.CancelPendingTransform(); return; }
         if (id == 9122 && canvasView != null) { canvasView.ApplyPendingCrop(); return; }
@@ -301,15 +327,20 @@ partial class ZanPS : Form {
         Button zoomOut = new Button("") { Class = "tiny ghost", Icon = "zoom-out", Tip = "缩小" };
         zoomOut.SetProp("style", "width:24px;height:22px;padding:0;");
         zoomOut.Click.Add(OnZoomOut);
-        Button zoomFit = new Button("适合屏幕") { Class = "tiny secondary", Tip = "适合屏幕 (Ctrl+0)" };
-        zoomFit.SetProp("style", "height:22px;padding:0 8px;");
+        optZoomPresetBtn = new PsMenuBarButton("100% ▾", "zoom-preset") { Class = "tiny secondary", Tip = "选择预设缩放比例" };
+        optZoomPresetBtn.name = "opt-zoom-preset";
+        optZoomPresetBtn.SetProp("style", "height:22px;padding:0 7px;min-width:62px;flex-shrink:0;");
+        optZoomPresetBtn.Click.Add(OnOpenZoomPresetMenu);
+        Button zoomFit = new Button("适合屏幕") { Class = "tiny ghost", Tip = "适合屏幕 (Ctrl+0)" };
+        zoomFit.SetProp("style", "height:22px;padding:0 6px;");
         zoomFit.Click.Add(OnZoomFit);
         Button zoomIn = new Button("") { Class = "tiny ghost", Icon = "zoom-in", Tip = "放大" };
         zoomIn.SetProp("style", "width:24px;height:22px;padding:0;");
         zoomIn.Click.Add(OnZoomIn);
         bar.Add(zoomOut);
-        bar.Add(zoomFit);
+        bar.Add(optZoomPresetBtn);
         bar.Add(zoomIn);
+        bar.Add(zoomFit);
 
         optClearSelBtn = new Button("取消选区") { Class = "tiny ghost", Tip = "取消选区 (Ctrl+D)" };
         optClearSelBtn.SetProp("style", "height:22px;padding:0 6px;");
@@ -709,14 +740,20 @@ partial class ZanPS : Form {
         if (syncingOptSliders || editorState == null || optSizeSlider == null) { return; }
         editorState.brushSize = Math.Max(2, Math.Min(256, optSizeSlider.Value.Get()));
         if (optParamValLabel != null) { optParamValLabel.Text = Convert.ToString(editorState.brushSize) + " px"; }
-        if (canvasView != null) { canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px"); }
+        if (canvasView != null) {
+            canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+            canvasView.ShowBrushPreview();
+        }
     }
 
     static void OnHardnessSliderChanged() {
         if (syncingOptSliders || editorState == null || optHardSlider == null) { return; }
         editorState.brushHardness = Math.Max(0, Math.Min(100, optHardSlider.Value.Get()));
         if (optHardValLabel != null) { optHardValLabel.Text = Convert.ToString(editorState.brushHardness) + "%"; }
-        if (canvasView != null) { canvasView.ShowHudToast("画笔硬度 " + Convert.ToString(editorState.brushHardness) + "%"); }
+        if (canvasView != null) {
+            canvasView.ShowHudToast("画笔硬度 " + Convert.ToString(editorState.brushHardness) + "%");
+            canvasView.ShowBrushPreview();
+        }
     }
 
     static void OnOpacitySliderChanged() {

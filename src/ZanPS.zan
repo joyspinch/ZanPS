@@ -52,6 +52,9 @@ partial class ZanPS : Form {
     static Button optUndoBtn;
     static Button optRedoBtn;
     static Button optClearSelBtn;
+    static PsMenuBarButton optZoomPresetBtn;
+    static PsShortcutsModal shortcutsModal;
+    static int tabCtxTargetIdx;
     static Slider optSizeSlider;
     static Slider optHardSlider;
     static Slider optOpacitySlider;
@@ -132,6 +135,14 @@ partial class ZanPS : Form {
         bool ctrl = (mods & 2) != 0;
         bool shift = (mods & 1) != 0;
         bool alt = (mods & 4) != 0;
+        if (!ctrl && !shift && !alt && k == 112) {
+            OnOpenShortcutsModal();
+            return;
+        }
+        if (k == 27 && shortcutsModal != null && shortcutsModal.IsOpen()) {
+            shortcutsModal.Close();
+            return;
+        }
         if (ctrl && (k == 90 || k == 122)) {
             workspace.ExecuteCommand(shift ? PsCommandId.Redo() : PsCommandId.Undo());
             return;
@@ -248,7 +259,7 @@ partial class ZanPS : Form {
             else if (k == 75 || k == 107) { SelectTool(PsToolId.Gradient()); }
             else if (k == 85 || k == 117) { SelectTool(PsToolId.Shape()); }
             else if (k == 81 || k == 113) { SelectTool(PsToolId.Liquify()); }
-            else if (k == 80 || k == 112) { SelectTool(PsToolId.Pen()); }
+            else if (k == 80) { SelectTool(PsToolId.Pen()); }
             else if (k == 84 || k == 116) { SelectTool(PsToolId.Text()); }
             else if (k == 72 || k == 104) { SelectTool(PsToolId.Hand()); }
             else if (k == 90 || k == 122) { SelectTool(PsToolId.Zoom()); }
@@ -258,11 +269,13 @@ partial class ZanPS : Form {
                 int step = editorState.brushSize > 60 ? 8 : (editorState.brushSize > 20 ? 4 : 2);
                 editorState.brushSize = Math.Max(2, editorState.brushSize - step);
                 canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                canvasView.ShowBrushPreview();
                 RefreshStatusAndUi();
             } else if (k == 93 || k == 221) {
                 int step = editorState.brushSize >= 60 ? 8 : (editorState.brushSize >= 20 ? 4 : 2);
                 editorState.brushSize = Math.Min(256, editorState.brushSize + step);
                 canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                canvasView.ShowBrushPreview();
                 RefreshStatusAndUi();
             } else if (!shift && k >= 48 && k <= 57) {
                 int pct = k == 48 ? 100 : (k - 48) * 10;
@@ -314,7 +327,12 @@ partial class ZanPS : Form {
             dockHost.DisposeResources();
             dockHost = null;
         }
+        if (shortcutsModal != null) {
+            shortcutsModal.DisposeResources();
+            shortcutsModal = null;
+        }
         aiAccountTopBtn = null;
+        optZoomPresetBtn = null;
         toolButtons = null;
         toolIds = null;
         optToolIcon = null;
@@ -487,12 +505,16 @@ partial class ZanPS : Form {
 
         Modal modal = rightPanels.BuildSettingsModal();
         Modal sizeModal = rightPanels.BuildImageSizeModal();
+        shortcutsModal = new PsShortcutsModal();
+        Modal scModal = shortcutsModal.Build();
         if (form.docRoot != null) {
             form.docRoot.Add(modal);
             form.docRoot.Add(sizeModal);
+            form.docRoot.Add(scModal);
         } else {
             form.Add(modal);
             form.Add(sizeModal);
+            form.Add(scModal);
         }
 
         workspace = new PsWorkspaceController(form, appConfig, editorState, canvasView, dockHost, rightPanels);
@@ -523,6 +545,8 @@ partial class ZanPS : Form {
             tabWrap.SetProp("style", active
                 ? "display:flex;flex-direction:row;align-items:center;background:var(--bg-secondary);border-top:2px solid var(--primary);border-right:1px solid var(--divider);flex-shrink:0;"
                 : "display:flex;flex-direction:row;align-items:center;background:var(--bg-tertiary);border-top:2px solid transparent;border-right:1px solid var(--divider);flex-shrink:0;");
+            PsDocTabCtxAction ctxAct = new PsDocTabCtxAction(i);
+            tabWrap.OnRightClick(ctxAct.Invoke);
 
             Button switchBtn = new Button(tabText) { Class = active ? "tiny ps-tab-active" : "tiny ps-tab-idle" };
             switchBtn.SetProp("style", "height:24px;padding:0 10px;border:none;background:transparent;");
@@ -592,6 +616,60 @@ partial class ZanPS : Form {
     static void OnNewDemoTab() {
         if (workspace != null) {
             workspace.NewDemoTab();
+        }
+    }
+
+    static void OnOpenShortcutsModal() {
+        if (shortcutsModal != null) { shortcutsModal.Open(); }
+    }
+
+    static void OnOpenZoomPresetMenu() {
+        if (popupMenu == null || optZoomPresetBtn == null || ui == null) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        List<MenuItem> items = new List<MenuItem>();
+        items.Add(MenuItem.Item("25%", "search", 9131));
+        items.Add(MenuItem.Item("50%", "search", 9132));
+        items.Add(MenuItem.Shortcut("100% 实际像素", "search", "Ctrl+1", 9133));
+        items.Add(MenuItem.Item("150%", "zoom-in", 9134));
+        items.Add(MenuItem.Item("200%", "zoom-in", 9135));
+        items.Add(MenuItem.Item("400% (像素网格)", "zoom-in", 9136));
+        items.Add(MenuItem.Separator());
+        items.Add(MenuItem.Shortcut("适合屏幕", "maximize", "Ctrl+0", PsCommandId.ViewZoomFit()));
+        activeOpenMenuKey = "";
+        SyncMenuBarActiveHighlight();
+        popupMenu.SetItems(items);
+        popupMenu.ShowFor(app, optZoomPresetBtn);
+    }
+
+    public static void OnDocTabContextMenu(int idx) {
+        if (popupMenu == null || ui == null || workspace == null || workspace.tabs == null) { return; }
+        if (idx < 0 || idx >= workspace.tabs.Count) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        tabCtxTargetIdx = idx;
+        List<MenuItem> items = new List<MenuItem>();
+        items.Add(MenuItem.Shortcut("新建演示文档", "photo", "Ctrl+N", PsCommandId.NewDemo()));
+        items.Add(MenuItem.Shortcut("新建空白画布...", "plus", "Ctrl+Alt+N", PsCommandId.NewBlank()));
+        if (workspace.tabs.Count > 1) {
+            items.Add(MenuItem.Separator());
+            items.Add(MenuItem.Item("关闭当前标签", "x", 9140));
+            items.Add(MenuItem.Danger("关闭其他标签", "trash", 9141));
+        }
+        activeOpenMenuKey = "";
+        SyncMenuBarActiveHighlight();
+        popupMenu.SetItems(items);
+        popupMenu.ShowAt(app, app.mouseX, app.mouseY);
+    }
+
+    static void CloseOtherDocTabs(int keepIdx) {
+        if (workspace == null || workspace.tabs == null || workspace.tabs.Count <= 1) { return; }
+        if (keepIdx < 0 || keepIdx >= workspace.tabs.Count) { return; }
+        workspace.SwitchTab(keepIdx);
+        for (int i = workspace.tabs.Count - 1; i >= 0; i = i - 1) {
+            if (i != workspace.activeTabIndex && workspace.tabs.Count > 1) {
+                workspace.CloseTab(i);
+            }
         }
     }
 
@@ -797,6 +875,9 @@ partial class ZanPS : Form {
         if (optClearSelBtn != null) {
             optClearSelBtn.Disabled = !editorState.hasSelection;
         }
+        if (optZoomPresetBtn != null) {
+            optZoomPresetBtn.SetText(Convert.ToString(editorState.zoomPercent) + "% ▾");
+        }
         if (workspace != null) {
             workspace.SyncActiveTabTitle();
             SyncDocTabsLight();
@@ -850,5 +931,17 @@ partial class ZanPS : Form {
 
     static StatusBar Bar() {
         return (StatusBar)ui.Ctl("MainStatusBar");
+    }
+}
+
+class PsDocTabCtxAction {
+    int index;
+
+    public PsDocTabCtxAction(int index) {
+        this.index = index;
+    }
+
+    public void Invoke() {
+        ZanPS.OnDocTabContextMenu(this.index);
     }
 }

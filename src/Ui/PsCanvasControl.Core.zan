@@ -27,8 +27,14 @@ public partial class PsCanvasControl : Control {
 
     private string hudToastText;
     private long hudToastExpireMs;
+    private long brushPreviewExpireMs;
     private int lastCursorScreenX;
     private int lastCursorScreenY;
+    private bool snapGuideActiveX;
+    private int snapGuideDocX;
+    private bool snapGuideActiveY;
+    private int snapGuideDocY;
+    private int draggingExistingGuideIdx;
 
     private ImageBuffer compositeBuffer;
     private string memKey;
@@ -200,8 +206,14 @@ public partial class PsCanvasControl : Control {
         this.penDragMode = 0;
         this.hudToastText = "";
         this.hudToastExpireMs = 0L;
+        this.brushPreviewExpireMs = 0L;
         this.lastCursorScreenX = 0;
         this.lastCursorScreenY = 0;
+        this.snapGuideActiveX = false;
+        this.snapGuideDocX = 0;
+        this.snapGuideActiveY = false;
+        this.snapGuideDocY = 0;
+        this.draggingExistingGuideIdx = -1;
         this.fillW = true;
         this.fillH = true;
         this.SetProp("style", "flex:1;min-width:0;min-height:0;");
@@ -344,19 +356,35 @@ public partial class PsCanvasControl : Control {
         if (a != null) { a.RequestRedraw(); }
     }
 
+    public void ShowBrushPreview() {
+        this.brushPreviewExpireMs = DateTime.GetCurrentUnixMilliseconds() + 950L;
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    public bool HasActiveBrushPreview() {
+        return DateTime.GetCurrentUnixMilliseconds() < this.brushPreviewExpireMs;
+    }
+
     public bool HasActiveHudToast() {
-        return this.hudToastText != null && this.hudToastText != ""
-            && DateTime.GetCurrentUnixMilliseconds() < this.hudToastExpireMs;
+        long now = DateTime.GetCurrentUnixMilliseconds();
+        return (this.hudToastText != null && this.hudToastText != "" && now < this.hudToastExpireMs)
+            || now < this.brushPreviewExpireMs;
     }
 
     public bool CheckExpireHudToast() {
-        if (this.hudToastText != null && this.hudToastText != ""
-                && DateTime.GetCurrentUnixMilliseconds() >= this.hudToastExpireMs) {
+        long now = DateTime.GetCurrentUnixMilliseconds();
+        bool changed = false;
+        if (this.hudToastText != null && this.hudToastText != "" && now >= this.hudToastExpireMs) {
             this.hudToastText = "";
             this.hudToastExpireMs = 0L;
-            return true;
+            changed = true;
         }
-        return false;
+        if (this.brushPreviewExpireMs > 0L && now >= this.brushPreviewExpireMs) {
+            this.brushPreviewExpireMs = 0L;
+            changed = true;
+        }
+        return changed;
     }
 
     public void SetSpaceHeld(bool held) {

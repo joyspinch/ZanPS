@@ -1,0 +1,114 @@
+using System;
+using System.Collections.Generic;
+using Gui;
+using Gui.Widget;
+
+namespace ZanPS.Ui;
+
+// 快捷键速查弹窗（F1 或菜单栏快捷键图标呼出）：按常用工具、视图缩放、图层选区与鼠标手势分栏展示。
+public class PsShortcutsModal {
+    public Modal modal;
+
+    public Modal Build() {
+        this.modal = new Modal("快捷键与高阶手势速查");
+        this.modal.ModalWidth = 780;
+        this.modal.ModalHeight = 0;
+        this.modal.SetProp("style", "position:absolute;left:0;top:0;right:0;bottom:0;");
+        this.modal.NoOverlapCheck();
+
+        Panel body = new Panel();
+        body.SetProp("style", "display:flex;flex-direction:column;gap:8px;");
+
+        Panel cols = new Panel();
+        cols.SetProp("style", "display:flex;flex-direction:row;gap:10px;");
+
+        Panel leftCol = new Panel();
+        leftCol.SetProp("style", "flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;");
+        leftCol.Add(PsShortcutsModal.BuildCard("常用工具（全局免聚焦）", new string[] {
+            "V  移动 · 方向键微调 / Shift+方向键 10px",
+            "B / E  画笔 / 橡皮擦 · [ / ] 调画笔大小",
+            "0-9  快速设画笔流量（10%~100%）",
+            "M / O / L / W  矩形 / 椭圆 / 套索 / 魔棒",
+            "C / I / S / J  裁剪 / 吸管 / 图章 / 污点修复",
+            "G / K / U / P / T  油漆桶 / 渐变 / 形状 / 钢笔 / 文字",
+            "H / Z  抓手 / 缩放 · 双击图标 适合屏幕 / 100%",
+            "X / D  交换前景背景色 / 复位默认黑白"
+        }));
+        leftCol.Add(PsShortcutsModal.BuildCard("高阶鼠标与画布手势", new string[] {
+            "Space + 拖拽 / 中键拖拽  随时平移画布",
+            "滚轮  以光标为中心按比例平滑缩放",
+            "画笔下 Alt + 点击/拖动  临时吸管取色",
+            "选框/形状下 Shift + 拖拽  约束正方形 / 正圆",
+            "画布右键  按工具/选区弹出快捷菜单",
+            "图层行双击 / 右键  原地改名 / 图层菜单",
+            "拖入外部图片  支持 PNG/JPG/WebP/PSD/ZPS",
+            "标尺拖出参考线 · 移动工具可拖动或拖出删除"
+        }));
+
+        Panel rightCol = new Panel();
+        rightCol.SetProp("style", "flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;");
+        rightCol.Add(PsShortcutsModal.BuildCard("编辑、选区与自由变换", new string[] {
+            "Ctrl+Z / Ctrl+Shift+Z  撤销 / 重做（50 步）",
+            "Ctrl+C / X / V  复制 / 剪切 / 粘贴为新图层",
+            "Ctrl+A / Ctrl+D  全选 / 取消选区",
+            "Ctrl+Shift+I  反选 · Delete 清除选区像素",
+            "Alt+Back / Ctrl+Back  填充前景色 / 背景色",
+            "Ctrl+T  自由变换 · Enter 应用 / Esc 取消",
+            "变换拖动  Shift 等比/15° · Alt 暂关吸附",
+            "调整面板滑块双击  快速复位单项参数"
+        }));
+        rightCol.Add(PsShortcutsModal.BuildCard("图层、视图与文件", new string[] {
+            "Ctrl+Shift+N / Ctrl+J  新建 / 复制图层(选区)",
+            "Ctrl+E  向下合并图层",
+            "Ctrl+I / Ctrl+Shift+U  反相 / 快速去色",
+            "Ctrl+0 / Ctrl+1  适合屏幕 / 100% 实际像素",
+            "Ctrl++ / Ctrl+-  缩放 · ≥400% 自动像素网格",
+            "Ctrl+R  显示 / 隐藏标尺",
+            "Ctrl+N / Ctrl+O / Ctrl+S  新建 / 打开 / 保存",
+            "F1  打开快捷键速查 · Esc 关闭弹窗"
+        }));
+
+        cols.Add(leftCol);
+        cols.Add(rightCol);
+        body.Add(cols);
+
+        this.modal.Content(body);
+        Button closeBtn = new Button("知道了") { Class = "small primary" };
+        closeBtn.SetProp("style", "min-width:84px;flex-shrink:0;");
+        closeBtn.Click.Add(this.Close);
+        this.modal.Actions(new List<Control> { closeBtn });
+        return this.modal;
+    }
+
+    static Panel BuildCard(string title, string[] rows) {
+        Panel card = new Panel();
+        card.SetProp("style", "display:flex;flex-direction:column;gap:3px;padding:8px 10px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);");
+        Label hdr = new Label { Text = title, Class = "small" };
+        hdr.SetProp("style", "color:var(--primary);margin-bottom:2px;");
+        card.Add(hdr);
+        for (int i = 0; i < rows.Length; i = i + 1) {
+            Label item = new Label { Text = rows[i], Class = "secondary small" };
+            card.Add(item);
+        }
+        return card;
+    }
+
+    public bool IsOpen() {
+        return this.modal != null && this.modal.IsOpen();
+    }
+
+    public void Open() {
+        if (this.modal != null) { this.modal.Show(); }
+    }
+
+    public void Close() {
+        if (this.modal != null) { this.modal.Hide(); }
+    }
+
+    public void DisposeResources() {
+        if (this.modal != null) {
+            PsUiCleanup.DetachControlTree(this.modal);
+            this.modal = null;
+        }
+    }
+}
