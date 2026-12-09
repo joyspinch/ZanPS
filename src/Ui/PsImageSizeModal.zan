@@ -17,6 +17,8 @@ public class PsImageSizeModal {
     public Modal modal;
     private Input widthInput;
     private Input heightInput;
+    private Button lockRatioBtn;
+    private Label statsLabel;
     private Label feedbackLabel;
     private Button applyBtn;
     private Control bgRow;
@@ -25,17 +27,23 @@ public class PsImageSizeModal {
     private Button bgDarkBtn;
     private int dialogMode; // 0 = ImageSize, 1 = CanvasSize, 2 = NewBlankCanvas
     private int newFillArgb;
+    private bool lockAspect;
+    private double aspectRatio;
+    private bool syncingDims;
 
     public PsImageSizeModal(PsCanvasControl canvas, PsPanelCb onResized) {
         this.canvas = canvas;
         this.onResized = onResized;
         this.dialogMode = 0;
         this.newFillArgb = unchecked((int)0xFFFFFFFF);
+        this.lockAspect = true;
+        this.aspectRatio = 1.6;
+        this.syncingDims = false;
     }
 
     public Modal Build() {
         this.modal = new Modal("图像大小 (Lanczos-3 高清重采样)");
-        this.modal.ModalWidth = 520;
+        this.modal.ModalWidth = 540;
         this.modal.ModalHeight = 0;
         this.modal.SetProp("style", "position:absolute;left:0;top:0;right:0;bottom:0;");
         this.modal.NoOverlapCheck();
@@ -48,7 +56,10 @@ public class PsImageSizeModal {
         Label wLbl = new Label { Text = "宽度 (px):", Class = "small" };
         wLbl.SetProp("style", "min-width:72px;flex-shrink:0;");
         this.widthInput = new Input("1280");
+        this.widthInput.name = "size-width-input";
         this.widthInput.SetProp("style", "flex:1;min-width:80px;");
+        this.widthInput.Change.Add(this.OnWidthChanged);
+        this.widthInput.Submit.Add(this.OnApply);
         wRow.Add(wLbl);
         wRow.Add(this.widthInput);
         body.Add(wRow);
@@ -58,35 +69,63 @@ public class PsImageSizeModal {
         Label hLbl = new Label { Text = "高度 (px):", Class = "small" };
         hLbl.SetProp("style", "min-width:72px;flex-shrink:0;");
         this.heightInput = new Input("800");
+        this.heightInput.name = "size-height-input";
         this.heightInput.SetProp("style", "flex:1;min-width:80px;");
+        this.heightInput.Change.Add(this.OnHeightChanged);
+        this.heightInput.Submit.Add(this.OnApply);
         hRow.Add(hLbl);
         hRow.Add(this.heightInput);
         body.Add(hRow);
+
+        Control dimTools = new Control("img-size-dim-tools");
+        dimTools.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;");
+        this.lockRatioBtn = new Button("锁定宽高比") { Class = "tiny primary", Icon = "lock", Tip = "修改宽或高时按原比例自动联动" };
+        this.lockRatioBtn.name = "size-lock-ratio";
+        this.lockRatioBtn.SetProp("style", "height:22px;padding:0 8px;flex-shrink:0;");
+        this.lockRatioBtn.Click.Add(this.OnToggleLockRatio);
+        Button swapBtn = new Button("横竖互换") { Class = "tiny secondary", Icon = "arrows-exchange", Tip = "快速交换宽度与高度" };
+        swapBtn.name = "size-swap-wh";
+        swapBtn.SetProp("style", "height:22px;padding:0 8px;flex-shrink:0;");
+        swapBtn.Click.Add(this.OnSwapWidthHeight);
+        this.statsLabel = new Label { Text = "1280×800 px · 1.02 MP · 单层约 3.9 MB", Class = "secondary small" };
+        this.statsLabel.SetProp("style", "flex:1;min-width:0;text-align:right;");
+        dimTools.Add(this.lockRatioBtn);
+        dimTools.Add(swapBtn);
+        dimTools.Add(this.statsLabel);
+        body.Add(dimTools);
 
         Label presetLbl = new Label { Text = "常用尺寸预设", Class = "secondary small" };
         body.Add(presetLbl);
 
         Control presetRow1 = new Control("img-size-presets-1");
-        presetRow1.SetProp("style", "display:flex;flex-direction:row;gap:8px;");
-        Button p1 = new Button("1920 × 1080 (FHD)") { Class = "tiny secondary" };
+        presetRow1.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button p1 = new Button("1920×1080 FHD") { Class = "tiny secondary" };
         p1.SetProp("style", "flex:1;");
         p1.Click.Add(this.OnPresetFhd);
-        Button p2 = new Button("1280 × 800 (默认)") { Class = "tiny secondary" };
+        Button p2k = new Button("2560×1440 2K") { Class = "tiny secondary" };
+        p2k.SetProp("style", "flex:1;");
+        p2k.Click.Add(this.OnPreset2K);
+        Button p2 = new Button("1280×800 默认") { Class = "tiny secondary" };
         p2.SetProp("style", "flex:1;");
         p2.Click.Add(this.OnPresetHd);
         presetRow1.Add(p1);
+        presetRow1.Add(p2k);
         presetRow1.Add(p2);
         body.Add(presetRow1);
 
         Control presetRow2 = new Control("img-size-presets-2");
-        presetRow2.SetProp("style", "display:flex;flex-direction:row;gap:8px;");
-        Button p3 = new Button("1024 × 1024 (方形)") { Class = "tiny secondary" };
+        presetRow2.SetProp("style", "display:flex;flex-direction:row;gap:6px;");
+        Button p3 = new Button("1024×1024 方形") { Class = "tiny secondary" };
         p3.SetProp("style", "flex:1;");
         p3.Click.Add(this.OnPresetSquare);
-        Button p4 = new Button("800 × 600 (轻量化)") { Class = "tiny secondary" };
+        Button pPort = new Button("1080×1920 竖屏") { Class = "tiny secondary" };
+        pPort.SetProp("style", "flex:1;");
+        pPort.Click.Add(this.OnPresetPortrait);
+        Button p4 = new Button("800×600 轻量") { Class = "tiny secondary" };
         p4.SetProp("style", "flex:1;");
         p4.Click.Add(this.OnPresetSmall);
         presetRow2.Add(p3);
+        presetRow2.Add(pPort);
         presetRow2.Add(p4);
         body.Add(presetRow2);
 
@@ -141,13 +180,22 @@ public class PsImageSizeModal {
 
     public void OpenDialogMode(int mode) {
         this.dialogMode = mode;
+        this.lockAspect = (mode == 0);
+        this.syncingDims = true;
+        int initW = 1024;
+        int initH = 1024;
         if (mode == 2) {
-            if (this.widthInput != null) { this.widthInput.Text = "1024"; }
-            if (this.heightInput != null) { this.heightInput.Text = "1024"; }
+            initW = 1024; initH = 1024;
         } else if (this.canvas != null && this.canvas.doc != null) {
-            if (this.widthInput != null) { this.widthInput.Text = Convert.ToString(this.canvas.doc.width); }
-            if (this.heightInput != null) { this.heightInput.Text = Convert.ToString(this.canvas.doc.height); }
+            initW = this.canvas.doc.width;
+            initH = this.canvas.doc.height;
         }
+        if (this.widthInput != null) { this.widthInput.Text = Convert.ToString(initW); }
+        if (this.heightInput != null) { this.heightInput.Text = Convert.ToString(initH); }
+        this.aspectRatio = initH > 0 ? ((double)initW / (double)initH) : 1.0;
+        this.syncingDims = false;
+        this.SyncLockRatioButton();
+        this.UpdateStatsLabel();
         if (this.bgRow != null) {
             this.bgRow.SetShown(mode == 2);
         }
@@ -194,14 +242,93 @@ public class PsImageSizeModal {
         if (this.modal != null) { this.modal.Hide(); }
     }
 
+    void SyncLockRatioButton() {
+        if (this.lockRatioBtn != null) {
+            this.lockRatioBtn.Class = this.lockAspect ? "tiny primary" : "tiny secondary";
+            this.lockRatioBtn.SetText(this.lockAspect ? "锁定宽高比" : "自由宽高比");
+        }
+    }
+
+    void OnToggleLockRatio() {
+        this.lockAspect = !this.lockAspect;
+        if (this.lockAspect) {
+            int cw = PsImageSizeModal.ParseIntSafe(this.widthInput != null ? this.widthInput.Text.Get() : "", 1280);
+            int ch = PsImageSizeModal.ParseIntSafe(this.heightInput != null ? this.heightInput.Text.Get() : "", 800);
+            if (cw > 0 && ch > 0) { this.aspectRatio = (double)cw / (double)ch; }
+        }
+        this.SyncLockRatioButton();
+    }
+
+    void OnSwapWidthHeight() {
+        int cw = PsImageSizeModal.ParseIntSafe(this.widthInput != null ? this.widthInput.Text.Get() : "", 1280);
+        int ch = PsImageSizeModal.ParseIntSafe(this.heightInput != null ? this.heightInput.Text.Get() : "", 800);
+        if (cw <= 0 || ch <= 0) { return; }
+        this.syncingDims = true;
+        if (this.widthInput != null) { this.widthInput.Text = Convert.ToString(ch); }
+        if (this.heightInput != null) { this.heightInput.Text = Convert.ToString(cw); }
+        this.aspectRatio = (double)ch / (double)cw;
+        this.syncingDims = false;
+        this.UpdateStatsLabel();
+    }
+
+    void OnWidthChanged() {
+        if (this.syncingDims) { return; }
+        if (this.lockAspect && this.aspectRatio > 0.01 && this.heightInput != null && this.widthInput != null) {
+            int nw = PsImageSizeModal.ParseIntSafe(this.widthInput.Text.Get(), 0);
+            if (nw >= 16 && nw <= 8192) {
+                int nh = Math.Max(16, Math.Min(8192, (int)((double)nw / this.aspectRatio + 0.5)));
+                this.syncingDims = true;
+                this.heightInput.Text = Convert.ToString(nh);
+                this.syncingDims = false;
+            }
+        }
+        this.UpdateStatsLabel();
+    }
+
+    void OnHeightChanged() {
+        if (this.syncingDims) { return; }
+        if (this.lockAspect && this.aspectRatio > 0.01 && this.widthInput != null && this.heightInput != null) {
+            int nh = PsImageSizeModal.ParseIntSafe(this.heightInput.Text.Get(), 0);
+            if (nh >= 16 && nh <= 8192) {
+                int nw = Math.Max(16, Math.Min(8192, (int)((double)nh * this.aspectRatio + 0.5)));
+                this.syncingDims = true;
+                this.widthInput.Text = Convert.ToString(nw);
+                this.syncingDims = false;
+            }
+        }
+        this.UpdateStatsLabel();
+    }
+
+    void UpdateStatsLabel() {
+        if (this.statsLabel == null) { return; }
+        int cw = PsImageSizeModal.ParseIntSafe(this.widthInput != null ? this.widthInput.Text.Get() : "", 0);
+        int ch = PsImageSizeModal.ParseIntSafe(this.heightInput != null ? this.heightInput.Text.Get() : "", 0);
+        if (cw < 16 || ch < 16 || cw > 8192 || ch > 8192) {
+            this.statsLabel.Text = "请输入 16 ~ 8192 px";
+            return;
+        }
+        long px = (long)cw * (long)ch;
+        int mp100 = (int)((px + 5000L) / 10000L);
+        int mb10 = (int)(((px * 4L) * 10L + 524288L) / 1048576L);
+        string mpStr = Convert.ToString(mp100 / 100) + "." + (mp100 % 100 < 10 ? "0" : "") + Convert.ToString(mp100 % 100);
+        string mbStr = Convert.ToString(mb10 / 10) + "." + Convert.ToString(mb10 % 10);
+        this.statsLabel.Text = mpStr + " MP · 单层约 " + mbStr + " MB";
+    }
+
     void SetPreset(int w, int h) {
+        this.syncingDims = true;
         if (this.widthInput != null) { this.widthInput.Text = Convert.ToString(w); }
         if (this.heightInput != null) { this.heightInput.Text = Convert.ToString(h); }
+        this.aspectRatio = h > 0 ? ((double)w / (double)h) : 1.0;
+        this.syncingDims = false;
+        this.UpdateStatsLabel();
     }
 
     void OnPresetFhd() { this.SetPreset(1920, 1080); }
+    void OnPreset2K() { this.SetPreset(2560, 1440); }
     void OnPresetHd() { this.SetPreset(1280, 800); }
     void OnPresetSquare() { this.SetPreset(1024, 1024); }
+    void OnPresetPortrait() { this.SetPreset(1080, 1920); }
     void OnPresetSmall() { this.SetPreset(800, 600); }
 
     static int ParseIntSafe(string s, int fallback) {

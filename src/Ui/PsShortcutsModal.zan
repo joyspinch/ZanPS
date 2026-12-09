@@ -26,7 +26,7 @@ public class PsShortcutsModal {
         leftCol.SetProp("style", "flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;");
         leftCol.Add(PsShortcutsModal.BuildCard("常用工具（全局免聚焦）", new string[] {
             "V  移动 · 方向键微调 / Shift+方向键 10px",
-            "B / E  画笔 / 橡皮擦 · [ / ] 调画笔大小",
+            "B / E  画笔 / 橡皮 · [/] 大小 · Shift+[/] 硬度",
             "0-9  快速设画笔流量（10%~100%）",
             "M / O / L / W  矩形 / 椭圆 / 套索 / 魔棒",
             "C / I / S / J  裁剪 / 吸管 / 图章 / 污点修复",
@@ -60,7 +60,7 @@ public class PsShortcutsModal {
         }));
         rightCol.Add(PsShortcutsModal.BuildCard("图层、视图与文件", new string[] {
             "Ctrl+Shift+N / Ctrl+J  新建 / 复制图层(选区)",
-            "Ctrl+E  向下合并图层",
+            "Ctrl+E  向下合并 · Alt+[/] 选层 · Ctrl+[/] 移层",
             "Ctrl+I / Ctrl+Shift+U  反相 / 快速去色",
             "Ctrl+0 / Ctrl+1  适合屏幕 / 100% 实际像素",
             "Ctrl++ / Ctrl+-  缩放 · ≥400% 自动像素网格",

@@ -145,6 +145,16 @@ partial class ZanPS : Form {
             shortcutsModal.Close();
             return;
         }
+        if (k == 27 && rightPanels != null) {
+            if (rightPanels.imageSizeModalCtrl != null && rightPanels.imageSizeModalCtrl.modal != null && rightPanels.imageSizeModalCtrl.modal.IsOpen()) {
+                rightPanels.imageSizeModalCtrl.Close();
+                return;
+            }
+            if (rightPanels.settingsModalCtrl != null && rightPanels.settingsModalCtrl.modal != null && rightPanels.settingsModalCtrl.modal.IsOpen()) {
+                rightPanels.settingsModalCtrl.Close();
+                return;
+            }
+        }
         if (ctrl && (k == 90 || k == 122)) {
             workspace.ExecuteCommand(shift ? PsCommandId.Redo() : PsCommandId.Undo());
             return;
@@ -233,7 +243,44 @@ partial class ZanPS : Form {
             workspace.ExecuteCommand(PsCommandId.ViewToggleRulers());
             return;
         }
+        if (ctrl && !alt && !shift && (k == 91 || k == 219)) {
+            workspace.ExecuteCommand(PsCommandId.LayerDown());
+            if (canvasView != null) { canvasView.ShowHudToast("当前图层已下移"); }
+            return;
+        }
+        if (ctrl && !alt && !shift && (k == 93 || k == 221)) {
+            workspace.ExecuteCommand(PsCommandId.LayerUp());
+            if (canvasView != null) { canvasView.ShowHudToast("当前图层已上移"); }
+            return;
+        }
         if (IsTextInputFocused(app) || canvasView == null || editorState == null) { return; }
+        if (alt && !ctrl && k == 8) {
+            workspace.ExecuteCommand(PsCommandId.FillForeground());
+            canvasView.ShowHudToast("已填充前景色");
+            return;
+        }
+        if (ctrl && !alt && k == 8 && canvasView.doc != null) {
+            canvasView.doc.FillSelectionOrLayer(editorState.bgColor, "填充背景色");
+            canvasView.CompositeRefresh();
+            canvasView.ShowHudToast("已填充背景色");
+            OnDocumentMutated();
+            return;
+        }
+        if (alt && !ctrl && (k == 91 || k == 219 || k == 93 || k == 221) && canvasView.doc != null && canvasView.doc.layers.Count > 1) {
+            int delta = (k == 93 || k == 221) ? -1 : 1;
+            int n = canvasView.doc.layers.Count;
+            int nextIdx = canvasView.doc.activeLayerIndex + delta;
+            while (nextIdx >= 0 && nextIdx < n && canvasView.doc.layers[nextIdx].IsGroupEnd()) {
+                nextIdx = nextIdx + delta;
+            }
+            if (nextIdx >= 0 && nextIdx < n) {
+                canvasView.ClearLayerPreview(true);
+                canvasView.doc.activeLayerIndex = nextIdx;
+                canvasView.ShowHudToast("选中图层「" + canvasView.doc.layers[nextIdx].name + "」");
+                OnDocumentMutated();
+            }
+            return;
+        }
         if (k == 13 && editorState.transformPending) { canvasView.ApplyPendingTransform(); return; }
         if (k == 27 && editorState.transformPending) { canvasView.CancelPendingTransform(); return; }
         if (k == 13 && editorState.cropPending) { canvasView.ApplyPendingCrop(); return; }
@@ -268,15 +315,25 @@ partial class ZanPS : Form {
             else if (k == 88 || k == 120) { OnSwapColors(); }
             else if (k == 68 || k == 100) { OnResetColors(); }
             else if (k == 91 || k == 219) {
-                int step = editorState.brushSize > 60 ? 8 : (editorState.brushSize > 20 ? 4 : 2);
-                editorState.brushSize = Math.Max(2, editorState.brushSize - step);
-                canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                if (shift) {
+                    editorState.brushHardness = Math.Max(0, editorState.brushHardness - 10);
+                    canvasView.ShowHudToast("画笔硬度 " + Convert.ToString(editorState.brushHardness) + "%");
+                } else {
+                    int step = editorState.brushSize > 60 ? 8 : (editorState.brushSize > 20 ? 4 : 2);
+                    editorState.brushSize = Math.Max(2, editorState.brushSize - step);
+                    canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                }
                 canvasView.ShowBrushPreview();
                 RefreshStatusAndUi();
             } else if (k == 93 || k == 221) {
-                int step = editorState.brushSize >= 60 ? 8 : (editorState.brushSize >= 20 ? 4 : 2);
-                editorState.brushSize = Math.Min(256, editorState.brushSize + step);
-                canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                if (shift) {
+                    editorState.brushHardness = Math.Min(100, editorState.brushHardness + 10);
+                    canvasView.ShowHudToast("画笔硬度 " + Convert.ToString(editorState.brushHardness) + "%");
+                } else {
+                    int step = editorState.brushSize >= 60 ? 8 : (editorState.brushSize >= 20 ? 4 : 2);
+                    editorState.brushSize = Math.Min(256, editorState.brushSize + step);
+                    canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                }
                 canvasView.ShowBrushPreview();
                 RefreshStatusAndUi();
             } else if (!shift && k >= 48 && k <= 57) {
