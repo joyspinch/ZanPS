@@ -36,7 +36,7 @@ public class PsShortcutsModal {
         }));
         leftCol.Add(PsShortcutsModal.BuildCard("高阶鼠标与画布手势", new string[] {
             "Space + 拖拽 / 中键拖拽  随时平移画布",
-            "滚轮  以光标为中心按比例平滑缩放",
+            "滚轮  缩放 · Shift+滚轮 平移 · Alt+滚轮 调笔刷",
             "画笔下 Alt + 点击/拖动  临时吸管取色",
             "选框/形状下 Shift + 拖拽  约束正方形 / 正圆",
             "画布右键  按工具/选区弹出快捷菜单",

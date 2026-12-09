@@ -104,6 +104,16 @@ public partial class PsCanvasControl : Control {
     private bool draggingMove;
     private bool draggingLasso;
     private bool draggingCrop;
+    private int cropDragMode;
+    private int cropStartX;
+    private int cropStartY;
+    private int cropStartW;
+    private int cropStartH;
+    private bool draggingMinimap;
+    private int miniX;
+    private int miniY;
+    private int miniW;
+    private int miniH;
     private bool draggingEyedropper;
     private bool spaceHeld;
     private int dragStartMouseX;
@@ -183,6 +193,16 @@ public partial class PsCanvasControl : Control {
         this.draggingMove = false;
         this.draggingLasso = false;
         this.draggingCrop = false;
+        this.cropDragMode = 0;
+        this.cropStartX = 0;
+        this.cropStartY = 0;
+        this.cropStartW = 0;
+        this.cropStartH = 0;
+        this.draggingMinimap = false;
+        this.miniX = 0;
+        this.miniY = 0;
+        this.miniW = 0;
+        this.miniH = 0;
         this.draggingEyedropper = false;
         this.spaceHeld = false;
         this.dragStartMouseX = 0;
@@ -665,5 +685,152 @@ public partial class PsCanvasControl : Control {
         this.CompositeRefresh();
         this.NotifyMutated();
         return true;
+    }
+
+    bool ShouldShowMinimap() {
+        if (this.doc == null || this.compositeBuffer == null || this.compositeBuffer.IsEmpty) { return false; }
+        if (this.state == null || this.state.cropPending || this.state.transformPending) { return false; }
+        int r = this.RulerThickness();
+        int vpW = this.bw - r;
+        int vpH = this.bh - r;
+        if (vpW < 280 || vpH < 200) { return false; }
+        return this.DocRenderW() > vpW + 24 || this.DocRenderH() > vpH + 24;
+    }
+
+    void ComputeMinimapRect(App app) {
+        if (this.doc == null || this.doc.width <= 0 || this.doc.height <= 0) {
+            this.miniW = 0; this.miniH = 0; return;
+        }
+        int maxW = app != null ? app.Scale(144) : 144;
+        int maxH = app != null ? app.Scale(96) : 96;
+        int pad = app != null ? app.Scale(14) : 14;
+        int mw = maxW;
+        int mh = mw * this.doc.height / this.doc.width;
+        if (mh > maxH) {
+            mh = maxH;
+            mw = mh * this.doc.width / this.doc.height;
+        }
+        if (mw < 48) { mw = 48; }
+        if (mh < 36) { mh = 36; }
+        this.miniW = mw;
+        this.miniH = mh;
+        this.miniX = this.bx + this.bw - mw - pad;
+        this.miniY = this.by + this.bh - mh - pad;
+    }
+
+    bool HitMinimap(int sx, int sy) {
+        if (!this.ShouldShowMinimap() || this.miniW <= 0 || this.miniH <= 0) { return false; }
+        return sx >= this.miniX && sx < this.miniX + this.miniW && sy >= this.miniY && sy < this.miniY + this.miniH;
+    }
+
+    void PanToMinimapPoint(int sx, int sy) {
+        if (this.doc == null || this.miniW <= 0 || this.miniH <= 0) { return; }
+        double u = (double)(sx - this.miniX) / (double)this.miniW;
+        double v = (double)(sy - this.miniY) / (double)this.miniH;
+        if (u < 0.0) { u = 0.0; } else if (u > 1.0) { u = 1.0; }
+        if (v < 0.0) { v = 0.0; } else if (v > 1.0) { v = 1.0; }
+        int z = Math.Max(1, this.state.zoomPercent);
+        int dw = this.DocRenderW();
+        int dh = this.DocRenderH();
+        int r = this.RulerThickness();
+        int vpCx = this.bx + r + (this.bw - r) / 2;
+        int vpCy = this.by + r + (this.bh - r) / 2;
+        int targetDocPxX = (int)(u * (double)this.doc.width * (double)z / 100.0 + 0.5);
+        int targetDocPxY = (int)(v * (double)this.doc.height * (double)z / 100.0 + 0.5);
+        int baseOx = this.bx + r + (this.bw - r - dw) / 2;
+        int baseOy = this.by + r + (this.bh - r - dh) / 2;
+        this.panX = vpCx - (baseOx + targetDocPxX);
+        this.panY = vpCy - (baseOy + targetDocPxY);
+    }
+
+    int HitCropHandle(int sx, int sy) {
+        if (this.state == null || !this.state.cropPending || this.state.cropW < 16 || this.state.cropH < 16) { return 0; }
+        int z = Math.Max(1, this.state.zoomPercent);
+        int ox = this.DocOriginX();
+        int oy = this.DocOriginY();
+        int cx0 = ox + this.state.cropX * z / 100;
+        int cy0 = oy + this.state.cropY * z / 100;
+        int cx1 = ox + (this.state.cropX + this.state.cropW) * z / 100;
+        int cy1 = oy + (this.state.cropY + this.state.cropH) * z / 100;
+        int tol = 14;
+        if (Math.Abs(sx - cx0) <= tol && Math.Abs(sy - cy0) <= tol) { return 1; }
+        if (Math.Abs(sx - cx1) <= tol && Math.Abs(sy - cy0) <= tol) { return 2; }
+        if (Math.Abs(sx - cx1) <= tol && Math.Abs(sy - cy1) <= tol) { return 3; }
+        if (Math.Abs(sx - cx0) <= tol && Math.Abs(sy - cy1) <= tol) { return 4; }
+        if (sx >= cx0 && sx <= cx1 && sy >= cy0 && sy <= cy1) { return 5; }
+        return 0;
+    }
+
+    void UpdateCropDrag(int dx, int dy, bool shiftHeld) {
+        if (this.state == null || this.doc == null) { return; }
+        int dw = this.doc.width;
+        int dh = this.doc.height;
+        int minSz = 16;
+        if (this.cropDragMode == 5) {
+            int nx = this.cropStartX + (dx - this.dragStartMouseX);
+            int ny = this.cropStartY + (dy - this.dragStartMouseY);
+            if (nx < 0) { nx = 0; }
+            if (ny < 0) { ny = 0; }
+            if (nx + this.cropStartW > dw) { nx = Math.Max(0, dw - this.cropStartW); }
+            if (ny + this.cropStartH > dh) { ny = Math.Max(0, dh - this.cropStartH); }
+            this.state.cropX = nx;
+            this.state.cropY = ny;
+            this.state.cropW = this.cropStartW;
+            this.state.cropH = this.cropStartH;
+            return;
+        }
+        if (this.cropDragMode >= 1 && this.cropDragMode <= 4) {
+            int x0 = this.cropStartX;
+            int y0 = this.cropStartY;
+            int x1 = this.cropStartX + this.cropStartW;
+            int y1 = this.cropStartY + this.cropStartH;
+            int cdx = Math.Max(0, Math.Min(dw, dx));
+            int cdy = Math.Max(0, Math.Min(dh, dy));
+            if (this.cropDragMode == 1) { x0 = Math.Min(x1 - minSz, cdx); y0 = Math.Min(y1 - minSz, cdy); }
+            else if (this.cropDragMode == 2) { x1 = Math.Max(x0 + minSz, cdx); y0 = Math.Min(y1 - minSz, cdy); }
+            else if (this.cropDragMode == 3) { x1 = Math.Max(x0 + minSz, cdx); y1 = Math.Max(y0 + minSz, cdy); }
+            else if (this.cropDragMode == 4) { x0 = Math.Min(x1 - minSz, cdx); y1 = Math.Max(y0 + minSz, cdy); }
+            this.state.cropX = x0;
+            this.state.cropY = y0;
+            this.state.cropW = Math.Max(minSz, x1 - x0);
+            this.state.cropH = Math.Max(minSz, y1 - y0);
+            return;
+        }
+        int tx = dx;
+        int ty = dy;
+        if (shiftHeld) {
+            int cdx = dx - this.dragStartMouseX;
+            int cdy = dy - this.dragStartMouseY;
+            int adx = cdx < 0 ? (0 - cdx) : cdx;
+            int ady = cdy < 0 ? (0 - cdy) : cdy;
+            int side = adx > ady ? adx : ady;
+            tx = this.dragStartMouseX + (cdx < 0 ? (0 - side) : side);
+            ty = this.dragStartMouseY + (cdy < 0 ? (0 - side) : side);
+        }
+        int nx0 = Math.Max(0, Math.Min(this.dragStartMouseX, tx));
+        int ny0 = Math.Max(0, Math.Min(this.dragStartMouseY, ty));
+        int nx1 = Math.Min(dw, Math.Max(this.dragStartMouseX, tx));
+        int ny1 = Math.Min(dh, Math.Max(this.dragStartMouseY, ty));
+        this.state.cropX = nx0;
+        this.state.cropY = ny0;
+        this.state.cropW = Math.Max(1, nx1 - nx0);
+        this.state.cropH = Math.Max(1, ny1 - ny0);
+    }
+
+    void SnapGradientPoint(int dx, int dy, bool shiftHeld) {
+        if (!shiftHeld) {
+            this.gradX1 = dx;
+            this.gradY1 = dy;
+            return;
+        }
+        double vx = (double)(dx - this.gradX0);
+        double vy = (double)(dy - this.gradY0);
+        double dist = Math.Sqrt(vx * vx + vy * vy);
+        if (dist < 1.0) { this.gradX1 = dx; this.gradY1 = dy; return; }
+        double ang = Math.Atan2(vy, vx);
+        double step = 0.7853981633974483; // 45 deg
+        double snapped = Math.Round(ang / step) * step;
+        this.gradX1 = this.gradX0 + (int)(Math.Cos(snapped) * dist + 0.5);
+        this.gradY1 = this.gradY0 + (int)(Math.Sin(snapped) * dist + 0.5);
     }
 }

@@ -631,6 +631,20 @@ public partial class PsCanvasControl : Control {
             }
             c.DrawRect(cx, cy, cw, ch, unchecked((int)0xFFFFFFFF), 1);
             c.DrawRect(cx - 1, cy - 1, cw + 2, ch + 2, unchecked((int)0xFF2680EB), 1);
+            // Photoshop 风格 L 型角点裁剪手柄（支持拖动角点微调或拖动框内平移）
+            int arm = Math.Min(16, Math.Min(cw / 3, ch / 3));
+            if (arm >= 5) {
+                int brk = unchecked((int)0xFFFFFFFF);
+                int thk = 3;
+                c.FillRect(cx - 1, cy - 1, arm, thk, brk);
+                c.FillRect(cx - 1, cy - 1, thk, arm, brk);
+                c.FillRect(cx + cw - arm + 1, cy - 1, arm, thk, brk);
+                c.FillRect(cx + cw - thk + 1, cy - 1, thk, arm, brk);
+                c.FillRect(cx - 1, cy + ch - thk + 1, arm, thk, brk);
+                c.FillRect(cx - 1, cy + ch - arm + 1, thk, arm, brk);
+                c.FillRect(cx + cw - arm + 1, cy + ch - thk + 1, arm, thk, brk);
+                c.FillRect(cx + cw - thk + 1, cy + ch - arm + 1, thk, arm, brk);
+            }
         }
 
         // 自由变换预览框与角点+边中点 8 控制手柄（支持任意旋转角 + HiDPI 自适应）
@@ -928,6 +942,12 @@ public partial class PsCanvasControl : Control {
             liveDragHud = "裁剪 " + Convert.ToString(this.state.cropW) + " × " + Convert.ToString(this.state.cropH) + " px";
         } else if (this.draggingNewGuide || this.draggingExistingGuideIdx >= 0) {
             liveDragHud = (this.draggingNewGuideVertical ? "垂直参考线 X: " : "水平参考线 Y: ") + Convert.ToString(this.draggingNewGuidePos) + " px";
+        } else if (this.draggingGradient) {
+            double gdx = (double)(this.gradX1 - this.gradX0);
+            double gdy = (double)(this.gradY1 - this.gradY0);
+            int gLen = (int)(Math.Sqrt(gdx * gdx + gdy * gdy) + 0.5);
+            int gDeg = (int)Math.Round(Math.Atan2(gdy, gdx) * 57.29577951308232);
+            liveDragHud = "渐变 " + Convert.ToString(gDeg) + "° · " + Convert.ToString(gLen) + " px";
         }
         if (liveDragHud != "") {
             int lFs = Math.Max(10, app.Scale(11));
@@ -961,6 +981,61 @@ public partial class PsCanvasControl : Control {
             c.DrawRoundRect(hX, hY, hW, hH, app.Scale(14), hBd, 1);
             int hTxX = hX + Math.Max(app.Scale(10), (hW - hTw) / 2);
             c.DrawTextBold(hTxX, Canvas.CenterTextY(hY, hH, hFs), this.hudToastText, hTx, hFs);
+        }
+
+        // 左下角模式操作提示胶囊（裁剪 / 自由变换 / 钢笔路径等复合操作即时引导）
+        string modeHint = "";
+        if (this.state.cropPending) {
+            modeHint = "Enter 应用裁剪 · Esc 取消 · 拖动角点或框内微调";
+        } else if (this.state.transformPending) {
+            modeHint = "Enter 应用变换 · Esc 取消 · Shift 等比/15° · Alt 暂关吸附";
+        } else if (this.state.activeTool == PsToolId.Pen() && this.penAxQ8 != null && this.penAxQ8.Count > 0) {
+            modeHint = "Enter 描边 · Ctrl+Enter 转选区 · Backspace 撤销锚点 · Esc 清除";
+        }
+        if (modeHint != "") {
+            int mFs = Math.Max(10, app.Scale(11));
+            int mTw = Canvas.MeasureText(modeHint, mFs);
+            int mW = Math.Min(mTw + app.Scale(20), Math.Max(app.Scale(140), this.bw - r - app.Scale(24)));
+            int mH = app.Scale(24);
+            int mX = this.bx + r + app.Scale(12);
+            int mY = this.by + this.bh - mH - app.Scale(12);
+            int mBg = t != null ? t.tooltipBg : unchecked((int)0xDF1E222A);
+            int mBd = t != null ? t.tooltipBorder : unchecked((int)0xFF444A54);
+            int mTx = t != null ? t.tooltipText : unchecked((int)0xFFE5E7EB);
+            c.FillRoundRect(mX, mY, mW, mH, app.Scale(4), mBg);
+            c.DrawRoundRect(mX, mY, mW, mH, app.Scale(4), mBd, 1);
+            c.DrawText(mX + app.Scale(10), Canvas.CenterTextY(mY, mH, mFs), modeHint, mTx, mFs);
+        }
+
+        // 放大超出视口时自动浮现右下角交互式画布导航缩略图（点击/拖拽快速定位）
+        if (this.ShouldShowMinimap()) {
+            this.ComputeMinimapRect(app);
+            int mx = this.miniX;
+            int my = this.miniY;
+            int mw = this.miniW;
+            int mh = this.miniH;
+            int padBox = app.Scale(4);
+            int navBg = t != null ? t.tooltipBg : unchecked((int)0xE61A1D24);
+            int navBd = t != null ? t.borderPrimary : unchecked((int)0xFF4A505C);
+            c.FillRoundRect(mx - padBox, my - padBox, mw + padBox * 2, mh + padBox * 2, app.Scale(6), navBg);
+            c.DrawRoundRect(mx - padBox, my - padBox, mw + padBox * 2, mh + padBox * 2, app.Scale(6), navBd, 1);
+            c.BlitImage(this.memKey, mx, my, mw, mh, 0, 0, this.compositeBuffer.Width, this.compositeBuffer.Height);
+            c.DrawRect(mx, my, mw, mh, unchecked((int)0x66FFFFFF), 1);
+            int vx0 = mx + Math.Max(0, (this.bx + r - dx) * mw / Math.Max(1, dw));
+            int vy0 = my + Math.Max(0, (this.by + r - dy) * mh / Math.Max(1, dh));
+            int vx1 = mx + Math.Min(mw, (this.bx + this.bw - dx) * mw / Math.Max(1, dw));
+            int vy1 = my + Math.Min(mh, (this.by + this.bh - dy) * mh / Math.Max(1, dh));
+            int vw = Math.Max(8, vx1 - vx0);
+            int vh = Math.Max(8, vy1 - vy0);
+            if (vx0 + vw > mx + mw) { vx0 = mx + mw - vw; }
+            if (vy0 + vh > my + mh) { vy0 = my + mh - vh; }
+            c.DrawRect(vx0, vy0, vw, vh, unchecked((int)0xFF38BDF8), 2);
+            c.DrawRect(vx0 - 1, vy0 - 1, vw + 2, vh + 2, unchecked((int)0x99000000), 1);
+            string zTag = Convert.ToString(this.state.zoomPercent) + "%";
+            int zFs = Math.Max(9, app.Scale(9));
+            int zTw = Canvas.MeasureText(zTag, zFs);
+            c.FillRoundRect(mx + mw - zTw - app.Scale(8), my + mh - app.Scale(15), zTw + app.Scale(6), app.Scale(13), app.Scale(3), unchecked((int)0xCC11141A));
+            c.DrawText(mx + mw - zTw - app.Scale(5), my + mh - app.Scale(14), zTag, unchecked((int)0xFFF0F4F8), zFs);
         }
 
         c.PopClip();

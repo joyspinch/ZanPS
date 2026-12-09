@@ -99,6 +99,15 @@ public partial class PsCanvasControl : Control {
 
         if (this.doc == null) { return; }
 
+        // 点击右下角画布导航缩略图直接定位视口
+        if (this.HitMinimap(e.x, e.y)) {
+            this.draggingMinimap = true;
+            this.PanToMinimapPoint(e.x, e.y);
+            if (a != null) { a.RequestRedraw(); }
+            this.NotifyStatus();
+            return;
+        }
+
         // 商业 PS 灵魂交互：画笔/橡皮/油漆桶/渐变/形状下按住 Alt 临时吸管取色
         bool altSample = (e.modifiers & 4) != 0 && !this.state.transformPending && !this.state.cropPending
             && (this.state.activeTool == PsToolId.Brush()
@@ -485,13 +494,23 @@ public partial class PsCanvasControl : Control {
             if (a != null) { a.RequestRedraw(); }
         } else if (this.state.activeTool == PsToolId.Crop()) {
             this.draggingCrop = true;
-            this.state.cropPending = true;
             this.dragStartMouseX = dx;
             this.dragStartMouseY = dy;
-            this.state.cropX = Math.Max(0, Math.Min(this.doc.width - 1, dx));
-            this.state.cropY = Math.Max(0, Math.Min(this.doc.height - 1, dy));
-            this.state.cropW = 1;
-            this.state.cropH = 1;
+            int hit = this.HitCropHandle(e.x, e.y);
+            if (hit > 0) {
+                this.cropDragMode = hit;
+                this.cropStartX = this.state.cropX;
+                this.cropStartY = this.state.cropY;
+                this.cropStartW = this.state.cropW;
+                this.cropStartH = this.state.cropH;
+            } else {
+                this.cropDragMode = 0;
+                this.state.cropPending = true;
+                this.state.cropX = Math.Max(0, Math.Min(this.doc.width - 1, dx));
+                this.state.cropY = Math.Max(0, Math.Min(this.doc.height - 1, dy));
+                this.state.cropW = 1;
+                this.state.cropH = 1;
+            }
             if (a != null) { a.RequestRedraw(); }
         } else if (this.state.activeTool == PsToolId.Text()) {
             this.StampTextAt(dx, dy, this.state.textContent, this.state.textSize, this.state.fgColor);
@@ -522,6 +541,12 @@ public partial class PsCanvasControl : Control {
         this.state.cursorDocY = dy;
 
         App a = this.FindApp();
+        if (this.draggingMinimap) {
+            this.PanToMinimapPoint(e.x, e.y);
+            if (a != null) { a.RequestRedraw(); }
+            this.NotifyStatus();
+            return;
+        }
         if (this.draggingExistingGuideIdx >= 0 && this.doc != null && this.doc.guides != null
                 && this.draggingExistingGuideIdx < this.doc.guides.Count) {
             PsGuide g = this.doc.guides[this.draggingExistingGuideIdx];
@@ -813,8 +838,7 @@ public partial class PsCanvasControl : Control {
             this.strokePrevDocY = dy;
             this.CompositeDirtyRectRefresh(dirtyX0, dirtyY0, dirtyX1, dirtyY1);
         } else if (this.draggingGradient) {
-            this.gradX1 = dx;
-            this.gradY1 = dy;
+            this.SnapGradientPoint(dx, dy, (e.modifiers & 1) != 0);
             if (a != null) { a.RequestRedraw(); }
         } else if (this.draggingMarquee) {
             bool shiftHeld = (e.modifiers & 1) != 0;
@@ -846,14 +870,7 @@ public partial class PsCanvasControl : Control {
             }
             if (a != null) { a.RequestRedraw(); }
         } else if (this.draggingCrop) {
-            int x0 = Math.Min(this.dragStartMouseX, dx);
-            int y0 = Math.Min(this.dragStartMouseY, dy);
-            int x1 = Math.Max(this.dragStartMouseX, dx);
-            int y1 = Math.Max(this.dragStartMouseY, dy);
-            this.state.cropX = Math.Max(0, x0);
-            this.state.cropY = Math.Max(0, y0);
-            this.state.cropW = Math.Max(1, Math.Min(this.state.docWidth, x1) - this.state.cropX);
-            this.state.cropH = Math.Max(1, Math.Min(this.state.docHeight, y1) - this.state.cropY);
+            this.UpdateCropDrag(dx, dy, (e.modifiers & 1) != 0);
             if (a != null) { a.RequestRedraw(); }
         } else if (this.draggingEyedropper && this.doc != null && this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
             int picked = this.doc.ReadCompositePixel(dx, dy, this.compositeBuffer.Pixels);
@@ -1052,6 +1069,8 @@ public partial class PsCanvasControl : Control {
         this.draggingTransformRotate = false;
         this.draggingLasso = false;
         this.draggingCrop = false;
+        this.cropDragMode = 0;
+        this.draggingMinimap = false;
         this.draggingEyedropper = false;
         App a = this.FindApp();
         if (a != null) {
@@ -1071,6 +1090,30 @@ public partial class PsCanvasControl : Control {
 
     public override void OnWheel(RoutedEventArgs e) {
         base.OnWheel(e);
+        if (this.state == null) { return; }
+        App a = this.FindApp();
+        // Alt+滚轮：在画笔/修补类工具下快速调节笔刷大小并显示中央预览环
+        if ((e.modifiers & 4) != 0 && (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser()
+                || this.state.activeTool == PsToolId.CloneStamp() || this.state.activeTool == PsToolId.SpotHeal()
+                || this.state.activeTool == PsToolId.DodgeBurn() || this.state.activeTool == PsToolId.Sponge()
+                || this.state.activeTool == PsToolId.Retouch() || this.state.activeTool == PsToolId.Liquify())) {
+            int step = this.state.brushSize >= 60 ? 8 : (this.state.brushSize >= 20 ? 4 : 2);
+            this.state.brushSize = e.delta > 0
+                ? Math.Min(256, this.state.brushSize + step)
+                : Math.Max(2, this.state.brushSize - step);
+            this.ShowHudToast("画笔大小 " + Convert.ToString(this.state.brushSize) + " px");
+            this.ShowBrushPreview();
+            this.NotifyStatus();
+            if (a != null) { a.RequestRedraw(); }
+            return;
+        }
+        // Shift+滚轮：水平平移画布视口
+        if ((e.modifiers & 1) != 0) {
+            this.panX = this.panX + (e.delta > 0 ? 72 : -72);
+            this.NotifyStatus();
+            if (a != null) { a.RequestRedraw(); }
+            return;
+        }
         int oldZoom = Math.Max(1, this.state.zoomPercent);
         int next = e.delta > 0
             ? Math.Max(oldZoom + 5, (int)((double)oldZoom * 1.15 + 0.5))
@@ -1093,7 +1136,6 @@ public partial class PsCanvasControl : Control {
 
         this.ShowHudToast("缩放 " + Convert.ToString(next) + "%");
         this.NotifyStatus();
-        App a = this.FindApp();
         if (a != null) { a.RequestRedraw(); }
     }
 }

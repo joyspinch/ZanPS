@@ -25,6 +25,7 @@ public class PsAiPanel {
     public ChatView chatView;
     public List<ChatMessage> chatMsgs;
     public Input aiPromptInput;
+    public Button sendBtn;
 
     public PsAiConversation conversation;
     private PsCancelToken activeCancel;
@@ -141,11 +142,11 @@ public class PsAiPanel {
         this.aiPromptInput = new Input("输入修图指令 (支持多轮上下文)...");
         this.aiPromptInput.SetProp("style", "flex:1;min-width:0;");
         this.aiPromptInput.Submit.Add(this.OnSendPrompt);
-        Button sendBtn = new Button("执行") { Class = "small primary" };
-        sendBtn.SetProp("style", "flex-shrink:0;min-width:48px;");
-        sendBtn.Click.Add(this.OnSendPrompt);
+        this.sendBtn = new Button("执行") { Class = "small primary", Tip = "发送 AI 修图或对话指令 (Enter)" };
+        this.sendBtn.SetProp("style", "flex-shrink:0;min-width:52px;");
+        this.sendBtn.Click.Add(this.OnSendPrompt);
         inputRow.Add(this.aiPromptInput);
-        inputRow.Add(sendBtn);
+        inputRow.Add(this.sendBtn);
         this.root.Add(inputRow);
 
         return this.root;
@@ -161,6 +162,7 @@ public class PsAiPanel {
         }
         if (this.cancelBtn != null) { this.cancelBtn.SetShown(false); }
         if (this.aiModeBadge != null) { this.aiModeBadge.Text = "正在中止..."; }
+        if (this.canvas != null) { this.canvas.ShowHudToast("正在中止 AI 任务..."); }
     }
 
     void OnClearConversation() {
@@ -172,6 +174,7 @@ public class PsAiPanel {
             this.chatMsgs.Add(ChatMessage.Create("assistant", "已清空多轮对话记忆，可以开始新的修图指令。"));
         }
         if (this.chatView != null) { this.chatView.Invalidate(); }
+        if (this.canvas != null) { this.canvas.ShowHudToast("已清空 AI 对话记忆"); }
     }
 
     static byte[] CaptureMask(PsTileDocument doc) {
@@ -268,6 +271,9 @@ public class PsAiPanel {
         if (this.variantLabel != null) {
             this.variantLabel.Text = "候选 " + Convert.ToString(nextIdx + 1) + "/" + Convert.ToString(cnt);
         }
+        if (this.canvas != null) {
+            this.canvas.ShowHudToast("切换 AI 候选 " + Convert.ToString(nextIdx + 1) + "/" + Convert.ToString(cnt));
+        }
         if (this.onMutated != null) { this.onMutated(); }
     }
 
@@ -277,6 +283,10 @@ public class PsAiPanel {
         }
         if (this.cancelBtn != null) {
             this.cancelBtn.SetShown(this.aiBusy);
+        }
+        if (this.sendBtn != null) {
+            this.sendBtn.Disabled = this.aiBusy;
+            this.sendBtn.SetText(this.aiBusy ? "生成中..." : "执行");
         }
     }
 
