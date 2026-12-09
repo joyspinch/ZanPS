@@ -46,6 +46,9 @@ public class PsLayersPanel {
     public Control adjP3Group;
     public Control renameRow;
     public Input renameInput;
+    public Input searchInput;
+    public Button searchClearBtn;
+    private string layerSearchText;
     public ScrollColumn layerListCol;
     private List<Label> rowOpacityLabels;
     private List<PsLayerThumbControl> rowThumbs;
@@ -62,6 +65,7 @@ public class PsLayersPanel {
         this.rowThumbs = new List<PsLayerThumbControl>();
         this.lastRefreshedDoc = null;
         this.lastLayerStructKey = "";
+        this.layerSearchText = "";
         this.layerCtxMenu = null;
         this.syncingLayerUi = false;
     }
@@ -110,8 +114,10 @@ public class PsLayersPanel {
         Label opLbl = new Label { Text = "不透明度", Class = "secondary small" };
         this.opacitySlider = new Slider(0, 100);
         this.opacitySlider.Value = 100;
+        this.opacitySlider.Tip = "拖动调节不透明度 · 双击复位 100%";
         this.opacitySlider.SetProp("style", "flex:1;min-width:0;");
         this.opacitySlider.Change.Add(this.OnLayerPropsChanged);
+        this.opacitySlider.OnDoubleClick(this.OnResetOpacitySlider);
         this.opacityValLabel = new Label { Text = "100%", Class = "small" };
         this.opacityValLabel.SetProp("style", "min-width:44px;flex-shrink:0;text-align:right;");
         opRow.Add(opLbl);
@@ -124,8 +130,10 @@ public class PsLayersPanel {
         Label fillLbl = new Label { Text = "填充 Fill", Class = "secondary small" };
         this.fillSlider = new Slider(0, 100);
         this.fillSlider.Value = 100;
+        this.fillSlider.Tip = "拖动调节填充不透明度 · 双击复位 100%";
         this.fillSlider.SetProp("style", "flex:1;min-width:0;");
         this.fillSlider.Change.Add(this.OnLayerPropsChanged);
+        this.fillSlider.OnDoubleClick(this.OnResetFillSlider);
         this.fillValLabel = new Label { Text = "100%", Class = "small" };
         this.fillValLabel.SetProp("style", "min-width:44px;flex-shrink:0;text-align:right;");
         fillRow.Add(fillLbl);
@@ -283,6 +291,21 @@ public class PsLayersPanel {
         this.adjRow.SetShown(false);
         this.root.Add(this.adjRow);
 
+        Control searchRow = new Control("layer-search-row");
+        searchRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:4px;flex-shrink:0;");
+        this.searchInput = new Input("搜索图层名称...");
+        this.searchInput.name = "layer-search-input";
+        this.searchInput.SetProp("style", "flex:1;min-width:0;height:22px;");
+        this.searchInput.Change.Add(this.OnSearchChanged);
+        this.searchClearBtn = new Button("×") { Class = "tiny ghost", Tip = "清除图层筛选" };
+        this.searchClearBtn.name = "layer-search-clear";
+        this.searchClearBtn.SetProp("style", "width:22px;height:22px;padding:0;flex-shrink:0;");
+        this.searchClearBtn.Click.Add(this.OnClearSearch);
+        this.searchClearBtn.SetShown(false);
+        searchRow.Add(this.searchInput);
+        searchRow.Add(this.searchClearBtn);
+        this.root.Add(searchRow);
+
         this.layerListCol = new ScrollColumn();
         this.layerListCol.SetProp("style", "flex:1;min-height:0;gap:2px;background:var(--bg-primary);padding:4px;border-radius:var(--radius-small);border:1px solid var(--border-secondary);");
         this.root.Add(this.layerListCol);
@@ -365,7 +388,7 @@ public class PsLayersPanel {
 
     string ComputeLayerStructKey(PsTileDocument doc) {
         if (doc == null || doc.layers == null) { return ""; }
-        string s = Convert.ToString(doc.activeLayerIndex) + "|" + Convert.ToString(doc.layers.Count);
+        string s = Convert.ToString(doc.activeLayerIndex) + "|" + Convert.ToString(doc.layers.Count) + "|" + this.layerSearchText;
         for (int i = 0; i < doc.layers.Count; i = i + 1) {
             PsTileLayer l = doc.layers[i];
             int depth = doc.LayerNestDepth(i);
@@ -405,9 +428,11 @@ public class PsLayersPanel {
             else { this.rowOpacityLabels = new List<Label>(); }
             if (this.rowThumbs != null) { this.rowThumbs.Clear(); }
             else { this.rowThumbs = new List<PsLayerThumbControl>(); }
+            string qFilter = this.layerSearchText != null ? this.layerSearchText.Trim().ToLower() : "";
             for (int i = 0; i < doc.layers.Count; i = i + 1) {
                 PsTileLayer layer = doc.layers[i];
-                if (layer.IsGroupEnd() || doc.IsLayerHiddenByCollapsedGroup(i)) {
+                bool filterHide = qFilter != "" && (layer.name == null || !layer.name.ToLower().Contains(qFilter));
+                if (layer.IsGroupEnd() || doc.IsLayerHiddenByCollapsedGroup(i) || filterHide) {
                     this.rowOpacityLabels.Add(null);
                     this.rowThumbs.Add(null);
                     continue;
@@ -424,7 +449,7 @@ public class PsLayersPanel {
                 Button eyeBtn = new Button("") {
                     Class = "tiny ghost",
                     Icon = layer.visible ? "eye" : "eye-off",
-                    Tip = layer.visible ? "隐藏图层" : "显示图层"
+                    Tip = layer.visible ? "隐藏图层 (Alt+点击独显)" : "显示图层 (Alt+点击独显)"
                 };
                 eyeBtn.SetProp("style", "flex-shrink:0;width:24px;height:24px;padding:0;");
                 PsLayerRowAction eyeAct = new PsLayerRowAction(this, i, 1);
@@ -685,12 +710,60 @@ public class PsLayersPanel {
         if (this.onMutated != null) { this.onMutated(); }
     }
 
+    void OnResetOpacitySlider() {
+        if (this.opacitySlider == null) { return; }
+        this.opacitySlider.Value = 100;
+        this.OnLayerPropsChanged();
+        if (this.canvas != null) { this.canvas.ShowHudToast("图层不透明度复位 100%"); }
+    }
+
+    void OnResetFillSlider() {
+        if (this.fillSlider == null) { return; }
+        this.fillSlider.Value = 100;
+        this.OnLayerPropsChanged();
+        if (this.canvas != null) { this.canvas.ShowHudToast("图层填充复位 100%"); }
+    }
+
+    void OnSearchChanged() {
+        string txt = this.searchInput != null ? this.searchInput.Text.Get() : "";
+        this.layerSearchText = txt != null ? txt : "";
+        if (this.searchClearBtn != null) { this.searchClearBtn.SetShown(this.layerSearchText != ""); }
+        this.Refresh();
+    }
+
+    void OnClearSearch() {
+        this.layerSearchText = "";
+        if (this.searchInput != null) { this.searchInput.Text = ""; }
+        if (this.searchClearBtn != null) { this.searchClearBtn.SetShown(false); }
+        this.Refresh();
+    }
+
     public void ToggleLayerVis(int idx) {
         if (this.canvas == null || this.canvas.doc == null) { return; }
-        if (idx < 0 || idx >= this.canvas.doc.layers.Count) { return; }
-        PsTileLayer target = this.canvas.doc.layers[idx];
-        target.visible = !target.visible;
-        this.canvas.doc.CommitHistory((target.visible ? "显示图层 " : "隐藏图层 ") + target.name, false);
+        PsTileDocument doc = this.canvas.doc;
+        if (idx < 0 || idx >= doc.layers.Count) { return; }
+        PsTileLayer target = doc.layers[idx];
+        App a = this.root != null ? this.root.FindApp() : null;
+        bool altHeld = a != null && a.window != null && (a.window.EventMods() & 4) != 0;
+        if (altHeld && !target.IsGroupEnd()) {
+            bool alreadySolo = target.visible;
+            if (alreadySolo) {
+                for (int i = 0; i < doc.layers.Count; i = i + 1) {
+                    if (i != idx && !doc.layers[i].IsGroupStart() && !doc.layers[i].IsGroupEnd() && doc.layers[i].visible) {
+                        alreadySolo = false; break;
+                    }
+                }
+            }
+            for (int i = 0; i < doc.layers.Count; i = i + 1) {
+                if (doc.layers[i].IsGroupStart() || doc.layers[i].IsGroupEnd()) { continue; }
+                doc.layers[i].visible = alreadySolo ? true : (i == idx);
+            }
+            doc.CommitHistory(alreadySolo ? "恢复全部图层可见" : ("独显图层 " + target.name), false);
+            this.canvas.ShowHudToast(alreadySolo ? "已恢复全部图层可见" : ("独显图层「" + target.name + "」"));
+        } else {
+            target.visible = !target.visible;
+            doc.CommitHistory((target.visible ? "显示图层 " : "隐藏图层 ") + target.name, false);
+        }
         this.canvas.CompositeRefresh();
         this.Refresh();
         if (this.onMutated != null) { this.onMutated(); }

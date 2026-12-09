@@ -14,15 +14,20 @@ public class PsColorHistoryPanel {
 
     public Panel root;
     public ColorPicker colorPicker;
-    public Label hexReadoutLabel;
+    public Control colorChip;
+    public Input hexInput;
+    public Label rgbReadoutLabel;
+    public Label historyHeaderLabel;
     public ScrollColumn historyCol;
     private List<Button> recentButtons;
+    private bool syncingHexInput;
 
     public PsColorHistoryPanel(PsEditorState state, PsCanvasControl canvas, PsPanelCb onMutated) {
         this.state = state;
         this.canvas = canvas;
         this.onMutated = onMutated;
         this.recentButtons = new List<Button>();
+        this.syncingHexInput = false;
     }
 
     public Panel Build() {
@@ -34,9 +39,26 @@ public class PsColorHistoryPanel {
         this.colorPicker.Change.Add(this.OnColorPicked);
         this.root.Add(this.colorPicker);
 
-        this.hexReadoutLabel = new Label { Text = PsColorHistoryPanel.FormatColorReadout(this.state.fgColor), Class = "small" };
-        this.hexReadoutLabel.SetProp("style", "padding:3px 6px;background:var(--bg-primary);border:1px solid var(--border-secondary);border-radius:var(--radius-small);color:var(--text-primary);");
-        this.root.Add(this.hexReadoutLabel);
+        Control hexRow = new Control("color-hex-row");
+        hexRow.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:5px;flex-shrink:0;");
+        this.colorChip = new Control("color-fg-chip");
+        this.colorChip.SetProp("style", "width:20px;height:20px;flex-shrink:0;border-radius:var(--radius-small);background:" + PsColorHistoryPanel.FormatHexOnly(this.state.fgColor) + ";border:1px solid var(--border-primary);");
+        this.hexInput = new Input("#RRGGBB");
+        this.hexInput.name = "color-hex-input";
+        this.hexInput.Text = PsColorHistoryPanel.FormatHexOnly(this.state.fgColor);
+        this.hexInput.SetProp("style", "width:84px;height:22px;flex-shrink:0;");
+        this.hexInput.Submit.Add(this.OnHexSubmitted);
+        Button copyBtn = new Button("") { Class = "tiny ghost", Icon = "copy", Tip = "复制 HEX 色值到剪贴板" };
+        copyBtn.name = "color-hex-copy";
+        copyBtn.SetProp("style", "width:24px;height:22px;padding:0;flex-shrink:0;");
+        copyBtn.Click.Add(this.OnCopyHex);
+        this.rgbReadoutLabel = new Label { Text = PsColorHistoryPanel.FormatRgbOnly(this.state.fgColor), Class = "secondary small" };
+        this.rgbReadoutLabel.SetProp("style", "flex:1;min-width:0;text-align:right;");
+        hexRow.Add(this.colorChip);
+        hexRow.Add(this.hexInput);
+        hexRow.Add(copyBtn);
+        hexRow.Add(this.rgbReadoutLabel);
+        this.root.Add(hexRow);
 
         int[] studioPalette = new int[] {
             unchecked((int)0xFF18181B), unchecked((int)0xFFFFFFFF), unchecked((int)0xFFEF4444), unchecked((int)0xFFF97316), unchecked((int)0xFFF59E0B), unchecked((int)0xFF22C55E),
@@ -91,10 +113,10 @@ public class PsColorHistoryPanel {
 
         Control hHeader = new Control("history-header-row");
         hHeader.SetProp("style", "display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:6px;flex-shrink:0;");
-        Label hLbl = new Label { Text = "历史记录 & 快照", Class = "secondary small" };
+        this.historyHeaderLabel = new Label { Text = "历史记录 & 快照", Class = "secondary small" };
         Button snapBtn = new Button("+ 快照") { Class = "tiny secondary", Tip = "保存当前画布为命名历史快照" };
         snapBtn.Click.Add(this.OnCreateSnapshot);
-        hHeader.Add(hLbl);
+        hHeader.Add(this.historyHeaderLabel);
         hHeader.Add(snapBtn);
         this.root.Add(hHeader);
 
@@ -117,16 +139,68 @@ public class PsColorHistoryPanel {
             + hexDigits.Substring((b >> 4) & 15, 1) + hexDigits.Substring(b & 15, 1);
     }
 
-    static string FormatColorReadout(int argb) {
+    static string FormatRgbOnly(int argb) {
         int r = (argb >> 16) & 255;
         int g = (argb >> 8) & 255;
         int b = argb & 255;
-        return PsColorHistoryPanel.FormatHexOnly(argb) + " · RGB(" + Convert.ToString(r) + ", " + Convert.ToString(g) + ", " + Convert.ToString(b) + ")";
+        return "RGB(" + Convert.ToString(r) + "," + Convert.ToString(g) + "," + Convert.ToString(b) + ")";
+    }
+
+    static int ParseHexNibble(char ch) {
+        if (ch >= '0' && ch <= '9') { return (int)ch - (int)'0'; }
+        if (ch >= 'a' && ch <= 'f') { return 10 + ((int)ch - (int)'a'); }
+        if (ch >= 'A' && ch <= 'F') { return 10 + ((int)ch - (int)'A'); }
+        return -1;
+    }
+
+    static bool TryParseHexColor(string raw, ref int outArgb) {
+        if (raw == null) { return false; }
+        string s = raw.Trim();
+        if (s.StartsWith("#")) { s = s.Substring(1); }
+        if (s.Length != 6) { return false; }
+        int val = 0;
+        for (int i = 0; i < 6; i = i + 1) {
+            int nib = PsColorHistoryPanel.ParseHexNibble(s[i]);
+            if (nib < 0) { return false; }
+            val = (val << 4) | nib;
+        }
+        outArgb = unchecked((int)0xFF000000) | val;
+        return true;
+    }
+
+    void OnHexSubmitted() {
+        if (this.syncingHexInput || this.hexInput == null || this.state == null) { return; }
+        int parsed = 0;
+        if (!PsColorHistoryPanel.TryParseHexColor(this.hexInput.Text.Get(), ref parsed)) {
+            if (this.canvas != null) { this.canvas.ShowHudToast("色值格式需为 #RRGGBB"); }
+            this.RefreshColorReadout();
+            return;
+        }
+        this.PickSwatchColor(parsed);
+        if (this.canvas != null) { this.canvas.ShowHudToast("前景色 " + PsColorHistoryPanel.FormatHexOnly(parsed)); }
+    }
+
+    void OnCopyHex() {
+        if (this.state == null) { return; }
+        string hx = PsColorHistoryPanel.FormatHexOnly(this.state.fgColor);
+        Clipboard.SetText(hx);
+        if (this.canvas != null) { this.canvas.ShowHudToast("已复制色值 " + hx); }
     }
 
     public void RefreshColorReadout() {
-        if (this.hexReadoutLabel != null && this.state != null) {
-            this.hexReadoutLabel.Text = PsColorHistoryPanel.FormatColorReadout(this.state.fgColor);
+        if (this.state != null) {
+            string hx = PsColorHistoryPanel.FormatHexOnly(this.state.fgColor);
+            if (this.colorChip != null) {
+                this.colorChip.SetProp("style", "width:20px;height:20px;flex-shrink:0;border-radius:var(--radius-small);background:" + hx + ";border:1px solid var(--border-primary);");
+            }
+            if (this.hexInput != null) {
+                this.syncingHexInput = true;
+                this.hexInput.Text = hx;
+                this.syncingHexInput = false;
+            }
+            if (this.rgbReadoutLabel != null) {
+                this.rgbReadoutLabel.Text = PsColorHistoryPanel.FormatRgbOnly(this.state.fgColor);
+            }
         }
         if (this.state != null && this.state.recentColors != null && this.recentButtons != null) {
             int n = Math.Min(this.recentButtons.Count, this.state.recentColors.Count);
@@ -188,6 +262,7 @@ public class PsColorHistoryPanel {
         if (this.canvas == null || this.canvas.doc == null) { return; }
         int idx = this.canvas.doc.CreateNamedSnapshot("");
         if (idx >= 0) {
+            this.canvas.ShowHudToast("已保存历史快照 #" + Convert.ToString(idx + 1));
             this.RefreshHistory();
             if (this.onMutated != null) { this.onMutated(); }
         }
@@ -197,6 +272,7 @@ public class PsColorHistoryPanel {
         if (this.canvas == null || this.canvas.doc == null) { return; }
         if (this.canvas.doc.RestoreNamedSnapshot(idx)) {
             this.canvas.CompositeRefresh();
+            this.canvas.ShowHudToast("已恢复历史快照");
             this.RefreshHistory();
             if (this.onMutated != null) { this.onMutated(); }
         }
@@ -205,6 +281,9 @@ public class PsColorHistoryPanel {
     public void RefreshHistory() {
         if (this.historyCol == null || this.canvas == null || this.canvas.doc == null) { return; }
         PsTileDocument doc = this.canvas.doc;
+        if (this.historyHeaderLabel != null && doc.history != null) {
+            this.historyHeaderLabel.Text = "历史记录 (" + Convert.ToString(doc.historyIndex + 1) + "/" + Convert.ToString(doc.history.Count) + ")";
+        }
         PsUiCleanup.DetachControlTree(this.historyCol);
         this.historyCol.RemoveAll();
         if (doc.namedSnapshots != null && doc.namedSnapshots.Count > 0) {
@@ -219,10 +298,11 @@ public class PsColorHistoryPanel {
         }
         for (int i = doc.history.Count - 1; i >= 0; i = i - 1) {
             PsDocSnapshot snap = doc.history[i];
-            string prefix = snap.isAi ? "✦ " : (i == doc.historyIndex ? "● " : "• ");
+            bool isFuture = i > doc.historyIndex;
+            string prefix = isFuture ? "↷ " : (snap.isAi ? "✦ " : (i == doc.historyIndex ? "● " : "• "));
             string cls = i == doc.historyIndex ? "tiny secondary" : "tiny ghost";
-            Button hb = new Button(prefix + snap.actionName) { Class = cls };
-            hb.SetProp("style", "justify-content:flex-start;");
+            Button hb = new Button(prefix + snap.actionName) { Class = cls, Tip = isFuture ? "点击重做到此步骤" : "点击回退到此步骤" };
+            hb.SetProp("style", isFuture ? "justify-content:flex-start;opacity:0.55;" : "justify-content:flex-start;");
             PsHistoryRowAction hAct = new PsHistoryRowAction(this, i);
             hb.Click.Add(hAct.Invoke);
             this.historyCol.Add(hb);
@@ -232,6 +312,7 @@ public class PsColorHistoryPanel {
     public void JumpHistory(int idx) {
         if (this.canvas != null) {
             this.canvas.JumpToHistory(idx);
+            this.canvas.ShowHudToast("历史步进至 #" + Convert.ToString(idx + 1));
         }
     }
 

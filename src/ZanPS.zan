@@ -54,6 +54,8 @@ partial class ZanPS : Form {
     static Button optClearSelBtn;
     static PsMenuBarButton optZoomPresetBtn;
     static PsShortcutsModal shortcutsModal;
+    static Button focusModeBtn;
+    static bool focusCanvasMode;
     static int tabCtxTargetIdx;
     static Slider optSizeSlider;
     static Slider optHardSlider;
@@ -332,6 +334,8 @@ partial class ZanPS : Form {
             shortcutsModal = null;
         }
         aiAccountTopBtn = null;
+        focusModeBtn = null;
+        focusCanvasMode = false;
         optZoomPresetBtn = null;
         toolButtons = null;
         toolIds = null;
@@ -621,6 +625,55 @@ partial class ZanPS : Form {
 
     static void OnOpenShortcutsModal() {
         if (shortcutsModal != null) { shortcutsModal.Open(); }
+    }
+
+    static void OnToggleFocusMode() {
+        if (ui == null) { return; }
+        focusCanvasMode = !focusCanvasMode;
+        Panel leftBox = (Panel)ui.Ctl("LeftToolbox");
+        if (leftBox != null) { leftBox.SetShown(!focusCanvasMode); }
+        if (dockHost != null) { dockHost.SetRightVisible(!focusCanvasMode); }
+        if (focusModeBtn != null) {
+            focusModeBtn.Class = focusCanvasMode ? "tiny primary" : "tiny ghost";
+            focusModeBtn.Tip = focusCanvasMode ? "退出专注画布模式 (Tab)" : "专注画布模式 · 隐藏/展开侧栏 (Tab)";
+        }
+        if (canvasView != null) {
+            canvasView.ShowHudToast(focusCanvasMode ? "专注画布模式 · 按 Tab 恢复面板" : "已恢复工作区面板");
+        }
+        App a = ui.GetApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    static void CycleDocTab(bool reverse) {
+        if (workspace == null || workspace.tabs == null || workspace.tabs.Count <= 1) { return; }
+        int n = workspace.tabs.Count;
+        int next = reverse ? ((workspace.activeTabIndex + n - 1) % n) : ((workspace.activeTabIndex + 1) % n);
+        workspace.SwitchTab(next);
+        PsDocumentTab cur = workspace.ActiveTab();
+        if (canvasView != null && cur != null) {
+            canvasView.ShowHudToast("切换文档: " + cur.title);
+        }
+    }
+
+    static void OnResetOptSize() {
+        if (editorState == null) { return; }
+        editorState.brushSize = 24;
+        if (canvasView != null) { canvasView.ShowHudToast("画笔大小复位 24 px"); canvasView.ShowBrushPreview(); }
+        RefreshStatusAndUi();
+    }
+
+    static void OnResetOptHardness() {
+        if (editorState == null) { return; }
+        editorState.brushHardness = 80;
+        if (canvasView != null) { canvasView.ShowHudToast("画笔硬度复位 80%"); canvasView.ShowBrushPreview(); }
+        RefreshStatusAndUi();
+    }
+
+    static void OnResetOptOpacity() {
+        if (editorState == null) { return; }
+        editorState.brushOpacity = 100;
+        if (canvasView != null) { canvasView.ShowHudToast("画笔流量复位 100%"); }
+        RefreshStatusAndUi();
     }
 
     static void OnOpenZoomPresetMenu() {

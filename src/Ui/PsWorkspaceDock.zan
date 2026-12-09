@@ -11,6 +11,7 @@ internal class PsAdaptiveSplitPanel : SplitPanel {
     private int minFirstLogical;
     private int minSecondLogical;
     private bool initialized;
+    public bool hideSecond;
 
     public PsAdaptiveSplitPanel(int orient, int initMode, int initValue, int minFirstLogical, int minSecondLogical)
         : base(orient, 600) {
@@ -19,6 +20,7 @@ internal class PsAdaptiveSplitPanel : SplitPanel {
         this.minFirstLogical = minFirstLogical;
         this.minSecondLogical = minSecondLogical;
         this.initialized = false;
+        this.hideSecond = false;
     }
 
     public override void Arrange(int px, int py, int pw, int ph) {
@@ -40,13 +42,30 @@ internal class PsAdaptiveSplitPanel : SplitPanel {
             }
             this.initialized = true;
         }
+        if (this.hideSecond) {
+            if (pw < 0) { pw = 0; }
+            if (ph < 0) { ph = 0; }
+            this.bx = px;
+            this.by = py;
+            this.bw = pw;
+            this.bh = ph;
+            this.First().Arrange(px, py, pw, ph);
+            this.Second().Arrange(px + pw, py, 0, ph);
+            return;
+        }
         base.Arrange(px, py, pw, ph);
+    }
+
+    public override void OnPaint(App app) {
+        if (this.hideSecond) { return; }
+        base.OnPaint(app);
     }
 }
 
 // Flex 工作区停靠壳：基于标准 SplitPanel + Tabs 组织左侧画布与右侧双段检查器（替代已移除的旧式 DockHost）。
 public class PsWorkspaceDock {
     public SplitPanel rootSplit;
+    private PsAdaptiveSplitPanel adaptiveRoot;
     public SplitPanel rightSplit;
     public Tabs topTabs;
     public Tabs bottomTabs;
@@ -59,7 +78,8 @@ public class PsWorkspaceDock {
         int rightLogical = rightWidthPx > 0 ? rightWidthPx : 340;
         this.savedCanvasWidth = 960;
 
-        this.rootSplit = new PsAdaptiveSplitPanel(SplitPanel.Vertical(), 0, rightLogical, 420, 280);
+        this.adaptiveRoot = new PsAdaptiveSplitPanel(SplitPanel.Vertical(), 0, rightLogical, 420, 280);
+        this.rootSplit = this.adaptiveRoot;
         this.rootSplit.SetProp("style", "flex:1;min-width:0;min-height:0;");
 
         Panel leftPane = this.rootSplit.First();
@@ -110,6 +130,7 @@ public class PsWorkspaceDock {
     public void Show(string id) {
         if (!this.rightVisible && this.rootSplit != null) {
             this.rightVisible = true;
+            if (this.adaptiveRoot != null) { this.adaptiveRoot.hideSecond = false; }
             this.rootSplit.Second().SetShown(true);
             this.rootSplit.SetSize(this.savedCanvasWidth);
         }
@@ -129,16 +150,30 @@ public class PsWorkspaceDock {
         }
     }
 
+    public bool IsRightVisible() {
+        return this.rightVisible;
+    }
+
+    public void SetRightVisible(bool show) {
+        if (this.rootSplit == null || this.rightVisible == show) { return; }
+        this.ToggleRightPanel();
+    }
+
     public void ToggleRightPanel() {
         if (this.rootSplit == null) { return; }
         if (this.rightVisible) {
             this.savedCanvasWidth = this.rootSplit.Size();
             this.rightVisible = false;
+            if (this.adaptiveRoot != null) { this.adaptiveRoot.hideSecond = true; }
             this.rootSplit.Second().SetShown(false);
         } else {
             this.rightVisible = true;
+            if (this.adaptiveRoot != null) { this.adaptiveRoot.hideSecond = false; }
             this.rootSplit.Second().SetShown(true);
             this.rootSplit.SetSize(this.savedCanvasWidth);
+        }
+        if (this.rootSplit.bw > 0 && this.rootSplit.bh > 0) {
+            this.rootSplit.Arrange(this.rootSplit.bx, this.rootSplit.by, this.rootSplit.bw, this.rootSplit.bh);
         }
     }
 
@@ -146,6 +181,7 @@ public class PsWorkspaceDock {
         this.topTabs = null;
         this.bottomTabs = null;
         this.rightSplit = null;
+        this.adaptiveRoot = null;
         this.rootSplit = null;
     }
 }

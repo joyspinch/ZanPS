@@ -41,8 +41,9 @@ public class PsShortcutsModal {
             "选框/形状下 Shift + 拖拽  约束正方形 / 正圆",
             "画布右键  按工具/选区弹出快捷菜单",
             "图层行双击 / 右键  原地改名 / 图层菜单",
+            "Alt + 点击图层眼睛  一键独显 / 恢复全显",
             "拖入外部图片  支持 PNG/JPG/WebP/PSD/ZPS",
-            "标尺拖出参考线 · 移动工具可拖动或拖出删除"
+            "标尺拖出参考线 · 点标尺左上角一键适合屏幕"
         }));
 
         Panel rightCol = new Panel();
@@ -63,8 +64,8 @@ public class PsShortcutsModal {
             "Ctrl+I / Ctrl+Shift+U  反相 / 快速去色",
             "Ctrl+0 / Ctrl+1  适合屏幕 / 100% 实际像素",
             "Ctrl++ / Ctrl+-  缩放 · ≥400% 自动像素网格",
-            "Ctrl+R  显示 / 隐藏标尺",
-            "Ctrl+N / Ctrl+O / Ctrl+S  新建 / 打开 / 保存",
+            "Ctrl+R  显示 / 隐藏标尺 · Tab 专注画布模式",
+            "Ctrl+Tab  切换文档标签 · Ctrl+S 保存工程",
             "F1  打开快捷键速查 · Esc 关闭弹窗"
         }));
 

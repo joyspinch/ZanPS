@@ -234,12 +234,15 @@ public partial class PsCanvasControl : Control {
                 this.state.transformTx = this.state.transformTx + ndx;
                 this.state.transformTy = this.state.transformTy + ndy;
                 this.RefreshTransformPreview();
+                this.ShowHudToast("变换平移 " + Convert.ToString(this.state.transformTx) + ", " + Convert.ToString(this.state.transformTy) + " px");
                 this.NotifyStatus();
                 return;
             }
             if (this.state.activeTool == PsToolId.Move() && this.doc != null) {
                 if (this.doc.TranslateActiveLayer(ndx, ndy)) {
                     this.CompositeRefresh();
+                    string dirTxt = ndx < 0 ? ("左移 " + Convert.ToString(step)) : (ndx > 0 ? ("右移 " + Convert.ToString(step)) : (ndy < 0 ? ("上移 " + Convert.ToString(step)) : ("下移 " + Convert.ToString(step))));
+                    this.ShowHudToast("图层微调 " + dirTxt + " px");
                     this.NotifyMutated();
                 }
                 return;
@@ -825,17 +828,27 @@ public partial class PsCanvasControl : Control {
             int mx = dx + this.state.cursorDocX * this.state.zoomPercent / 100;
             int my = dy + this.state.cursorDocY * this.state.zoomPercent / 100;
             int rad = Math.Max(2, (this.state.brushSize * this.state.zoomPercent / 100) / 2);
+            bool shiftGuide = !this.draggingStroke && this.hasLastPaintDoc
+                && (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser())
+                && app.window != null && (app.window.EventMods() & 1) != 0;
+            if (shiftGuide) {
+                int lx = dx + this.lastPaintDocX * this.state.zoomPercent / 100;
+                int ly = dy + this.lastPaintDocY * this.state.zoomPercent / 100;
+                c.DrawLine(lx, ly, mx, my, unchecked((int)0xAA38BDF8), 1);
+                c.DrawCircle(lx, ly, 3, unchecked((int)0xEE38BDF8), 1);
+            }
             c.DrawCircle(mx, my, rad + 1, unchecked((int)0x88000000), 1);
             c.DrawCircle(mx, my, rad, unchecked((int)0xEEFFFFFF), 1);
         }
 
-        // 吸管实时采色预览环与 HEX 浮窗（吸管工具或 Alt 临时吸管均生效）
+        // 吸管实时双色对比预览环与 HEX/RGB 浮窗（左=当前前景色，右=新采样色）
         if ((this.state.cursorInside && this.state.activeTool == PsToolId.Eyedropper() || this.draggingEyedropper)
                 && this.doc != null && this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
             int mx = dx + this.state.cursorDocX * this.state.zoomPercent / 100;
             int my = dy + this.state.cursorDocY * this.state.zoomPercent / 100;
             int sampled = this.doc.ReadCompositePixel(this.state.cursorDocX, this.state.cursorDocY, this.compositeBuffer.Pixels);
             int opaqueSample = sampled | unchecked((int)0xFF000000);
+            int prevFg = this.state.fgColor | unchecked((int)0xFF000000);
             c.DrawCircle(mx, my, 10, opaqueSample, 3);
             c.DrawCircle(mx, my, 12, unchecked((int)0xCC111111), 1);
             c.DrawCircle(mx, my, 8, unchecked((int)0xEEFFFFFF), 1);
@@ -848,18 +861,22 @@ public partial class PsCanvasControl : Control {
                 + hexDigits.Substring((sr >> 4) & 15, 1) + hexDigits.Substring(sr & 15, 1)
                 + hexDigits.Substring((sg >> 4) & 15, 1) + hexDigits.Substring(sg & 15, 1)
                 + hexDigits.Substring((sb >> 4) & 15, 1) + hexDigits.Substring(sb & 15, 1);
+            int pillW = 122;
+            int pillH = 26;
             int bxPill = mx + 14;
             int byPill = my + 14;
-            if (bxPill + 84 > this.bx + this.bw) { bxPill = mx - 94; }
-            if (byPill + 22 > this.by + this.bh) { byPill = my - 30; }
-            int pillBg = t != null ? t.tooltipBg : unchecked((int)0xE01F1F1F);
+            if (bxPill + pillW + 4 > this.bx + this.bw) { bxPill = mx - pillW - 10; }
+            if (byPill + pillH + 4 > this.by + this.bh) { byPill = my - pillH - 10; }
+            int pillBg = t != null ? t.tooltipBg : unchecked((int)0xE81F1F1F);
             int pillBd = t != null ? t.tooltipBorder : unchecked((int)0xFF484848);
             int pillTx = t != null ? t.tooltipText : unchecked((int)0xFFE5E5E5);
-            c.FillRoundRect(bxPill, byPill, 82, 20, 4, pillBg);
-            c.DrawRoundRect(bxPill, byPill, 82, 20, 4, pillBd, 1);
-            c.FillRect(bxPill + 4, byPill + 4, 12, 12, opaqueSample);
-            c.DrawRect(bxPill + 4, byPill + 4, 12, 12, pillBd, 1);
-            c.DrawText(bxPill + 20, byPill + 4, hexTxt, pillTx, 10);
+            c.FillRoundRect(bxPill, byPill, pillW, pillH, 4, pillBg);
+            c.DrawRoundRect(bxPill, byPill, pillW, pillH, 4, pillBd, 1);
+            c.FillRect(bxPill + 5, byPill + 5, 12, 16, prevFg);
+            c.FillRect(bxPill + 17, byPill + 5, 12, 16, opaqueSample);
+            c.DrawRect(bxPill + 5, byPill + 5, 24, 16, pillBd, 1);
+            c.DrawTextBold(bxPill + 34, byPill + 2, hexTxt, pillTx, 10);
+            c.DrawText(bxPill + 34, byPill + 13, Convert.ToString(sr) + "," + Convert.ToString(sg) + "," + Convert.ToString(sb), t != null ? t.textSecondary : unchecked((int)0xFFAAAAAA), 9);
         }
 
         // 图层编辑模式 HUD 提示条（蒙版编辑 / 锁定透明像素）

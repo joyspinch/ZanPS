@@ -120,9 +120,15 @@ public partial class PsCanvasControl : Control {
             return;
         }
 
-        // 从顶部/左侧标尺拖拽创建参考线（Photoshop 标准交互）
+        // 从顶部/左侧标尺拖拽创建参考线；点击左上角标尺交汇方块一键适合屏幕
         int rThick = this.RulerThickness();
         if (rThick > 0 && e.button != 2) {
+            bool onCorner = e.x >= this.bx && e.x < this.bx + rThick && e.y >= this.by && e.y < this.by + rThick;
+            if (onCorner) {
+                this.FitToViewport();
+                this.ShowHudToast("视图已适合屏幕");
+                return;
+            }
             bool onTopRuler = e.y >= this.by && e.y < this.by + rThick && e.x >= this.bx + rThick;
             bool onLeftRuler = e.x >= this.bx && e.x < this.bx + rThick && e.y >= this.by + rThick;
             if (onTopRuler || onLeftRuler) {

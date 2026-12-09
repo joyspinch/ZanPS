@@ -56,6 +56,16 @@ partial class ZanPS : Form {
         wsChip.SetProp("style", "flex-shrink:0;padding:0 8px;");
         bar.Add(wsChip);
 
+        focusModeBtn = new Button("") {
+            Class = "tiny ghost",
+            Icon = "maximize",
+            Tip = "专注画布模式 · 隐藏/展开侧栏 (Tab)"
+        };
+        focusModeBtn.name = "btn-focus-mode";
+        focusModeBtn.SetProp("style", "width:24px;height:22px;padding:0;flex-shrink:0;");
+        focusModeBtn.Click.Add(OnToggleFocusMode);
+        bar.Add(focusModeBtn);
+
         Button scHelpBtn = new Button("") {
             Class = "tiny ghost",
             Icon = "keyboard",
@@ -122,8 +132,12 @@ partial class ZanPS : Form {
         if (app == null || app.window == null) { return; }
         if ((kind == 4 || kind == 5) && !IsTextInputFocused(app) && canvasView != null) {
             int keySp = app.window.EventKeyCode();
-            if (keySp == 32 && (app.window.EventMods() & 6) == 0) {
+            int keyMods = app.window.EventMods();
+            if (keySp == 32 && (keyMods & 6) == 0) {
                 canvasView.SetSpaceHeld(kind == 4);
+            } else if (kind == 4 && keySp == 9 && (popupMenu == null || !popupMenu.IsOpen()) && (shortcutsModal == null || !shortcutsModal.IsOpen())) {
+                if ((keyMods & 2) != 0) { CycleDocTab((keyMods & 1) != 0); }
+                else if (keyMods == 0) { OnToggleFocusMode(); }
             }
         }
         if (popupMenu == null || !popupMenu.IsOpen()) { return; }
@@ -420,23 +434,29 @@ partial class ZanPS : Form {
             optSizeSlider = new Slider(2, 200);
             optSizeSlider.Value = Math.Max(2, Math.Min(200, editorState.brushSize));
             optSizeSlider.SetProp("style", "width:84px;flex-shrink:0;");
+            optSizeSlider.Tip = "拖动调节大小 · 双击复位 24 px";
             optSizeSlider.Change.Add(OnBrushSizeSliderChanged);
+            optSizeSlider.OnDoubleClick(OnResetOptSize);
             optParamValLabel = new Label { Text = Convert.ToString(editorState.brushSize) + " px", Class = "small" };
             optParamValLabel.SetProp("style", "min-width:40px;text-align:right;flex-shrink:0;");
 
             Label hardLbl = new Label { Text = "硬度:", Class = "secondary small" };
             optHardSlider = new Slider(0, 100);
             optHardSlider.Value = Math.Max(0, Math.Min(100, editorState.brushHardness));
+            optHardSlider.Tip = "拖动调节硬度 · 双击复位 80%";
             optHardSlider.SetProp("style", "width:68px;flex-shrink:0;");
             optHardSlider.Change.Add(OnHardnessSliderChanged);
+            optHardSlider.OnDoubleClick(OnResetOptHardness);
             optHardValLabel = new Label { Text = Convert.ToString(editorState.brushHardness) + "%", Class = "small" };
             optHardValLabel.SetProp("style", "min-width:34px;text-align:right;flex-shrink:0;");
 
             Label opLbl = new Label { Text = "流量:", Class = "secondary small" };
             optOpacitySlider = new Slider(1, 100);
             optOpacitySlider.Value = Math.Max(1, Math.Min(100, editorState.brushOpacity));
+            optOpacitySlider.Tip = "拖动调节流量 · 双击复位 100%";
             optOpacitySlider.SetProp("style", "width:68px;flex-shrink:0;");
             optOpacitySlider.Change.Add(OnOpacitySliderChanged);
+            optOpacitySlider.OnDoubleClick(OnResetOptOpacity);
             optOpacityValLabel = new Label { Text = Convert.ToString(editorState.brushOpacity) + "%", Class = "small" };
             optOpacityValLabel.SetProp("style", "min-width:36px;text-align:right;flex-shrink:0;");
 
