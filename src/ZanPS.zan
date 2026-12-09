@@ -49,7 +49,13 @@ partial class ZanPS : Form {
     static bool lastOptCropPending;
     static bool lastOptTransformPending;
     static Label optTransformInfoLabel;
+    static Button optUndoBtn;
+    static Button optRedoBtn;
     static Button optClearSelBtn;
+    static Slider optSizeSlider;
+    static Slider optHardSlider;
+    static Slider optOpacitySlider;
+    static bool syncingOptSliders;
     static PsColorSwatchControl colorSwatch;
     static Panel docTabBar;
     static Button activeTabSwitchBtn;
@@ -112,6 +118,12 @@ partial class ZanPS : Form {
         form.OnExit(Cleanup);
     }
 
+    public static bool IsTextInputFocused(App app) {
+        if (app == null || app.focus == null || app.focus.focusedControl == null) { return false; }
+        Control fc = app.focus.focusedControl;
+        return (fc is Input) || (fc is TextArea);
+    }
+
     static void OnGlobalKey(int k) {
         if (ui == null || workspace == null) { return; }
         App app = ui.GetApp();
@@ -144,6 +156,10 @@ partial class ZanPS : Form {
             workspace.ExecuteCommand(PsCommandId.NewBlank());
             return;
         }
+        if (ctrl && shift && !alt && (k == 78 || k == 110)) {
+            workspace.ExecuteCommand(PsCommandId.LayerNew());
+            return;
+        }
         if (ctrl && (k == 84 || k == 116)) {
             workspace.ExecuteCommand(PsCommandId.FreeTransform());
             return;
@@ -172,6 +188,10 @@ partial class ZanPS : Form {
             workspace.ExecuteCommand(PsCommandId.ViewZoomFit());
             return;
         }
+        if (ctrl && k == 49) {
+            workspace.ExecuteCommand(PsCommandId.ViewZoom100());
+            return;
+        }
         if (ctrl && (k == 187 || k == 61 || k == 43 || k == 107)) {
             workspace.ExecuteCommand(PsCommandId.ViewZoomIn());
             return;
@@ -179,6 +199,77 @@ partial class ZanPS : Form {
         if (ctrl && (k == 189 || k == 45 || k == 109)) {
             workspace.ExecuteCommand(PsCommandId.ViewZoomOut());
             return;
+        }
+        if (ctrl && !shift && (k == 74 || k == 106)) {
+            workspace.ExecuteCommand(editorState != null && editorState.hasSelection ? PsCommandId.LayerCopySel() : PsCommandId.LayerDup());
+            return;
+        }
+        if (ctrl && !shift && (k == 69 || k == 101)) {
+            workspace.ExecuteCommand(PsCommandId.LayerMergeDown());
+            return;
+        }
+        if (ctrl && !shift && (k == 73 || k == 105)) {
+            workspace.ExecuteCommand(PsCommandId.ImageInvert());
+            return;
+        }
+        if (ctrl && shift && (k == 85 || k == 117)) {
+            workspace.ExecuteCommand(PsCommandId.ImageDesaturate());
+            return;
+        }
+        if (ctrl && !alt && (k == 82 || k == 114)) {
+            workspace.ExecuteCommand(PsCommandId.ViewToggleRulers());
+            return;
+        }
+        if (IsTextInputFocused(app) || canvasView == null || editorState == null) { return; }
+        if (k == 13 && editorState.transformPending) { canvasView.ApplyPendingTransform(); return; }
+        if (k == 27 && editorState.transformPending) { canvasView.CancelPendingTransform(); return; }
+        if (k == 13 && editorState.cropPending) { canvasView.ApplyPendingCrop(); return; }
+        if (k == 27 && editorState.cropPending) { canvasView.CancelPendingCrop(); return; }
+        if ((k == 46 || k == 8) && editorState.hasSelection && !editorState.cropPending && !editorState.transformPending) {
+            workspace.ExecuteCommand(PsCommandId.EditClearSelection());
+            return;
+        }
+        if (!ctrl && !alt) {
+            if (k == 86 || k == 118) { SelectTool(PsToolId.Move()); }
+            else if (k == 77 || k == 109) { SelectTool(PsToolId.Marquee()); }
+            else if (k == 79 || k == 111) { SelectTool(PsToolId.EllipseMarquee()); }
+            else if (k == 76 || k == 108) { SelectTool(PsToolId.Lasso()); }
+            else if (k == 87 || k == 119) { SelectTool(PsToolId.Wand()); }
+            else if (k == 67 || k == 99) { SelectTool(PsToolId.Crop()); }
+            else if (k == 73 || k == 105) { SelectTool(PsToolId.Eyedropper()); }
+            else if (k == 66 || k == 98) { SelectTool(PsToolId.Brush()); }
+            else if (k == 74 || k == 106) { SelectTool(PsToolId.SpotHeal()); }
+            else if (k == 89 || k == 121) { SelectTool(PsToolId.DodgeBurn()); }
+            else if (k == 78 || k == 110) { SelectTool(PsToolId.Sponge()); }
+            else if (k == 82 || k == 114) { SelectTool(PsToolId.Retouch()); }
+            else if (k == 83 || k == 115) { SelectTool(PsToolId.CloneStamp()); }
+            else if (k == 69 || k == 101) { SelectTool(PsToolId.Eraser()); }
+            else if (k == 71 || k == 103) { SelectTool(PsToolId.Fill()); }
+            else if (k == 75 || k == 107) { SelectTool(PsToolId.Gradient()); }
+            else if (k == 85 || k == 117) { SelectTool(PsToolId.Shape()); }
+            else if (k == 81 || k == 113) { SelectTool(PsToolId.Liquify()); }
+            else if (k == 80 || k == 112) { SelectTool(PsToolId.Pen()); }
+            else if (k == 84 || k == 116) { SelectTool(PsToolId.Text()); }
+            else if (k == 72 || k == 104) { SelectTool(PsToolId.Hand()); }
+            else if (k == 90 || k == 122) { SelectTool(PsToolId.Zoom()); }
+            else if (k == 88 || k == 120) { OnSwapColors(); }
+            else if (k == 68 || k == 100) { OnResetColors(); }
+            else if (k == 91 || k == 219) {
+                int step = editorState.brushSize > 60 ? 8 : (editorState.brushSize > 20 ? 4 : 2);
+                editorState.brushSize = Math.Max(2, editorState.brushSize - step);
+                canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                RefreshStatusAndUi();
+            } else if (k == 93 || k == 221) {
+                int step = editorState.brushSize >= 60 ? 8 : (editorState.brushSize >= 20 ? 4 : 2);
+                editorState.brushSize = Math.Min(256, editorState.brushSize + step);
+                canvasView.ShowHudToast("画笔大小 " + Convert.ToString(editorState.brushSize) + " px");
+                RefreshStatusAndUi();
+            } else if (!shift && k >= 48 && k <= 57) {
+                int pct = k == 48 ? 100 : (k - 48) * 10;
+                editorState.brushOpacity = pct;
+                canvasView.ShowHudToast("流量 " + Convert.ToString(pct) + "%");
+                RefreshStatusAndUi();
+            }
         }
     }
 
@@ -234,7 +325,12 @@ partial class ZanPS : Form {
         optOpacityValLabel = null;
         optTextInput = null;
         optTransformInfoLabel = null;
+        optUndoBtn = null;
+        optRedoBtn = null;
         optClearSelBtn = null;
+        optSizeSlider = null;
+        optHardSlider = null;
+        optOpacitySlider = null;
         colorSwatch = null;
         docTabBar = null;
         activeTabSwitchBtn = null;
@@ -268,6 +364,9 @@ partial class ZanPS : Form {
         if (msg == null || msg == "") { return; }
         activeNoticeText = msg;
         noticeExpireMs = DateTime.GetCurrentUnixMilliseconds() + 3500L;
+        if (canvasView != null) {
+            canvasView.ShowHudToast(msg);
+        }
         StatusBar sb = Bar();
         if (sb != null) {
             sb.SetText(4, msg);
@@ -323,6 +422,13 @@ partial class ZanPS : Form {
             b.SetProp("style", twoCol ? "width:29px;height:28px;padding:0;flex-shrink:0;" : "width:32px;height:25px;padding:0;flex-shrink:0;");
             PsToolSelectAction act = new PsToolSelectAction(t.id);
             b.Click.Add(act.Invoke);
+            if (t.id == PsToolId.Hand()) {
+                b.Tip = t.name + " (" + t.shortcut + ") · 双击适合屏幕";
+                b.OnDoubleClick(OnZoomFit);
+            } else if (t.id == PsToolId.Zoom()) {
+                b.Tip = t.name + " (" + t.shortcut + ") · 双击 100%";
+                b.OnDoubleClick(OnZoom100);
+            }
             toolButtons.Add(b);
             toolIds.Add(t.id);
             gridWrap.Add(b);
@@ -355,6 +461,8 @@ partial class ZanPS : Form {
         canvasView.onDocumentMutated = OnDocumentMutated;
         canvasView.onSaveRequested = OnSaveShortcut;
         canvasView.onCommandIdRequested = OnCanvasCommandId;
+        canvasView.onContextMenuRequested = OnCanvasContextMenu;
+        canvasView.onFilesDropped = OnCanvasFilesDropped;
 
         docTabBar = new Panel();
         docTabBar.SetProp("style", "height:26px;flex-shrink:0;display:flex;flex-direction:row;align-items:stretch;background:var(--bg-tertiary);border-bottom:1px solid var(--divider);padding:0;");
@@ -596,6 +704,10 @@ partial class ZanPS : Form {
         if (workspace != null) { workspace.ExecuteCommand(PsCommandId.ViewZoomFit()); }
     }
 
+    static void OnZoom100() {
+        if (workspace != null) { workspace.ExecuteCommand(PsCommandId.ViewZoom100()); }
+    }
+
     static void OnClearSelection() {
         if (workspace != null) { workspace.ExecuteCommand(PsCommandId.SelectClear()); }
     }
@@ -606,6 +718,7 @@ partial class ZanPS : Form {
         if (rightPanels != null && rightPanels.colorPicker != null) {
             rightPanels.colorPicker.SetColor(editorState.fgColor);
         }
+        if (canvasView != null) { canvasView.ShowHudToast("已交换前景色/背景色"); }
         RefreshStatusAndUi();
     }
 
@@ -615,6 +728,7 @@ partial class ZanPS : Form {
         if (rightPanels != null && rightPanels.colorPicker != null) {
             rightPanels.colorPicker.SetColor(editorState.fgColor);
         }
+        if (canvasView != null) { canvasView.ShowHudToast("已复位默认黑白"); }
         RefreshStatusAndUi();
     }
 
@@ -668,6 +782,21 @@ partial class ZanPS : Form {
             optToolLabel.Text = activeToolTitle;
         }
         RebuildToolOptions();
+        bool canUndo = canvasView != null && canvasView.doc != null && canvasView.doc.CanUndo();
+        bool canRedo = canvasView != null && canvasView.doc != null && canvasView.doc.CanRedo();
+        if (optUndoBtn != null) {
+            optUndoBtn.Disabled = !canUndo;
+            string uLbl = canUndo ? canvasView.doc.UndoLabel() : "";
+            optUndoBtn.Tip = canUndo ? ("撤销: " + uLbl + " (Ctrl+Z)") : "无可撤销步骤 (Ctrl+Z)";
+        }
+        if (optRedoBtn != null) {
+            optRedoBtn.Disabled = !canRedo;
+            string rLbl = canRedo ? canvasView.doc.RedoLabel() : "";
+            optRedoBtn.Tip = canRedo ? ("重做: " + rLbl + " (Ctrl+Shift+Z)") : "无可重做步骤 (Ctrl+Shift+Z)";
+        }
+        if (optClearSelBtn != null) {
+            optClearSelBtn.Disabled = !editorState.hasSelection;
+        }
         if (workspace != null) {
             workspace.SyncActiveTabTitle();
             SyncDocTabsLight();

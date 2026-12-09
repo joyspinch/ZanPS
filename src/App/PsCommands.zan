@@ -372,7 +372,11 @@ public partial class PsWorkspaceController {
     void OnOpenImagePicked() {
         if (this.openPicker == null || this.config == null) { return; }
         string path = this.openPicker.SelectedPath();
-        if (path == null || path == "") { return; }
+        this.OpenFileFromPath(path);
+    }
+
+    public void OpenFileFromPath(string path) {
+        if (this.config == null || path == null || path == "") { return; }
         PsTileDocument loaded = PsDocumentIo.ImportImageAsDocument(
             path, this.config.workspace.tileSize, this.config.workspace.maxHistorySteps);
         if (loaded == null) {
@@ -393,6 +397,7 @@ public partial class PsWorkspaceController {
             if (this.onTabsChanged != null) { this.onTabsChanged(); }
             if (this.onUiRefresh != null) { this.onUiRefresh(); }
         }
+        if (this.onNotice != null) { this.onNotice("已打开: " + title); }
     }
 
     public void SaveActiveProjectOrPrompt() {

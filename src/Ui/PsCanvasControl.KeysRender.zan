@@ -279,20 +279,30 @@ public partial class PsCanvasControl : Control {
             else if (k == 84 || k == 116) { this.state.activeTool = PsToolId.Text(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
             else if (k == 72 || k == 104) { this.state.activeTool = PsToolId.Hand(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
             else if (k == 90 || k == 122) { this.state.activeTool = PsToolId.Zoom(); this.state.cropPending = false; if (this.state.transformPending) { this.CancelPendingTransform(); } }
-            else if (k == 88 || k == 120) { this.state.SwapColors(); this.NotifyMutated(); }
-            else if (k == 68 || k == 100) { this.state.ResetColors(); this.NotifyMutated(); }
-            else if (k == 91 || k == 219) { this.state.brushSize = Math.Max(2, this.state.brushSize - 4); }
-            else if (k == 93 || k == 221) { this.state.brushSize = Math.Min(256, this.state.brushSize + 4); }
+            else if (k == 88 || k == 120) { this.state.SwapColors(); this.ShowHudToast("已交换前景色/背景色"); this.NotifyMutated(); }
+            else if (k == 68 || k == 100) { this.state.ResetColors(); this.ShowHudToast("已复位默认黑白"); this.NotifyMutated(); }
+            else if (k == 91 || k == 219) {
+                int step = this.state.brushSize > 60 ? 8 : (this.state.brushSize > 20 ? 4 : 2);
+                this.state.brushSize = Math.Max(2, this.state.brushSize - step);
+                this.ShowHudToast("画笔大小 " + Convert.ToString(this.state.brushSize) + " px");
+            }
+            else if (k == 93 || k == 221) {
+                int step = this.state.brushSize >= 60 ? 8 : (this.state.brushSize >= 20 ? 4 : 2);
+                this.state.brushSize = Math.Min(256, this.state.brushSize + step);
+                this.ShowHudToast("画笔大小 " + Convert.ToString(this.state.brushSize) + " px");
+            }
             else if (!shift && k >= 48 && k <= 57) {
                 int pct = k == 48 ? 100 : (k - 48) * 10;
                 if (this.state.activeTool == PsToolId.Brush() || this.state.activeTool == PsToolId.Eraser() || this.state.activeTool == PsToolId.CloneStamp() || this.state.activeTool == PsToolId.SpotHeal() || this.state.activeTool == PsToolId.DodgeBurn() || this.state.activeTool == PsToolId.Sponge() || this.state.activeTool == PsToolId.Retouch() || this.state.activeTool == PsToolId.Liquify()) {
                     this.state.brushOpacity = pct;
+                    this.ShowHudToast("流量 " + Convert.ToString(pct) + "%");
                 } else if (this.state.activeTool == PsToolId.Move() && this.doc != null) {
                     PsTileLayer actL = this.doc.ActiveLayer();
                     if (actL != null) {
                         actL.opacity = pct;
                         this.doc.CommitHistory("图层不透明度", false);
                         this.CompositeRefresh();
+                        this.ShowHudToast("图层不透明度 " + Convert.ToString(pct) + "%");
                         this.NotifyMutated();
                     }
                 }
@@ -785,8 +795,9 @@ public partial class PsCanvasControl : Control {
             c.DrawCircle(mx, my, rad, unchecked((int)0xEEFFFFFF), 1);
         }
 
-        // 吸管实时采色预览环与 HEX 浮窗
-        if (this.state.cursorInside && this.state.activeTool == PsToolId.Eyedropper() && this.doc != null && this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
+        // 吸管实时采色预览环与 HEX 浮窗（吸管工具或 Alt 临时吸管均生效）
+        if ((this.state.cursorInside && this.state.activeTool == PsToolId.Eyedropper() || this.draggingEyedropper)
+                && this.doc != null && this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
             int mx = dx + this.state.cursorDocX * this.state.zoomPercent / 100;
             int my = dy + this.state.cursorDocY * this.state.zoomPercent / 100;
             int sampled = this.doc.ReadCompositePixel(this.state.cursorDocX, this.state.cursorDocY, this.compositeBuffer.Pixels);
@@ -838,6 +849,53 @@ public partial class PsCanvasControl : Control {
                 c.DrawRoundRect(badgeX, badgeY, badgeW, badgeH, 4, bdCol, 1);
                 c.DrawTextBold(badgeX + 12, txtY, hudText, txCol, 11);
             }
+        }
+
+        // 拖拽实时尺寸 / 位移 / 参考线光标跟随胶囊（商业级实时数值反馈）
+        string liveDragHud = "";
+        if (this.draggingMove) {
+            string sx = this.moveDeltaX >= 0 ? ("+" + Convert.ToString(this.moveDeltaX)) : Convert.ToString(this.moveDeltaX);
+            string sy = this.moveDeltaY >= 0 ? ("+" + Convert.ToString(this.moveDeltaY)) : Convert.ToString(this.moveDeltaY);
+            liveDragHud = "ΔX: " + sx + "  ΔY: " + sy + " px";
+        } else if (this.draggingMarquee) {
+            liveDragHud = "W: " + Convert.ToString(this.marqueeDragW) + "  H: " + Convert.ToString(this.marqueeDragH) + " px";
+        } else if (this.draggingCrop) {
+            liveDragHud = "裁剪 " + Convert.ToString(this.state.cropW) + " × " + Convert.ToString(this.state.cropH) + " px";
+        } else if (this.draggingNewGuide) {
+            liveDragHud = (this.draggingNewGuideVertical ? "垂直参考线 X: " : "水平参考线 Y: ") + Convert.ToString(this.draggingNewGuidePos) + " px";
+        }
+        if (liveDragHud != "") {
+            int lFs = Math.Max(10, app.Scale(11));
+            int lTw = Canvas.MeasureText(liveDragHud, lFs);
+            int lW = lTw + app.Scale(14);
+            int lH = app.Scale(22);
+            int lX = this.lastCursorScreenX + app.Scale(16);
+            int lY = this.lastCursorScreenY + app.Scale(16);
+            if (lX + lW > this.bx + this.bw - 6) { lX = this.lastCursorScreenX - lW - app.Scale(10); }
+            if (lY + lH > this.by + this.bh - 6) { lY = this.lastCursorScreenY - lH - app.Scale(10); }
+            int lBg = t != null ? t.tooltipBg : unchecked((int)0xE81F1F1F);
+            int lBd = t != null ? t.tooltipBorder : unchecked((int)0xFF484848);
+            int lTx = t != null ? t.tooltipText : unchecked((int)0xFFF0F0F0);
+            c.FillRoundRect(lX, lY, lW, lH, app.Scale(4), lBg);
+            c.DrawRoundRect(lX, lY, lW, lH, app.Scale(4), lBd, 1);
+            c.DrawText(lX + app.Scale(7), Canvas.CenterTextY(lY, lH, lFs), liveDragHud, lTx, lFs);
+        }
+
+        // 画布顶部居中浮动操作反馈胶囊（撤销/重做/缩放/画笔/保存等瞬时视觉确认）
+        if (this.HasActiveHudToast()) {
+            int hFs = Math.Max(11, app.Scale(12));
+            int hTw = Canvas.MeasureText(this.hudToastText, hFs);
+            int hW = Math.Min(Math.Max(app.Scale(110), hTw + app.Scale(28)), Math.Max(app.Scale(120), this.bw - r - app.Scale(24)));
+            int hH = app.Scale(28);
+            int hX = this.bx + r + (Math.Max(0, this.bw - r) - hW) / 2;
+            int hY = this.by + r + app.Scale(12);
+            int hBg = t != null ? t.tooltipBg : unchecked((int)0xE822262E);
+            int hBd = t != null ? t.primary : unchecked((int)0xFF2680EB);
+            int hTx = t != null ? t.tooltipText : unchecked((int)0xFFF5F7FB);
+            c.FillRoundRect(hX, hY, hW, hH, app.Scale(14), hBg);
+            c.DrawRoundRect(hX, hY, hW, hH, app.Scale(14), hBd, 1);
+            int hTxX = hX + Math.Max(app.Scale(10), (hW - hTw) / 2);
+            c.DrawTextBold(hTxX, Canvas.CenterTextY(hY, hH, hFs), this.hudToastText, hTx, hFs);
         }
 
         c.PopClip();

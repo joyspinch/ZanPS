@@ -504,6 +504,20 @@ public partial class PsTileDocument {
     public bool CanUndo() { return this.historyIndex > 0; }
     public bool CanRedo() { return this.historyIndex >= 0 && this.historyIndex < this.history.Count - 1; }
 
+    public string UndoLabel() {
+        if (!this.CanUndo() || this.history == null || this.historyIndex < 0 || this.historyIndex >= this.history.Count) {
+            return "";
+        }
+        return this.history[this.historyIndex].actionName;
+    }
+
+    public string RedoLabel() {
+        if (!this.CanRedo() || this.history == null || this.historyIndex + 1 >= this.history.Count) {
+            return "";
+        }
+        return this.history[this.historyIndex + 1].actionName;
+    }
+
     public bool Undo() {
         if (!this.CanUndo()) { return false; }
         this.historyIndex = this.historyIndex - 1;

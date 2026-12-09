@@ -48,6 +48,10 @@ public class PsLayersPanel {
     public Input renameInput;
     public ScrollColumn layerListCol;
     private List<Label> rowOpacityLabels;
+    private List<PsLayerThumbControl> rowThumbs;
+    private PsTileDocument lastRefreshedDoc;
+    private string lastLayerStructKey;
+    private RichMenu layerCtxMenu;
     private bool syncingLayerUi;
 
     public PsLayersPanel(PsCanvasControl canvas, PsPanelCb onMutated) {
@@ -55,6 +59,10 @@ public class PsLayersPanel {
         this.onMutated = onMutated;
         this.onVisualPropsChanged = null;
         this.rowOpacityLabels = new List<Label>();
+        this.rowThumbs = new List<PsLayerThumbControl>();
+        this.lastRefreshedDoc = null;
+        this.lastLayerStructKey = "";
+        this.layerCtxMenu = null;
         this.syncingLayerUi = false;
     }
 
@@ -355,85 +363,123 @@ public class PsLayersPanel {
         return this.root;
     }
 
+    string ComputeLayerStructKey(PsTileDocument doc) {
+        if (doc == null || doc.layers == null) { return ""; }
+        string s = Convert.ToString(doc.activeLayerIndex) + "|" + Convert.ToString(doc.layers.Count);
+        for (int i = 0; i < doc.layers.Count; i = i + 1) {
+            PsTileLayer l = doc.layers[i];
+            int depth = doc.LayerNestDepth(i);
+            bool hidden = l.IsGroupEnd() || doc.IsLayerHiddenByCollapsedGroup(i);
+            s = s + ";" + l.id + ":" + l.name + ":" + (l.visible ? "1" : "0")
+                + ":" + (hidden ? "1" : "0") + ":" + Convert.ToString(depth)
+                + ":" + (l.groupExpanded ? "1" : "0") + ":" + (l.groupPassThrough ? "1" : "0")
+                + ":" + (l.clippedToBelow ? "1" : "0") + ":" + (l.alphaLocked ? "1" : "0")
+                + ":" + (l.HasFx() ? "1" : "0") + ":" + Convert.ToString(l.adjKind)
+                + ":" + (l.maskBuf != null ? (l.editingMask ? "2" : "1") : "0");
+        }
+        return s;
+    }
+
     public void Refresh() {
         if (this.layerListCol == null || this.canvas == null || this.canvas.doc == null) { return; }
-        if (this.renameRow != null) { this.renameRow.SetShown(false); }
         PsTileDocument doc = this.canvas.doc;
-        PsUiCleanup.DetachControlTree(this.layerListCol);
-        this.layerListCol.RemoveAll();
-        if (this.rowOpacityLabels != null) {
-            this.rowOpacityLabels.Clear();
+        string structKey = this.ComputeLayerStructKey(doc);
+        bool sameStructure = this.lastRefreshedDoc == doc && this.lastLayerStructKey == structKey
+            && this.rowThumbs != null && this.rowThumbs.Count == doc.layers.Count;
+        if (sameStructure) {
+            for (int i = 0; i < doc.layers.Count; i = i + 1) {
+                PsLayerThumbControl th = this.rowThumbs[i];
+                if (th != null) {
+                    th.UpdateFromLayer(doc, doc.layers[i]);
+                    th.Invalidate();
+                }
+                if (this.rowOpacityLabels != null && i < this.rowOpacityLabels.Count && this.rowOpacityLabels[i] != null) {
+                    this.rowOpacityLabels[i].Text = Convert.ToString(doc.layers[i].opacity) + "%";
+                }
+            }
         } else {
-            this.rowOpacityLabels = new List<Label>();
-        }
-        for (int i = 0; i < doc.layers.Count; i = i + 1) {
-            PsTileLayer layer = doc.layers[i];
-            if (layer.IsGroupEnd() || doc.IsLayerHiddenByCollapsedGroup(i)) {
-                if (this.rowOpacityLabels != null) { this.rowOpacityLabels.Add(null); }
-                continue;
-            }
-            bool active = i == doc.activeLayerIndex;
-            int depth = doc.LayerNestDepth(i);
-            int padLeft = 6 + depth * 12;
-            Control row = new Control("layer-row");
-            string bg = active
-                ? "background:var(--bg-active);border-left:2px solid var(--primary);"
-                : (layer.IsGroupStart() ? "background:var(--bg-tertiary);border-left:2px solid var(--border-primary);" : "background:var(--bg-secondary);border-left:2px solid transparent;");
-            row.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 6px 4px " + Convert.ToString(padLeft) + "px;border-radius:2px;" + bg);
+            if (this.renameRow != null) { this.renameRow.SetShown(false); }
+            PsUiCleanup.DetachControlTree(this.layerListCol);
+            this.layerListCol.RemoveAll();
+            if (this.rowOpacityLabels != null) { this.rowOpacityLabels.Clear(); }
+            else { this.rowOpacityLabels = new List<Label>(); }
+            if (this.rowThumbs != null) { this.rowThumbs.Clear(); }
+            else { this.rowThumbs = new List<PsLayerThumbControl>(); }
+            for (int i = 0; i < doc.layers.Count; i = i + 1) {
+                PsTileLayer layer = doc.layers[i];
+                if (layer.IsGroupEnd() || doc.IsLayerHiddenByCollapsedGroup(i)) {
+                    this.rowOpacityLabels.Add(null);
+                    this.rowThumbs.Add(null);
+                    continue;
+                }
+                bool active = i == doc.activeLayerIndex;
+                int depth = doc.LayerNestDepth(i);
+                int padLeft = 6 + depth * 12;
+                Control row = new Control("layer-row");
+                string bg = active
+                    ? "background:var(--bg-active);border-left:2px solid var(--primary);"
+                    : (layer.IsGroupStart() ? "background:var(--bg-tertiary);border-left:2px solid var(--border-primary);" : "background:var(--bg-secondary);border-left:2px solid transparent;");
+                row.SetProp("style", "display:flex;flex-direction:row;align-items:center;gap:6px;padding:4px 6px 4px " + Convert.ToString(padLeft) + "px;border-radius:2px;" + bg);
 
-            Button eyeBtn = new Button("") {
-                Class = "tiny ghost",
-                Icon = layer.visible ? "eye" : "eye-off",
-                Tip = layer.visible ? "隐藏图层" : "显示图层"
-            };
-            eyeBtn.SetProp("style", "flex-shrink:0;width:24px;height:24px;padding:0;");
-            PsLayerRowAction eyeAct = new PsLayerRowAction(this, i, true);
-            eyeBtn.Click.Add(eyeAct.Invoke);
+                Button eyeBtn = new Button("") {
+                    Class = "tiny ghost",
+                    Icon = layer.visible ? "eye" : "eye-off",
+                    Tip = layer.visible ? "隐藏图层" : "显示图层"
+                };
+                eyeBtn.SetProp("style", "flex-shrink:0;width:24px;height:24px;padding:0;");
+                PsLayerRowAction eyeAct = new PsLayerRowAction(this, i, 1);
+                eyeBtn.Click.Add(eyeAct.Invoke);
 
-            PsLayerThumbControl thumb = new PsLayerThumbControl(doc, layer, Convert.ToString(i) + "_" + layer.id);
-            thumb.SetProp("style", "flex-shrink:0;");
+                PsLayerThumbControl thumb = new PsLayerThumbControl(doc, layer, Convert.ToString(i) + "_" + layer.id);
+                thumb.SetProp("style", "flex-shrink:0;");
+                this.rowThumbs.Add(thumb);
 
-            string prefix = layer.IsGroupStart()
-                ? (layer.groupExpanded ? "▾ " : "▸ ")
-                : (layer.clippedToBelow ? "↳ " : "");
-            string displayName = prefix + layer.name;
-            Button selBtn = new Button(displayName) { Class = "tiny ghost" };
-            selBtn.SetProp("style", "flex:1;min-width:0;justify-content:flex-start;padding:0 4px;");
-            PsLayerRowAction selAct = new PsLayerRowAction(this, i, false);
-            selBtn.Click.Add(selAct.Invoke);
+                string prefix = layer.IsGroupStart()
+                    ? (layer.groupExpanded ? "▾ " : "▸ ")
+                    : (layer.clippedToBelow ? "↳ " : "");
+                string displayName = prefix + layer.name;
+                Button selBtn = new Button(displayName) { Class = "tiny ghost", Tip = "单击选中 · 双击改名 · 右键菜单" };
+                selBtn.SetProp("style", "flex:1;min-width:0;justify-content:flex-start;padding:0 4px;");
+                PsLayerRowAction selAct = new PsLayerRowAction(this, i, 0);
+                selBtn.Click.Add(selAct.Invoke);
+                PsLayerRowAction dblAct = new PsLayerRowAction(this, i, 2);
+                selBtn.OnDoubleClick(dblAct.Invoke);
+                PsLayerRowAction ctxAct = new PsLayerRowAction(this, i, 3);
+                row.OnRightClick(ctxAct.Invoke);
 
-            string flagsText = "";
-            if (layer.IsGroupStart()) { flagsText = flagsText + (layer.groupPassThrough ? "[穿透]" : "[组]"); }
-            if (layer.IsSmartObject()) { flagsText = flagsText + "[智能]"; }
-            if (layer.IsText()) { flagsText = flagsText + "[T]"; }
-            if (layer.IsAdjustment()) { flagsText = flagsText + "[调]"; }
-            if (layer.HasFx()) { flagsText = flagsText + "[fx]"; }
-            if (layer.clippedToBelow) { flagsText = flagsText + "[剪]"; }
-            if (layer.alphaLocked) { flagsText = flagsText + "[锁]"; }
-            if (layer.maskBuf != null) {
-                flagsText = flagsText + (layer.editingMask ? "[编蒙]" : "[蒙]");
-            }
-            if (flagsText != "") {
-                Label flagBadge = new Label { Text = flagsText, Class = "small" };
-                flagBadge.SetProp("style", "flex-shrink:0;color:var(--primary);");
-                row.Add(eyeBtn);
-                row.Add(thumb);
-                row.Add(selBtn);
-                row.Add(flagBadge);
-            } else {
-                row.Add(eyeBtn);
-                row.Add(thumb);
-                row.Add(selBtn);
-            }
+                string flagsText = "";
+                if (layer.IsGroupStart()) { flagsText = flagsText + (layer.groupPassThrough ? "[穿透]" : "[组]"); }
+                if (layer.IsSmartObject()) { flagsText = flagsText + "[智能]"; }
+                if (layer.IsText()) { flagsText = flagsText + "[T]"; }
+                if (layer.IsAdjustment()) { flagsText = flagsText + "[调]"; }
+                if (layer.HasFx()) { flagsText = flagsText + "[fx]"; }
+                if (layer.clippedToBelow) { flagsText = flagsText + "[剪]"; }
+                if (layer.alphaLocked) { flagsText = flagsText + "[锁]"; }
+                if (layer.maskBuf != null) {
+                    flagsText = flagsText + (layer.editingMask ? "[编蒙]" : "[蒙]");
+                }
+                if (flagsText != "") {
+                    Label flagBadge = new Label { Text = flagsText, Class = "small" };
+                    flagBadge.SetProp("style", "flex-shrink:0;color:var(--primary);");
+                    row.Add(eyeBtn);
+                    row.Add(thumb);
+                    row.Add(selBtn);
+                    row.Add(flagBadge);
+                } else {
+                    row.Add(eyeBtn);
+                    row.Add(thumb);
+                    row.Add(selBtn);
+                }
 
-            Label opBadge = new Label { Text = Convert.ToString(layer.opacity) + "%", Class = "secondary small" };
-            opBadge.SetProp("style", "flex-shrink:0;");
-            if (this.rowOpacityLabels != null) {
+                Label opBadge = new Label { Text = Convert.ToString(layer.opacity) + "%", Class = "secondary small" };
+                opBadge.SetProp("style", "flex-shrink:0;");
                 this.rowOpacityLabels.Add(opBadge);
-            }
 
-            row.Add(opBadge);
-            this.layerListCol.Add(row);
+                row.Add(opBadge);
+                this.layerListCol.Add(row);
+            }
+            this.lastRefreshedDoc = doc;
+            this.lastLayerStructKey = structKey;
         }
         PsTileLayer cur = doc.ActiveLayer();
         if (cur != null) {
@@ -956,6 +1002,53 @@ public class PsLayersPanel {
         }
     }
 
+    public void BeginRenameLayer(int index) {
+        this.SelectLayer(index);
+        this.OnToggleRename();
+    }
+
+    public void OpenLayerContextMenu(int index) {
+        if (this.canvas == null || this.canvas.doc == null || this.root == null) { return; }
+        App a = this.root.FindApp();
+        if (a == null) { return; }
+        this.SelectLayer(index);
+        PsTileLayer cur = this.canvas.doc.ActiveLayer();
+        if (cur == null) { return; }
+        if (this.layerCtxMenu == null) {
+            this.layerCtxMenu = new RichMenu();
+            this.layerCtxMenu.ActionSelected.Add(this.OnLayerContextAction);
+        }
+        List<MenuItem> items = new List<MenuItem>();
+        items.Add(MenuItem.Shortcut("重命名图层", "pencil", "双击", 1));
+        items.Add(MenuItem.Shortcut("复制图层", "copy", "Ctrl+J", 2));
+        items.Add(MenuItem.Shortcut("向下合并图层", "layers-subtract", "Ctrl+E", 3));
+        items.Add(MenuItem.Separator());
+        items.Add(MenuItem.Item(cur.alphaLocked ? "取消锁定透明像素" : "锁定透明像素", "lock", 4));
+        items.Add(MenuItem.Item(cur.clippedToBelow ? "释放剪贴蒙版" : "创建剪贴蒙版", "paperclip", 5));
+        items.Add(MenuItem.Item(cur.maskBuf == null ? "添加图层蒙版" : (cur.editingMask ? "切回编辑像素" : "编辑图层蒙版"), "masks-theater", 6));
+        items.Add(MenuItem.Separator());
+        items.Add(MenuItem.Item("上移一层", "chevron-up", 7));
+        items.Add(MenuItem.Item("下移一层", "chevron-down", 8));
+        items.Add(MenuItem.Separator());
+        items.Add(MenuItem.Danger("删除图层", "trash", 9));
+        this.layerCtxMenu.SetItems(items);
+        this.layerCtxMenu.ShowAt(a, a.mouseX, a.mouseY);
+    }
+
+    void OnLayerContextAction() {
+        if (this.layerCtxMenu == null) { return; }
+        int act = this.layerCtxMenu.TakeAction();
+        if (act == 1) { this.OnToggleRename(); }
+        else if (act == 2) { this.OnDupLayer(); }
+        else if (act == 3) { this.OnMergeDownLayer(); }
+        else if (act == 4) { this.OnToggleAlphaLock(); }
+        else if (act == 5) { this.OnToggleClippingMask(); }
+        else if (act == 6) { this.OnMaskAction(); }
+        else if (act == 7) { this.OnMoveLayerUp(); }
+        else if (act == 8) { this.OnMoveLayerDown(); }
+        else if (act == 9) { this.OnDeleteLayer(); }
+    }
+
     void OnToggleRename() {
         if (this.renameRow == null || this.canvas == null || this.canvas.doc == null) { return; }
         PsTileLayer cur = this.canvas.doc.ActiveLayer();
@@ -963,7 +1056,10 @@ public class PsLayersPanel {
         if (this.renameInput != null) { this.renameInput.Text = cur.name; }
         this.renameRow.SetShown(true);
         App a = this.root != null ? this.root.FindApp() : null;
-        if (a != null) { a.RequestRedraw(); }
+        if (a != null) {
+            if (this.renameInput != null) { this.renameInput.Focus(a); }
+            a.RequestRedraw();
+        }
     }
 
     void OnCancelRename() {
@@ -983,6 +1079,11 @@ public class PsLayersPanel {
     }
 
     public void DisposeResources() {
+        if (this.layerCtxMenu != null) {
+            this.layerCtxMenu.ActionSelected.Clear();
+            this.layerCtxMenu.Close();
+            this.layerCtxMenu = null;
+        }
         PsUiCleanup.DetachControlTree(this.root);
         this.onMutated = null;
         this.onVisualPropsChanged = null;
@@ -990,6 +1091,12 @@ public class PsLayersPanel {
             this.rowOpacityLabels.Clear();
             this.rowOpacityLabels = null;
         }
+        if (this.rowThumbs != null) {
+            this.rowThumbs.Clear();
+            this.rowThumbs = null;
+        }
+        this.lastRefreshedDoc = null;
+        this.lastLayerStructKey = "";
         this.canvas = null;
         this.root = null;
     }
@@ -998,18 +1105,20 @@ public class PsLayersPanel {
 public class PsLayerRowAction {
     weak PsLayersPanel owner;
     int index;
-    bool toggleVis;
+    int mode; // 0=select, 1=toggleVis, 2=rename, 3=contextMenu
 
-    public PsLayerRowAction(PsLayersPanel owner, int index, bool toggleVis) {
+    public PsLayerRowAction(PsLayersPanel owner, int index, int mode) {
         this.owner = owner;
         this.index = index;
-        this.toggleVis = toggleVis;
+        this.mode = mode;
     }
 
     public void Invoke() {
         PsLayersPanel p = this.owner;
         if (p == null) { return; }
-        if (this.toggleVis) { p.ToggleLayerVis(this.index); }
+        if (this.mode == 1) { p.ToggleLayerVis(this.index); }
+        else if (this.mode == 2) { p.BeginRenameLayer(this.index); }
+        else if (this.mode == 3) { p.OpenLayerContextMenu(this.index); }
         else { p.SelectLayer(this.index); }
     }
 }

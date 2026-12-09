@@ -8,8 +8,34 @@ using ZanPS.Engine;
 namespace ZanPS.Ui;
 
 public partial class PsCanvasControl : Control {
+    public override void OnRoutedEvent(RoutedEventArgs e) {
+        if (e != null && !e.handled) {
+            if (e.eventName == "RightClick") {
+                if (this.onContextMenuRequested != null) {
+                    this.onContextMenuRequested(e.x, e.y);
+                    e.Handle();
+                    return;
+                }
+            } else if (e.eventName == "Drop") {
+                App aDrop = this.FindApp();
+                if (aDrop != null && aDrop.window != null && this.onFilesDropped != null) {
+                    List<string> paths = aDrop.window.TakeDroppedFiles();
+                    if (paths != null && paths.Count > 0) {
+                        this.onFilesDropped(paths);
+                        e.Handle();
+                        return;
+                    }
+                }
+            }
+        }
+        base.OnRoutedEvent(e);
+    }
+
     public override void OnPointerDown(RoutedEventArgs e) {
         base.OnPointerDown(e);
+        if (e.button == 1) { return; }
+        this.lastCursorScreenX = e.x;
+        this.lastCursorScreenY = e.y;
         App a = this.FindApp();
         if (a != null) {
             this.Focus(a);
@@ -30,6 +56,27 @@ public partial class PsCanvasControl : Control {
         this.state.cursorDocY = dy;
 
         if (this.doc == null) { return; }
+
+        // 商业 PS 灵魂交互：画笔/橡皮/油漆桶/渐变/形状下按住 Alt 临时吸管取色
+        bool altSample = (e.modifiers & 4) != 0 && !this.state.transformPending && !this.state.cropPending
+            && (this.state.activeTool == PsToolId.Brush()
+                || this.state.activeTool == PsToolId.Eraser()
+                || this.state.activeTool == PsToolId.Fill()
+                || this.state.activeTool == PsToolId.Gradient()
+                || this.state.activeTool == PsToolId.Shape());
+        if (altSample) {
+            this.draggingEyedropper = true;
+            if (this.compositeBuffer != null && !this.compositeBuffer.IsEmpty) {
+                int picked = this.doc.ReadCompositePixel(dx, dy, this.compositeBuffer.Pixels);
+                if ((picked & 0xFF000000) != 0) {
+                    this.state.fgColor = picked;
+                    this.NotifyMutated();
+                }
+            }
+            if (a != null) { a.RequestRedraw(); }
+            this.NotifyStatus();
+            return;
+        }
 
         // 从顶部/左侧标尺拖拽创建参考线（Photoshop 标准交互）
         int rThick = this.RulerThickness();
@@ -404,6 +451,8 @@ public partial class PsCanvasControl : Control {
     public override void OnPointerMove(RoutedEventArgs e) {
         base.OnPointerMove(e);
         this.state.cursorInside = true;
+        this.lastCursorScreenX = e.x;
+        this.lastCursorScreenY = e.y;
         int dx = this.ScreenToDocX(e.x);
         int dy = this.ScreenToDocY(e.y);
         this.state.cursorDocX = dx;
@@ -671,10 +720,22 @@ public partial class PsCanvasControl : Control {
             this.gradY1 = dy;
             if (a != null) { a.RequestRedraw(); }
         } else if (this.draggingMarquee) {
-            int x0 = Math.Min(this.dragStartMouseX, dx);
-            int y0 = Math.Min(this.dragStartMouseY, dy);
-            int x1 = Math.Max(this.dragStartMouseX, dx);
-            int y1 = Math.Max(this.dragStartMouseY, dy);
+            bool shiftHeld = (e.modifiers & 1) != 0;
+            int targetX = dx;
+            int targetY = dy;
+            if (shiftHeld) {
+                int mdx = dx - this.dragStartMouseX;
+                int mdy = dy - this.dragStartMouseY;
+                int adx = mdx < 0 ? (0 - mdx) : mdx;
+                int ady = mdy < 0 ? (0 - mdy) : mdy;
+                int side = adx > ady ? adx : ady;
+                targetX = this.dragStartMouseX + (mdx < 0 ? (0 - side) : side);
+                targetY = this.dragStartMouseY + (mdy < 0 ? (0 - side) : side);
+            }
+            int x0 = Math.Min(this.dragStartMouseX, targetX);
+            int y0 = Math.Min(this.dragStartMouseY, targetY);
+            int x1 = Math.Max(this.dragStartMouseX, targetX);
+            int y1 = Math.Max(this.dragStartMouseY, targetY);
             this.marqueeDragX = Math.Max(0, x0);
             this.marqueeDragY = Math.Max(0, y0);
             this.marqueeDragW = Math.Max(1, Math.Min(this.state.docWidth, x1) - this.marqueeDragX);
@@ -836,6 +897,15 @@ public partial class PsCanvasControl : Control {
         } else if (this.draggingEyedropper) {
             if (this.state != null) {
                 this.state.RecordRecentColor(this.state.fgColor);
+                string hd = "0123456789ABCDEF";
+                int hc = this.state.fgColor;
+                int hr = (hc >> 16) & 255;
+                int hg = (hc >> 8) & 255;
+                int hb = hc & 255;
+                string hx = "#" + hd.Substring((hr >> 4) & 15, 1) + hd.Substring(hr & 15, 1)
+                    + hd.Substring((hg >> 4) & 15, 1) + hd.Substring(hg & 15, 1)
+                    + hd.Substring((hb >> 4) & 15, 1) + hd.Substring(hb & 15, 1);
+                this.ShowHudToast("已取色 " + hx);
             }
             this.NotifyMutated();
         }
@@ -880,8 +950,9 @@ public partial class PsCanvasControl : Control {
     public override void OnWheel(RoutedEventArgs e) {
         base.OnWheel(e);
         int oldZoom = Math.Max(1, this.state.zoomPercent);
-        int step = oldZoom >= 200 ? 25 : 10;
-        int next = e.delta > 0 ? oldZoom + step : oldZoom - step;
+        int next = e.delta > 0
+            ? Math.Max(oldZoom + 5, (int)((double)oldZoom * 1.15 + 0.5))
+            : Math.Min(oldZoom - 5, (int)((double)oldZoom / 1.15 + 0.5));
         if (next < 10) { next = 10; }
         if (next > 800) { next = 800; }
         if (next == oldZoom) { return; }
@@ -898,6 +969,7 @@ public partial class PsCanvasControl : Control {
         this.panX = e.x - newOxNoPan - (int)(docFx * (double)next / 100.0 + 0.5);
         this.panY = e.y - newOyNoPan - (int)(docFy * (double)next / 100.0 + 0.5);
 
+        this.ShowHudToast("缩放 " + Convert.ToString(next) + "%");
         this.NotifyStatus();
         App a = this.FindApp();
         if (a != null) { a.RequestRedraw(); }

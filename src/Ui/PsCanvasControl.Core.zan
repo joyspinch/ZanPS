@@ -9,6 +9,8 @@ namespace ZanPS.Ui;
 
 public delegate void PsCanvasStatusCb();
 public delegate void PsCanvasCmdCb(int cmdId);
+public delegate void PsCanvasContextMenuCb(int sx, int sy);
+public delegate void PsCanvasDropFilesCb(List<string> paths);
 
 // 中央画布视口控件：驱动 128x128 COW 瓦片引擎 (PsTileDocument)、实时合成到 ImageBuffer、
 // 选区蚂蚁线预览、画笔圆圈光标、滚轮缩放与抓手拖拽、Ctrl+Z / Ctrl+Shift+Z 历史栈。
@@ -20,6 +22,13 @@ public partial class PsCanvasControl : Control {
     public PsCanvasStatusCb onDocumentMutated;
     public PsCanvasStatusCb onSaveRequested;
     public PsCanvasCmdCb onCommandIdRequested;
+    public PsCanvasContextMenuCb onContextMenuRequested;
+    public PsCanvasDropFilesCb onFilesDropped;
+
+    private string hudToastText;
+    private long hudToastExpireMs;
+    private int lastCursorScreenX;
+    private int lastCursorScreenY;
 
     private ImageBuffer compositeBuffer;
     private string memKey;
@@ -189,6 +198,10 @@ public partial class PsCanvasControl : Control {
         this.draggingPenHandle = false;
         this.penDragAnchorIdx = -1;
         this.penDragMode = 0;
+        this.hudToastText = "";
+        this.hudToastExpireMs = 0L;
+        this.lastCursorScreenX = 0;
+        this.lastCursorScreenY = 0;
         this.fillW = true;
         this.fillH = true;
         this.SetProp("style", "flex:1;min-width:0;min-height:0;");
@@ -323,18 +336,53 @@ public partial class PsCanvasControl : Control {
         if (a != null) { a.RequestRedraw(); }
     }
 
+    public void ShowHudToast(string text) {
+        if (text == null || text == "") { return; }
+        this.hudToastText = text;
+        this.hudToastExpireMs = DateTime.GetCurrentUnixMilliseconds() + 1500L;
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
+    public bool HasActiveHudToast() {
+        return this.hudToastText != null && this.hudToastText != ""
+            && DateTime.GetCurrentUnixMilliseconds() < this.hudToastExpireMs;
+    }
+
+    public bool CheckExpireHudToast() {
+        if (this.hudToastText != null && this.hudToastText != ""
+                && DateTime.GetCurrentUnixMilliseconds() >= this.hudToastExpireMs) {
+            this.hudToastText = "";
+            this.hudToastExpireMs = 0L;
+            return true;
+        }
+        return false;
+    }
+
+    public void SetSpaceHeld(bool held) {
+        if (this.spaceHeld == held) { return; }
+        this.spaceHeld = held;
+        App a = this.FindApp();
+        if (a != null) { a.RequestRedraw(); }
+    }
+
     public bool PerformUndo() {
         if (this.previewActive) { this.ClearLayerPreview(false); }
         if (this.state != null) {
             this.state.transformPending = false;
             this.state.cropPending = false;
         }
-        if (this.doc == null || !this.doc.Undo()) { return false; }
+        string lbl = this.doc != null ? this.doc.UndoLabel() : "";
+        if (this.doc == null || !this.doc.Undo()) {
+            this.ShowHudToast("已到历史起点");
+            return false;
+        }
         if (this.compositeBuffer == null || this.compositeBuffer.Width != this.doc.width || this.compositeBuffer.Height != this.doc.height) {
             this.SyncDocumentSizeChange();
         } else {
             this.CompositeRefresh();
         }
+        this.ShowHudToast(lbl != "" ? ("撤销: " + lbl) : "已撤销");
         this.NotifyMutated();
         return true;
     }
@@ -345,12 +393,17 @@ public partial class PsCanvasControl : Control {
             this.state.transformPending = false;
             this.state.cropPending = false;
         }
-        if (this.doc == null || !this.doc.Redo()) { return false; }
+        string lbl = this.doc != null ? this.doc.RedoLabel() : "";
+        if (this.doc == null || !this.doc.Redo()) {
+            this.ShowHudToast("已到最新步骤");
+            return false;
+        }
         if (this.compositeBuffer == null || this.compositeBuffer.Width != this.doc.width || this.compositeBuffer.Height != this.doc.height) {
             this.SyncDocumentSizeChange();
         } else {
             this.CompositeRefresh();
         }
+        this.ShowHudToast(lbl != "" ? ("重做: " + lbl) : "已重做");
         this.NotifyMutated();
         return true;
     }
