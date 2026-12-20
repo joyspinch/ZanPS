@@ -1,0 +1,174 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Account;
+using Zan.Collab;
+using Zan.Json;
+
+namespace ZanPS.AppLayer;
+
+// ZanPS 统一账户与商业权益管理器（本地修图/图层/滤镜/PSD读写免登录离线可用；商业 AI/协同走 RS256 验签 + 服务端强校验）。
+public class PsAccountManager {
+    public static const string ProductId = "zan_ps";
+
+    public static string ResolveDataDir() {
+        string cfgDir = Path.GetDirectoryName(Path.GetFullPath("config/app.json"));
+        if (cfgDir != null && cfgDir != "") { return cfgDir; }
+        return "";
+    }
+
+    public static AccountSession LoadSession(string appDataDir = "") {
+        string dir = (appDataDir != null && appDataDir != "") ? appDataDir : ResolveDataDir();
+        return AccountSessionStore.Load(dir);
+    }
+
+    public static AccountEntitlement LoadEntitlement(string appDataDir = "") {
+        long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+        AccountSession sess = LoadSession(appDataDir);
+        if (sess == null || !sess.IsAuthenticated()) {
+            return AccountEntitlement.CommunityDefault(ProductId);
+        }
+        return sess.EffectiveEntitlementVerified(ProductId, nowUnix, null, false);
+    }
+
+    public static async AccountEntitlementVerifyResult VerifyCommercialFeatureAsync(
+        string featureKey, bool requireOnline, string appDataDir = "") {
+        string dir = (appDataDir != null && appDataDir != "") ? appDataDir : ResolveDataDir();
+        AccountSession sess = AccountSessionStore.Load(dir);
+        return await AccountEntitlementGuard.CheckCommercialFeatureAsync(
+            sess, ProductId, featureKey, dir, null, requireOnline);
+    }
+
+    public static string ResolveCollabJwt(string appDataDir = "") {
+        AccountSession sess = LoadSession(appDataDir);
+        if (sess == null || !sess.IsAuthenticated()) { return ""; }
+        return sess.ResolveCollabBearer();
+    }
+
+    public static string StatusBadge(string appDataDir = "") {
+        AccountSession sess = LoadSession(appDataDir);
+        if (sess == null || !sess.IsAuthenticated()) {
+            return "";
+        }
+        AccountEntitlement ent = LoadEntitlement(appDataDir);
+        string who = (sess.displayName != null && sess.displayName.Trim() != "")
+            ? sess.displayName.Trim()
+            : (sess.username != null ? sess.username.Trim() : "");
+        string ed = (ent != null && ent.edition != null && ent.edition.Trim() != "")
+            ? ent.edition.Trim().ToUpper()
+            : "PRO";
+        return who != "" ? (who + " (" + ed + ")") : ed;
+    }
+}
+
+// ZanPS 领域协同模型：封装画布/图层协同操作，经 Zan.Collab 领域无关协议传输。
+public class PsCollabOp {
+    public string opKind;      // "layer.add" | "layer.rename" | "layer.opacity" | "stroke.commit" | "filter.apply"
+    public string layerId;
+    public string layerName;
+    public int opacity;
+    public string detail;
+
+    public PsCollabOp() {
+        this.opKind = "";
+        this.layerId = "";
+        this.layerName = "";
+        this.opacity = 100;
+        this.detail = "";
+    }
+}
+
+public class PsCollabCursor {
+    public string userId;
+    public string displayName;
+    public int docX;
+    public int docY;
+    public string activeTool;
+
+    public PsCollabCursor() {
+        this.userId = "";
+        this.displayName = "";
+        this.docX = 0;
+        this.docY = 0;
+        this.activeTool = "brush";
+    }
+}
+
+public class PsCollabBridge {
+    public static const string ProductId = "zan_ps";
+    public static const string PayloadKindOp = "ps.op.v1";
+    public static const string PayloadKindSnapshot = "ps.snapshot.v1";
+    public static const string PayloadKindCursor = "ps.cursor.v1";
+
+    public static CollabClient CreateClient(string roomId) {
+        return new CollabClient(ProductId, roomId != null ? roomId : "");
+    }
+
+    public static string EncodeOp(PsCollabOp op) {
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("kind", PayloadKindOp);
+        w.WriteProperty("opKind", op != null && op.opKind != null ? op.opKind : "");
+        w.WriteProperty("layerId", op != null && op.layerId != null ? op.layerId : "");
+        w.WriteProperty("layerName", op != null && op.layerName != null ? op.layerName : "");
+        w.WriteProperty("opacity", op != null ? op.opacity : 100);
+        w.WriteProperty("detail", op != null && op.detail != null ? op.detail : "");
+        w.WriteEndObject();
+        return w.ToString();
+    }
+
+    public static PsCollabOp DecodeOp(string json) {
+        if (json == null || json.Trim() == "") { return null; }
+        JsonValue root = null;
+        try { root = JsonValue.Parse(json); } catch (Exception) { return null; }
+        if (root == null || !root.IsObject()) { return null; }
+        JsonValue kindV = root.Get("kind");
+        if (kindV == null || !kindV.IsString() || kindV.strVal != PayloadKindOp) { return null; }
+        PsCollabOp op = new PsCollabOp();
+        JsonValue v = root.Get("opKind");
+        if (v != null && v.IsString() && v.strVal != null) { op.opKind = v.strVal; }
+        v = root.Get("layerId");
+        if (v != null && v.IsString() && v.strVal != null) { op.layerId = v.strVal; }
+        v = root.Get("layerName");
+        if (v != null && v.IsString() && v.strVal != null) { op.layerName = v.strVal; }
+        v = root.Get("opacity");
+        if (v != null && v.IsNumber()) { op.opacity = (int)v.numI; }
+        v = root.Get("detail");
+        if (v != null && v.IsString() && v.strVal != null) { op.detail = v.strVal; }
+        return op;
+    }
+
+    public static string EncodeCursor(PsCollabCursor c) {
+        JsonWriter w = new JsonWriter();
+        w.WriteStartObject();
+        w.WriteProperty("kind", PayloadKindCursor);
+        w.WriteProperty("userId", c != null && c.userId != null ? c.userId : "");
+        w.WriteProperty("displayName", c != null && c.displayName != null ? c.displayName : "");
+        w.WriteProperty("docX", c != null ? c.docX : 0);
+        w.WriteProperty("docY", c != null ? c.docY : 0);
+        w.WriteProperty("activeTool", c != null && c.activeTool != null ? c.activeTool : "brush");
+        w.WriteEndObject();
+        return w.ToString();
+    }
+
+    public static PsCollabCursor DecodeCursor(string json) {
+        if (json == null || json.Trim() == "") { return null; }
+        JsonValue root = null;
+        try { root = JsonValue.Parse(json); } catch (Exception) { return null; }
+        if (root == null || !root.IsObject()) { return null; }
+        JsonValue kindV = root.Get("kind");
+        if (kindV == null || !kindV.IsString() || kindV.strVal != PayloadKindCursor) { return null; }
+        PsCollabCursor c = new PsCollabCursor();
+        JsonValue v = root.Get("userId");
+        if (v != null && v.IsString() && v.strVal != null) { c.userId = v.strVal; }
+        v = root.Get("displayName");
+        if (v != null && v.IsString() && v.strVal != null) { c.displayName = v.strVal; }
+        v = root.Get("docX");
+        if (v != null && v.IsNumber()) { c.docX = (int)v.numI; }
+        v = root.Get("docY");
+        if (v != null && v.IsNumber()) { c.docY = (int)v.numI; }
+        v = root.Get("activeTool");
+        if (v != null && v.IsString() && v.strVal != null) { c.activeTool = v.strVal; }
+        return c;
+    }
+}

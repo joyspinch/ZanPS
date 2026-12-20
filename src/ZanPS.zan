@@ -1,9 +1,12 @@
 using System;
 using System.Collections.Generic;
-using Gui;
-using Gui.Component;
-using Gui.Theme;
-using Gui.Widget;
+using Zan.Account;
+using Zan.Gui;
+using Zan.Gui.Markup;
+using Zan.Gui.Markup.Forms;
+using Zan.Gui.Testing;
+using Zan.Gui.Widget;
+using Zan.Gui.Theme;
 using ZanPS.AppLayer;
 using ZanPS.Config;
 using ZanPS.Engine;
@@ -14,7 +17,9 @@ namespace ZanPS;
 // Zan Photo Studio 主窗口外壳：菜单栏、工具感知选项栏、左侧工具箱、多标签画布、SplitPanel+Tabs 工作区与状态栏。
 partial class ZanPS : Form {
     static void Main() {
-        new ZanPS().Show();
+        Html.Install();
+        ZanPS window = new ZanPS();
+        window.ShowWith("ZanPS.html", ControlFactory.Create, null);
         Cleanup();
     }
 
@@ -75,8 +80,9 @@ partial class ZanPS : Form {
     static List<PsToolInfo> cachedTools;
     static int lastSyncedFgColor;
 
-    public void OnLoad(Form form) {
+    protected override void OnLoad(Form form) {
         ui = form;
+        form.SetTitle(AccountReleaseConfig.Current().ResolveAppTitle("Zan Photo Studio"));
         App app = form.GetApp();
         app.SetDark(true);
         ThemeSettings.Enable(app);
@@ -89,7 +95,7 @@ partial class ZanPS : Form {
         string existingCss = app.AppCss();
         string studioCss = PsThemeSupport.StudioCss();
         app.UseAppCss(existingCss != null && existingCss != "" ? (studioCss + "\n" + existingCss) : studioCss);
-        Gui.Backend.UiDriver.Enable(app);
+        UiDriver.Enable(app);
 
         appConfig = PsAppConfig.Load();
         editorState = new PsEditorState();
@@ -390,6 +396,7 @@ partial class ZanPS : Form {
             shortcutsModal.DisposeResources();
             shortcutsModal = null;
         }
+        suiteAccountBtn = null;
         aiAccountTopBtn = null;
         focusModeBtn = null;
         focusCanvasMode = false;
@@ -845,15 +852,17 @@ partial class ZanPS : Form {
     }
 
     static void OnCtxGenFill() {
-        if (rightPanels == null) { return; }
-        string prompt = ctxPromptInput != null ? ctxPromptInput.Text.Get() : "";
-        if (prompt == null || prompt.Trim() == "") {
-            prompt = "自然补全选区内容，保持周围光影与材质一致";
-        } else if (ctxPromptInput != null) {
-            ctxPromptInput.Text = "";
-        }
-        if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
-        rightPanels.RunContextualImageAction("gen_fill", prompt);
+        RequirePsCommercialFeature("ai", "AI 生成式填充", () => {
+            if (rightPanels == null) { return; }
+            string prompt = ctxPromptInput != null ? ctxPromptInput.Text.Get() : "";
+            if (prompt == null || prompt.Trim() == "") {
+                prompt = "自然补全选区内容，保持周围光影与材质一致";
+            } else if (ctxPromptInput != null) {
+                ctxPromptInput.Text = "";
+            }
+            if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
+            rightPanels.RunContextualImageAction("gen_fill", prompt);
+        });
     }
 
     static void OnCtxContentAwareFill() {
@@ -861,9 +870,11 @@ partial class ZanPS : Form {
     }
 
     static void OnCtxErase() {
-        if (rightPanels == null) { return; }
-        if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
-        rightPanels.RunContextualImageAction("ai_erase", "");
+        RequirePsCommercialFeature("ai", "AI 智能消除", () => {
+            if (rightPanels == null) { return; }
+            if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
+            rightPanels.RunContextualImageAction("ai_erase", "");
+        });
     }
 
     static void OnCtxCutout() {
@@ -944,14 +955,22 @@ partial class ZanPS : Form {
     }
 
     static void OnQuickAiBar() {
-        if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
-        if (rightPanels != null && editorState != null) {
-            if (editorState.hasSelection) {
-                OnCtxGenFill();
-            } else {
-                rightPanels.SendAiCommand("请对当前画布整体应用柔和胶片质感润色");
+        RequirePsCommercialFeature("ai", "AI 智能润色 / 生成式填充", () => {
+            if (dockHost != null) { dockHost.Show("ai"); dockHost.Focus("ai"); }
+            if (rightPanels != null && editorState != null) {
+                if (editorState.hasSelection) {
+                    string prompt = ctxPromptInput != null ? ctxPromptInput.Text.Get() : "";
+                    if (prompt == null || prompt.Trim() == "") {
+                        prompt = "自然补全选区内容，保持周围光影与材质一致";
+                    } else if (ctxPromptInput != null) {
+                        ctxPromptInput.Text = "";
+                    }
+                    rightPanels.RunContextualImageAction("gen_fill", prompt);
+                } else {
+                    rightPanels.SendAiCommand("请对当前画布整体应用柔和胶片质感润色");
+                }
             }
-        }
+        });
     }
 
     static void RefreshStatusAndUi() {
@@ -1011,6 +1030,7 @@ partial class ZanPS : Form {
             workspace.SyncActiveTabTitle();
             SyncDocTabsLight();
         }
+        SyncSuiteAccountButton();
         if (aiAccountTopBtn != null && appConfig != null) {
             aiAccountTopBtn.SetText(appConfig.ActiveStatusLabel());
         }

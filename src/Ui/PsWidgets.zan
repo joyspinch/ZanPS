@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
-using System.Drawing.Imaging;
-using Gui;
-using Gui.Backend;
-using Gui.Widget;
+using Zan.Drawing;
+using Zan.Drawing.Imaging;
+using Zan.Gui;
+using Zan.Gui.Backend;
+using Zan.Gui.Widget;
 using ZanPS.Engine;
 
 namespace ZanPS.Ui;

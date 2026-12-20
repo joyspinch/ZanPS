@@ -1,7 +1,7 @@
 using System;
-using Gui;
-using Gui.Component;
-using Gui.Widget;
+using Zan.Gui;
+using Zan.Gui.Backend;
+using Zan.Gui.Widget;
 using ZanPS.Engine;
 
 namespace ZanPS.Ui;

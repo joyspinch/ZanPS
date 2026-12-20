@@ -1,0 +1,72 @@
+using System;
+using Zan.Account;
+using Zan.Account.UI;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using ZanPS.AppLayer;
+
+namespace ZanPS;
+
+// ZanPS 统一账户对话框与商业功能强校验守卫（基础修图/图层/滤镜/PSD本地保存 100% 离线免登录）。
+partial class ZanPS {
+    static Button suiteAccountBtn;
+
+    static string PsAccountDataDir() {
+        return PsAccountManager.ResolveDataDir();
+    }
+
+    static string PsAccountServerDefault() {
+        return AccountReleaseConfig.Current().ResolveAccountServerUrl("");
+    }
+
+    static void SyncSuiteAccountButton() {
+        if (suiteAccountBtn == null) { return; }
+        string badge = PsAccountManager.StatusBadge(PsAccountDataDir());
+        if (badge != "") {
+            suiteAccountBtn.SetText("账户 · " + badge);
+            suiteAccountBtn.Class = "tiny secondary";
+        } else {
+            suiteAccountBtn.SetText("账户 (离线可用)");
+            suiteAccountBtn.Class = "tiny ghost";
+        }
+    }
+
+    static void OnOpenSuiteAccountDialog() {
+        if (ui == null) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        string dataDir = PsAccountDataDir();
+        AccountSession cur = AccountSessionStore.Load(dataDir);
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        AccountLoginDialog.Show(app, rel.ResolveAppTitle("Zan Photo Studio"), PsAccountManager.ProductId, PsAccountServerDefault(), dataDir, cur, (AccountSession updated) => {
+            SyncSuiteAccountButton();
+            AccountEntitlement ent = PsAccountManager.LoadEntitlement(dataDir);
+            string brand = rel.ResolveBrandName("Zan 套件");
+            string msg = updated != null
+                ? (brand + " 账户已登录：" + ent.SummaryLine())
+                : ("已退出 " + brand + " 账户（本地修图与保存功能仍可离线使用）");
+            ShowStatusNotice(msg);
+            RefreshStatusAndUi();
+        });
+    }
+
+    static void RequirePsCommercialFeature(string featureKey, string featureLabel, AccountFeatureAllowedCallback onAllowed) {
+        if (ui == null) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        AccountFeatureGateDialog.RequireFeature(
+            app,
+            rel.ResolveAppTitle("Zan Photo Studio"),
+            PsAccountManager.ProductId,
+            featureKey,
+            featureLabel,
+            PsAccountServerDefault(),
+            PsAccountDataDir(),
+            false,
+            () => {
+                SyncSuiteAccountButton();
+                if (onAllowed != null) { onAllowed(); }
+            });
+    }
+}

@@ -1,0 +1,17 @@
+{
+  "profileName": "example-private",
+  "appTitle": "Acme Photo Studio",
+  "executableName": "AcmePS",
+  "bundleId": "com.acme.ps",
+  "brandName": "Acme 套件",
+  "vendorName": "Acme Corp",
+  "accountServerUrl": "https://auth.acme.internal",
+  "collabServerUrl": "wss://collab.acme.internal/ws",
+  "entitlementPublicKeyFile": "./entitlement_pub.pem",
+  "entitlementPublicKeyPem": "",
+  "allowCustomServer": false,
+  "allowExternalOverride": false,
+  "iconIcns": "./icons/app.icns",
+  "iconPng": "./icons/app.png",
+  "iconIco": "./icons/app.ico"
+}

@@ -1,0 +1,17 @@
+{
+  "profileName": "local-dev",
+  "appTitle": "Zan Photo Studio",
+  "executableName": "ZanPS",
+  "bundleId": "com.zan.ps",
+  "brandName": "Zan 套件",
+  "vendorName": "Zan Software",
+  "accountServerUrl": "http://127.0.0.1:8789",
+  "collabServerUrl": "ws://127.0.0.1:9641/ws",
+  "entitlementPublicKeyFile": "/tmp/zan_dev_entitlement_pub.pem",
+  "entitlementPublicKeyPem": "",
+  "allowCustomServer": false,
+  "allowExternalOverride": false,
+  "iconIcns": "",
+  "iconPng": "",
+  "iconIco": ""
+}

@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
-using Gui;
-using Gui.Component;
-using Gui.Widget;
+using Zan.Account;
+using Zan.Gui;
+using Zan.Gui.Backend;
+using Zan.Gui.Markup;
+using Zan.Gui.Markup.Forms;
+using Zan.Gui.Widget;
 using ZanPS.AppLayer;
 using ZanPS.Config;
 using ZanPS.Engine;
@@ -52,7 +55,7 @@ partial class ZanPS : Form {
         sp.SetProp("style", "flex:1;min-width:0;");
         bar.Add(sp);
 
-        Label wsChip = new Label { Text = "Zan Photo Studio · AI", Class = "secondary small" };
+        Label wsChip = new Label { Text = AccountReleaseConfig.Current().ResolveAppTitle("Zan Photo Studio") + " · AI", Class = "secondary small" };
         wsChip.SetProp("style", "flex-shrink:0;padding:0 8px;");
         bar.Add(wsChip);
 
@@ -76,10 +79,32 @@ partial class ZanPS : Form {
         scHelpBtn.Click.Add(OnOpenShortcutsModal);
         bar.Add(scHelpBtn);
 
+        suiteCollabBtn = new Button("实时协同") {
+            Class = "tiny ghost",
+            Icon = "users",
+            Tip = "多人实时协同房间（基于 Zan.Collab WebSocket）"
+        };
+        suiteCollabBtn.name = "btn-suite-collab";
+        suiteCollabBtn.SetProp("style", "height:22px;padding:0 8px;flex-shrink:0;");
+        suiteCollabBtn.Click.Add(OnOpenPsCollabDialog);
+        bar.Add(suiteCollabBtn);
+        SyncSuiteCollabButton();
+
+        suiteAccountBtn = new Button("账户 (离线可用)") {
+            Class = "tiny ghost",
+            Icon = "shield-check",
+            Tip = "Zan 套件统一账户与商业权益（本地修图免登录离线可用）"
+        };
+        suiteAccountBtn.name = "btn-suite-account";
+        suiteAccountBtn.SetProp("style", "height:22px;padding:0 8px;flex-shrink:0;");
+        suiteAccountBtn.Click.Add(OnOpenSuiteAccountDialog);
+        bar.Add(suiteAccountBtn);
+        SyncSuiteAccountButton();
+
         aiAccountTopBtn = new Button(appConfig.ActiveStatusLabel()) {
             Class = "tiny secondary",
             Icon = "user",
-            Tip = "登录官方账号或配置自定义 OpenAI 模型"
+            Tip = "配置 AI 模型与服务端点"
         };
         aiAccountTopBtn.name = "账号与模型";
         aiAccountTopBtn.SetProp("style", "height:22px;padding:0 8px;flex-shrink:0;");
@@ -175,7 +200,7 @@ partial class ZanPS : Form {
 
     public static int MenuBarNextDeadline() {
         if (canvasView != null && canvasView.HasActiveHudToast()) {
-            return Window.GetTickMs() + 200;
+            return BackendWindow.GetTickMs() + 200;
         }
         return -1;
     }

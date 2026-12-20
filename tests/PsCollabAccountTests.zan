@@ -1,0 +1,173 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using Zan.Account;
+using Zan.Collab;
+using Zan.Security.Cryptography;
+using ZanPS.AppLayer;
+
+namespace ZanPS.Tests;
+
+public class PsCollabAccountTests {
+    static int failures = 0;
+
+    static void Assert(bool cond, string label) {
+        if (!cond) {
+            Console.WriteLine("FAIL: " + label);
+            failures = failures + 1;
+        }
+    }
+
+    static string TestRsaPrivatePem() {
+        return "-----BEGIN RSA PRIVATE KEY-----\n"
+            + "MIIEpAIBAAKCAQEAnyxKES8cfS5jSFZ5+UvwWu8uWbcTNal7lIlQ0H2q6JDbrQKZ\n"
+            + "ZBqgOe9jH8yNxVEW8b23ZrfoT0Q521LFIGw5KvoqB5U0U1pNQpH7GJ6a4fkpQJfn\n"
+            + "oe+MN/ihxBTgCGVUZdUbv1TM/KShhQ3z8InZrHn0dODTTWUk6lqpNuH4tVm9MFhn\n"
+            + "nLN4np49o36zTBx/tjS1AVRw+quEJsT0SsFzZWiKR50LD7jHTdCu3JfrsR1uWk6T\n"
+            + "ippGhfUl2huy8oeLWpAXHp3yl1UGKJEt6ks1P2hdZq4pqvhojxe1e8gyF3P2Hx3I\n"
+            + "HQpD5rNGrGJHIkMTTQHpvayhPv5pRHbGKNZqiwIDAQABAoIBABYyQ+XfjvZ56Ihm\n"
+            + "3r1/9HWJ0wnZuMkL6FrPR0C7tYCW6rtWmHNYLy3FDyqZCNASPcPaM+AUF0Yuem72\n"
+            + "PN0HmnU+y2uhR9mzxwBYgQ5u16RZbYI/bKKtV/1aI5zHWHJzRvCoZiUpOyikAI4g\n"
+            + "YvsRDhS6MPe3fl/Vke9IUz5/BoKrV4e6CVp2jCeIImGq88D2Eou1yDAUgtvl7xfn\n"
+            + "y53s+bvvgAYo2GdwjPBfThIglssaeDtulA96TyNwU91d0dnSxe1U5FpQuS05RBHx\n"
+            + "dehIs4z/rY5F3bAoy/Fo9sFe5Y4YtSzaijZtqmmahFB4teOfQJtnLN59cJqejUhb\n"
+            + "vheq/cECgYEA1x/0PlV5fdcsMTHEuNDviGsRNfND/gkWcC0Q3jK33pUQg3oBi5uO\n"
+            + "Fdo4frT6D6173728653+T6Kq4mueSrwUIIcN5F3eL2uUc8pjAASZY1h/VeciF5Mx\n"
+            + "sCRDQUDdtTBNnJU8+96t6WQehCQioYV/+unnAf2gGIc1iScTwGbEOCsCgYEAvWq9\n"
+            + "0yfpe/7RGFrU26R/eX+fpcVo99H9pXkpDIy30wfUJefi2y87ICDeZrzYWa8OWHeu\n"
+            + "xkJtVeILZXl6tjxQ25IiUpi30j4kwwTAdhAWYxFQUkNdryeIiAHQ8qqGWQUddmAC\n"
+            + "KHWafPwur+eZo4e4o/OfySSEyUFnAUFacDEGByECgYBSDJn3fFpOKNduG/FQHEB/\n"
+            + "43Y5AYOZTJYGSun4FZgTiP83Zj1YpgfXRdfuW9BUUnLAr3ly1Fu+u+g5W5qQHpP+\n"
+            + "pAQkabjolTuVvkdsJlTqk0Jd3T4fh8CX0fzk0ny9MqMnabRMzG3AarNI6w9aU7Sw\n"
+            + "Wq4FEFsTf95nZUQfShLk6QKBgQCmOFCCRykOpcuJ6tOWN6Gh1kwb5cO6ja1fk5Zh\n"
+            + "K+94ogsahIZAQA9Ln2xrjdbxxLv7CHP4CXz2+9lyYAs+dmmidXfnMZtGRUBvXvEh\n"
+            + "6fYrU5s/xVwmA7Q9XhKlkN06q1FyesgKB0Hd4lN6C+x4Y/a08WrL0V8xWVJx+I7L\n"
+            + "m0ml4QKBgQDJ97oUF0g/pgGsWleSi2DqE8dsGS0RFSPeyaxfej0z2Dfep/reRZZa\n"
+            + "Yt7bEydonYvJ3xx3qIFhtz9XMGMXQkWfr7ElBs9r4LoPaEqE8uCBDC1wZX9/7FpM\n"
+            + "M9eus88lFcJ5lqKNn14UOTgYGpzjosCaKeL84Cxb35jZmEgtnSRZIQ==\n"
+            + "-----END RSA PRIVATE KEY-----\n";
+    }
+
+    static string TestRsaPublicPem() {
+        return "-----BEGIN PUBLIC KEY-----\n"
+            + "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnyxKES8cfS5jSFZ5+Uvw\n"
+            + "Wu8uWbcTNal7lIlQ0H2q6JDbrQKZZBqgOe9jH8yNxVEW8b23ZrfoT0Q521LFIGw5\n"
+            + "KvoqB5U0U1pNQpH7GJ6a4fkpQJfnoe+MN/ihxBTgCGVUZdUbv1TM/KShhQ3z8InZ\n"
+            + "rHn0dODTTWUk6lqpNuH4tVm9MFhnnLN4np49o36zTBx/tjS1AVRw+quEJsT0SsFz\n"
+            + "ZWiKR50LD7jHTdCu3JfrsR1uWk6TippGhfUl2huy8oeLWpAXHp3yl1UGKJEt6ks1\n"
+            + "P2hdZq4pqvhojxe1e8gyF3P2Hx3IHQpD5rNGrGJHIkMTTQHpvayhPv5pRHbGKNZq\n"
+            + "iwIDAQAB\n"
+            + "-----END PUBLIC KEY-----\n";
+    }
+
+    static string BuildTestTempDir() {
+        string dir = "/tmp/zan_ps_account_test_" + Convert.ToString(DateTime.GetCurrentUnixMilliseconds());
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    static void CleanupDir(string dir) {
+        try {
+            string p = AccountSessionStore.ResolvePortablePath(dir);
+            if (File.Exists(p)) { File.Delete(p); }
+            Directory.Delete(dir);
+        } catch (Exception) { }
+    }
+
+    static void TestOfflineCoreDefault() {
+        string dir = BuildTestTempDir();
+        AccountEntitlement ent = PsAccountManager.LoadEntitlement(dir);
+        Assert(ent != null, "offline entitlement not null");
+        Assert(ent.edition == "community", "offline default edition is community");
+        Assert(!ent.AllowsFeature("ai"), "offline community denies commercial ai");
+        Assert(!ent.AllowsFeature("collab"), "offline community denies commercial collab");
+        Assert(AccountEntitlementGuard.IsFreeCoreFeature("view") && AccountEntitlementGuard.IsFreeCoreFeature("edit"), "core editing is free offline");
+        Assert(!AccountEntitlementGuard.IsFreeCoreFeature("ai"), "ai is commercial");
+        CleanupDir(dir);
+    }
+
+    static void TestSignedEntitlementAndAesStore() {
+        string dir = BuildTestTempDir();
+        RsaKey priv = RsaKey.FromPrivatePem(TestRsaPrivatePem());
+        RsaKey pub = RsaKey.FromPublicPem(TestRsaPublicPem());
+        Assert(priv != null && pub != null, "load RSA keypair");
+        long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
+
+        AccountEntitlement pro = new AccountEntitlement();
+        pro.productId = PsAccountManager.ProductId;
+        pro.edition = "pro";
+        pro.seats = 3;
+        pro.expiresUnix = nowUnix + 86400L * 30L;
+
+        AccountSession sess = new AccountSession();
+        sess.serverUrl = "https" + "://account.zan.local";
+        sess.userId = "u_ps_1";
+        sess.username = "designer";
+        sess.displayName = "Designer";
+        sess.accessToken = "tok_ps_demo";
+        sess.collabJwt = "collab_jwt_ps";
+        sess.deviceId = "dev_ps_1";
+        sess.PutEntitlement(pro);
+        sess.entitlementToken = AccountEntitlementToken.IssueRs256(
+            sess, priv, 86400L * 7L, 86400L * 3L, nowUnix);
+        Assert(sess.entitlementToken != "", "RS256 entitlementToken issued");
+
+        string saveErr = "";
+        Assert(AccountSessionStore.Save(sess, dir, false, out saveErr), "AES-256-GCM save ok");
+        AccountSession loaded = AccountSessionStore.Load(dir);
+        Assert(loaded != null, "AES-256-GCM load ok");
+        if (loaded != null) {
+            Assert(loaded.username == "designer", "loaded username matches");
+            AccountEntitlement verified = loaded.EffectiveEntitlementVerified(
+                PsAccountManager.ProductId, nowUnix + 60L, pub, true);
+            Assert(verified.edition == "pro", "RS256 verified pro edition");
+            Assert(verified.AllowsFeature("ai"), "RS256 verified ai feature");
+            Assert(verified.AllowsFeature("collab"), "RS256 verified collab feature");
+            Assert(loaded.ResolveCollabBearer() == "collab_jwt_ps", "collab JWT resolved");
+        }
+        CleanupDir(dir);
+    }
+
+    static void TestPsCollabOpAndCursorCodec() {
+        PsCollabOp op = new PsCollabOp();
+        op.opKind = "layer.opacity";
+        op.layerId = "layer_7";
+        op.layerName = "Retouch";
+        op.opacity = 72;
+        op.detail = "soft-light";
+        string raw = PsCollabBridge.EncodeOp(op);
+        PsCollabOp dec = PsCollabBridge.DecodeOp(raw);
+        Assert(dec != null, "decode op ok");
+        if (dec != null) {
+            Assert(dec.opKind == "layer.opacity", "opKind roundtrip");
+            Assert(dec.layerId == "layer_7", "layerId roundtrip");
+            Assert(dec.layerName == "Retouch", "layerName roundtrip");
+            Assert(dec.opacity == 72, "opacity roundtrip");
+        }
+
+        PsCollabCursor cur = new PsCollabCursor();
+        cur.userId = "u_ps_1";
+        cur.displayName = "Designer";
+        cur.docX = 512;
+        cur.docY = 384;
+        cur.activeTool = "brush";
+        string cRaw = PsCollabBridge.EncodeCursor(cur);
+        PsCollabCursor cDec = PsCollabBridge.DecodeCursor(cRaw);
+        Assert(cDec != null, "cursor decode ok");
+        if (cDec != null) {
+            Assert(cDec.docX == 512 && cDec.docY == 384 && cDec.activeTool == "brush", "cursor roundtrip");
+        }
+        CollabClient client = PsCollabBridge.CreateClient("ps-room-1");
+        Assert(client != null, "CollabClient created");
+    }
+
+    public static void Main() {
+        TestOfflineCoreDefault();
+        TestSignedEntitlementAndAesStore();
+        TestPsCollabOpAndCursorCodec();
+        Console.WriteLine("PsCollabAccountTests failures=" + Convert.ToString(failures));
+        if (failures > 0) {
+            Environment.Exit(1);
+        }
+    }
+}
