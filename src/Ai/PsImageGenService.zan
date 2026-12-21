@@ -536,13 +536,13 @@ public class PsImageGenService {
                 if (item == null || !item.IsObject()) { continue; }
                 ImageBuffer decoded = null;
 
-                string b64 = PsImageGenService.ReadStr(item, "b64_json", "");
+                string b64 = item.Str("b64_json", "");
                 if (b64 != "") {
                     string cleanB64 = PsImageGenService.StripDataUriBase64(b64);
                     byte[] imgBytes = Convert.FromBase64String(cleanB64);
                     decoded = ImageBuffer.FromBytes(imgBytes);
                 } else {
-                    string imgUrl = PsImageGenService.ReadStr(item, "url", "");
+                    string imgUrl = item.Str("url", "");
                     if (imgUrl != "") {
                         if (imgUrl.StartsWith("data:image/") && imgUrl.Contains(";base64,")) {
                             string cleanUrlB64 = PsImageGenService.StripDataUriBase64(imgUrl);
@@ -606,13 +606,13 @@ public class PsImageGenService {
                 if (root != null && root.IsObject()) {
                     JsonValue errObj = root.Get("error");
                     if (errObj != null && errObj.IsObject()) {
-                        string msg = PsImageGenService.ReadStr(errObj, "message", "");
+                        string msg = errObj.Str("message", "");
                         if (msg != "") { return msg; }
                     }
                     if (errObj != null && errObj.IsString() && errObj.strVal != null && errObj.strVal != "") {
                         return errObj.strVal;
                     }
-                    string topMsg = PsImageGenService.ReadStr(root, "message", "");
+                    string topMsg = root.Str("message", "");
                     if (topMsg != "") { return topMsg; }
                 }
             } catch (Exception ex) {
@@ -722,71 +722,32 @@ public class PsImageGenService {
         }
     }
 
-    static HttpClient CreateImageDownloadClient(AiEndpoint ep, string apiKey) {
+    static HttpClient CreateHttpClient(AiEndpoint ep, string apiKey, string contentType, string accept) {
         HttpClient http = ep.Tls()
             ? HttpClient.CreateHttps(ep.Host(), ep.Port())
             : new HttpClient(ep.Host(), ep.Port());
         ExternalCallPolicy policy = ExternalCallPolicy.Default()
-            .ConnectTimeout(10000)
-            .ReadTimeout(60000)
-            .TotalTimeout(90000)
-            .ResponseLimit(32 * 1024 * 1024)
-            .Redirects(3)
-            .RetryNetwork(true);
+            .ConnectTimeout(10000).ReadTimeout(60000).TotalTimeout(90000)
+            .ResponseLimit(32 * 1024 * 1024).Redirects(3).RetryNetwork(true);
         if (ep.Local()) { policy.AllowLocalHttp(); }
         http.SetCallPolicy(policy);
-        http.SetHeader("Accept", "image/*,*/*");
+        if (contentType != "") { http.SetHeader("Content-Type", contentType); }
+        http.SetHeader("Accept", accept);
         if (apiKey != null && apiKey != "") {
             http.SetHeader("Authorization", "Bearer " + apiKey.Trim());
         }
         return http;
+    }
+
+    static HttpClient CreateImageDownloadClient(AiEndpoint ep, string apiKey) {
+        return PsImageGenService.CreateHttpClient(ep, apiKey, "", "image/*,*/*");
     }
 
     static HttpClient CreateMultipartClient(AiEndpoint ep, string apiKey, string boundary) {
-        HttpClient http = ep.Tls()
-            ? HttpClient.CreateHttps(ep.Host(), ep.Port())
-            : new HttpClient(ep.Host(), ep.Port());
-        ExternalCallPolicy policy = ExternalCallPolicy.Default()
-            .ConnectTimeout(10000)
-            .ReadTimeout(60000)
-            .TotalTimeout(90000)
-            .ResponseLimit(32 * 1024 * 1024)
-            .Redirects(3)
-            .RetryNetwork(true);
-        if (ep.Local()) { policy.AllowLocalHttp(); }
-        http.SetCallPolicy(policy);
-        http.SetHeader("Content-Type", "multipart/form-data; boundary=" + boundary);
-        http.SetHeader("Accept", "application/json");
-        if (apiKey != null && apiKey != "") {
-            http.SetHeader("Authorization", "Bearer " + apiKey.Trim());
-        }
-        return http;
+        return PsImageGenService.CreateHttpClient(ep, apiKey, "multipart/form-data; boundary=" + boundary, "application/json");
     }
 
     static HttpClient CreateConfiguredClient(AiEndpoint ep, string apiKey) {
-        HttpClient http = ep.Tls()
-            ? HttpClient.CreateHttps(ep.Host(), ep.Port())
-            : new HttpClient(ep.Host(), ep.Port());
-        ExternalCallPolicy policy = ExternalCallPolicy.Default()
-            .ConnectTimeout(10000)
-            .ReadTimeout(60000)
-            .TotalTimeout(90000)
-            .ResponseLimit(32 * 1024 * 1024)
-            .Redirects(3)
-            .RetryNetwork(true);
-        if (ep.Local()) { policy.AllowLocalHttp(); }
-        http.SetCallPolicy(policy);
-        http.SetHeader("Content-Type", "application/json");
-        http.SetHeader("Accept", "application/json");
-        if (apiKey != null && apiKey != "") {
-            http.SetHeader("Authorization", "Bearer " + apiKey.Trim());
-        }
-        return http;
-    }
-
-    static string ReadStr(JsonValue obj, string key, string fallback) {
-        JsonValue v = obj.Get(key);
-        if (v == null || !v.IsString()) { return fallback; }
-        return v.strVal != null ? v.strVal : fallback;
+        return PsImageGenService.CreateHttpClient(ep, apiKey, "application/json", "application/json");
     }
 }

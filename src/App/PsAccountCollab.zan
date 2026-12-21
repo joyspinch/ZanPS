@@ -105,70 +105,50 @@ public class PsCollabBridge {
     }
 
     public static string EncodeOp(PsCollabOp op) {
-        JsonWriter w = new JsonWriter();
-        w.WriteStartObject();
-        w.WriteProperty("kind", PayloadKindOp);
-        w.WriteProperty("opKind", op != null && op.opKind != null ? op.opKind : "");
-        w.WriteProperty("layerId", op != null && op.layerId != null ? op.layerId : "");
-        w.WriteProperty("layerName", op != null && op.layerName != null ? op.layerName : "");
-        w.WriteProperty("opacity", op != null ? op.opacity : 100);
-        w.WriteProperty("detail", op != null && op.detail != null ? op.detail : "");
-        w.WriteEndObject();
-        return w.ToString();
+        return Json.Obj(
+            "kind", PayloadKindOp,
+            "opKind", op != null && op.opKind != null ? op.opKind : "",
+            "layerId", op != null && op.layerId != null ? op.layerId : "",
+            "layerName", op != null && op.layerName != null ? op.layerName : "",
+            "opacity", op != null ? op.opacity : 100,
+            "detail", op != null && op.detail != null ? op.detail : "");
     }
 
     public static PsCollabOp DecodeOp(string json) {
         if (json == null || json.Trim() == "") { return null; }
         JsonValue root = null;
         try { root = JsonValue.Parse(json); } catch (Exception) { return null; }
-        if (root == null || !root.IsObject()) { return null; }
-        JsonValue kindV = root.Get("kind");
-        if (kindV == null || !kindV.IsString() || kindV.strVal != PayloadKindOp) { return null; }
+        if (root == null || !root.IsObject() || root["kind"].Str() != PayloadKindOp) { return null; }
         PsCollabOp op = new PsCollabOp();
-        JsonValue v = root.Get("opKind");
-        if (v != null && v.IsString() && v.strVal != null) { op.opKind = v.strVal; }
-        v = root.Get("layerId");
-        if (v != null && v.IsString() && v.strVal != null) { op.layerId = v.strVal; }
-        v = root.Get("layerName");
-        if (v != null && v.IsString() && v.strVal != null) { op.layerName = v.strVal; }
-        v = root.Get("opacity");
-        if (v != null && v.IsNumber()) { op.opacity = (int)v.numI; }
-        v = root.Get("detail");
-        if (v != null && v.IsString() && v.strVal != null) { op.detail = v.strVal; }
+        op.opKind = root.Str("opKind", "");
+        op.layerId = root.Str("layerId", "");
+        op.layerName = root.Str("layerName", "");
+        op.opacity = root.Int("opacity", 100);
+        op.detail = root.Str("detail", "");
         return op;
     }
 
     public static string EncodeCursor(PsCollabCursor c) {
-        JsonWriter w = new JsonWriter();
-        w.WriteStartObject();
-        w.WriteProperty("kind", PayloadKindCursor);
-        w.WriteProperty("userId", c != null && c.userId != null ? c.userId : "");
-        w.WriteProperty("displayName", c != null && c.displayName != null ? c.displayName : "");
-        w.WriteProperty("docX", c != null ? c.docX : 0);
-        w.WriteProperty("docY", c != null ? c.docY : 0);
-        w.WriteProperty("activeTool", c != null && c.activeTool != null ? c.activeTool : "brush");
-        w.WriteEndObject();
-        return w.ToString();
+        return Json.Obj(
+            "kind", PayloadKindCursor,
+            "userId", c != null && c.userId != null ? c.userId : "",
+            "displayName", c != null && c.displayName != null ? c.displayName : "",
+            "docX", c != null ? c.docX : 0,
+            "docY", c != null ? c.docY : 0,
+            "activeTool", c != null && c.activeTool != null ? c.activeTool : "brush");
     }
 
     public static PsCollabCursor DecodeCursor(string json) {
         if (json == null || json.Trim() == "") { return null; }
         JsonValue root = null;
         try { root = JsonValue.Parse(json); } catch (Exception) { return null; }
-        if (root == null || !root.IsObject()) { return null; }
-        JsonValue kindV = root.Get("kind");
-        if (kindV == null || !kindV.IsString() || kindV.strVal != PayloadKindCursor) { return null; }
+        if (root == null || !root.IsObject() || root["kind"].Str() != PayloadKindCursor) { return null; }
         PsCollabCursor c = new PsCollabCursor();
-        JsonValue v = root.Get("userId");
-        if (v != null && v.IsString() && v.strVal != null) { c.userId = v.strVal; }
-        v = root.Get("displayName");
-        if (v != null && v.IsString() && v.strVal != null) { c.displayName = v.strVal; }
-        v = root.Get("docX");
-        if (v != null && v.IsNumber()) { c.docX = (int)v.numI; }
-        v = root.Get("docY");
-        if (v != null && v.IsNumber()) { c.docY = (int)v.numI; }
-        v = root.Get("activeTool");
-        if (v != null && v.IsString() && v.strVal != null) { c.activeTool = v.strVal; }
+        c.userId = root.Str("userId", "");
+        c.displayName = root.Str("displayName", "");
+        c.docX = root.Int("docX", 0);
+        c.docY = root.Int("docY", 0);
+        c.activeTool = root.Str("activeTool", "brush");
         return c;
     }
 }

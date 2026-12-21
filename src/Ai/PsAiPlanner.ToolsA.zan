@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Collections.Generic;
 using System.IO;
 using Zan.Json;
@@ -60,7 +61,7 @@ public partial class PsAiPlanner {
 
     string ToolSetLayerStyle(Dictionary<string, string> args) {
         string bm = GetStr(args, "blend_mode", "normal").ToLower();
-        int opVal = Clamp(GetInt(args, "opacity", 100), 0, 100);
+        int opVal = Math.Clamp(GetInt(args, "opacity", 100), 0, 100);
         int mode = PsBlendMode.Normal();
         if (bm == "multiply") { mode = PsBlendMode.Multiply(); }
         else if (bm == "screen") { mode = PsBlendMode.Screen(); }
@@ -89,7 +90,7 @@ public partial class PsAiPlanner {
         else if (bm == "lighter_color" || bm == "lightercolor") { mode = PsBlendMode.LighterColor(); }
         else if (bm == "dissolve") { mode = PsBlendMode.Dissolve(); }
 
-        int fillOp = Clamp(GetInt(args, "fill_opacity", -1), -1, 100);
+        int fillOp = Math.Clamp(GetInt(args, "fill_opacity", -1), -1, 100);
         PsAiOp op = new PsAiOp("set_layer_style");
         op.strArg = bm;
         op.intArg1 = mode;
@@ -101,12 +102,12 @@ public partial class PsAiPlanner {
     }
 
     string ToolSetLayerBlendIf(Dictionary<string, string> args) {
-        int fillOp = Clamp(GetInt(args, "fill_opacity", 100), 0, 100);
-        int srcLo = Clamp(GetInt(args, "src_lo", 0), 0, 255);
-        int srcHi = Clamp(GetInt(args, "src_hi", 255), srcLo, 255);
-        int dstLo = Clamp(GetInt(args, "dst_lo", 0), 0, 255);
-        int dstHi = Clamp(GetInt(args, "dst_hi", 255), dstLo, 255);
-        int feather = Clamp(GetInt(args, "feather", 0), 0, 128);
+        int fillOp = Math.Clamp(GetInt(args, "fill_opacity", 100), 0, 100);
+        int srcLo = Math.Clamp(GetInt(args, "src_lo", 0), 0, 255);
+        int srcHi = Math.Clamp(GetInt(args, "src_hi", 255), srcLo, 255);
+        int dstLo = Math.Clamp(GetInt(args, "dst_lo", 0), 0, 255);
+        int dstHi = Math.Clamp(GetInt(args, "dst_hi", 255), dstLo, 255);
+        int feather = Math.Clamp(GetInt(args, "feather", 0), 0, 128);
         PsAiOp op = new PsAiOp("set_layer_blend_if");
         op.intArg1 = fillOp;
         op.intArg2 = srcLo;
@@ -122,15 +123,15 @@ public partial class PsAiPlanner {
     string ToolSetLayerFxExtra(Dictionary<string, string> args) {
         int glowEn = GetFlag(args, "glow_enabled", 0);
         int glowCol = ParseHexArgb(GetStr(args, "glow_color", "#ffff99"));
-        int glowOp = Clamp(GetInt(args, "glow_opacity", 75), 0, 100);
-        int glowRad = Clamp(GetInt(args, "glow_radius", 10), 0, 48);
+        int glowOp = Math.Clamp(GetInt(args, "glow_opacity", 75), 0, 100);
+        int glowRad = Math.Clamp(GetInt(args, "glow_radius", 10), 0, 48);
         int inEn = GetFlag(args, "inner_shadow_enabled", 0);
         int inCol = ParseHexArgb(GetStr(args, "inner_shadow_color", "#000000"));
-        int inOp = Clamp(GetInt(args, "inner_shadow_opacity", 60), 0, 100);
-        int inBlur = Clamp(GetInt(args, "inner_shadow_blur", 6), 0, 32);
+        int inOp = Math.Clamp(GetInt(args, "inner_shadow_opacity", 60), 0, 100);
+        int inBlur = Math.Clamp(GetInt(args, "inner_shadow_blur", 6), 0, 32);
         int ovEn = GetFlag(args, "color_overlay_enabled", 0);
         int ovCol = ParseHexArgb(GetStr(args, "color_overlay_color", "#3b82f6"));
-        int ovOp = Clamp(GetInt(args, "color_overlay_opacity", 70), 0, 100);
+        int ovOp = Math.Clamp(GetInt(args, "color_overlay_opacity", 70), 0, 100);
 
         PsAiOp op = new PsAiOp("set_layer_fx_extra");
         op.intArg1 = glowEn;
@@ -151,13 +152,13 @@ public partial class PsAiPlanner {
 
     string ToolSetLayerEffects(Dictionary<string, string> args) {
         int shEn = GetFlag(args, "shadow_enabled", 1);
-        int shOp = Clamp(GetInt(args, "shadow_opacity", 65), 0, 100);
-        int offX = Clamp(GetInt(args, "shadow_off_x", 4), -40, 40);
-        int offY = Clamp(GetInt(args, "shadow_off_y", 6), -40, 40);
-        int blur = Clamp(GetInt(args, "shadow_blur", 8), 0, 32);
+        int shOp = Math.Clamp(GetInt(args, "shadow_opacity", 65), 0, 100);
+        int offX = Math.Clamp(GetInt(args, "shadow_off_x", 4), -40, 40);
+        int offY = Math.Clamp(GetInt(args, "shadow_off_y", 6), -40, 40);
+        int blur = Math.Clamp(GetInt(args, "shadow_blur", 8), 0, 32);
         int stEn = GetFlag(args, "stroke_enabled", 0);
         string stHex = GetStr(args, "stroke_color", "#ffffff");
-        int stSz = Clamp(GetInt(args, "stroke_size", 3), 1, 24);
+        int stSz = Math.Clamp(GetInt(args, "stroke_size", 3), 1, 24);
 
         PsAiOp op = new PsAiOp("set_layer_effects");
         op.strArg = stHex;
@@ -184,9 +185,9 @@ public partial class PsAiPlanner {
         string defName = "色彩调整图层";
         if (kindStr == "hsl") {
             kind = PsAdjKind.Hsl();
-            p1 = Clamp(GetInt(args, "hue_deg", 0), -180, 180);
-            p2 = Clamp(GetInt(args, "saturation", 0), -100, 100);
-            p3 = Clamp(GetInt(args, "light_pct", 0), -100, 100);
+            p1 = Math.Clamp(GetInt(args, "hue_deg", 0), -180, 180);
+            p2 = Math.Clamp(GetInt(args, "saturation", 0), -100, 100);
+            p3 = Math.Clamp(GetInt(args, "light_pct", 0), -100, 100);
             defName = "HSL 调整图层";
         } else if (kindStr == "invert") {
             kind = PsAdjKind.Invert();
@@ -196,33 +197,33 @@ public partial class PsAiPlanner {
             defName = "黑白调整图层";
         } else if (kindStr == "threshold") {
             kind = PsAdjKind.Threshold();
-            p1 = Clamp(GetInt(args, "threshold_level", 128), 1, 254);
+            p1 = Math.Clamp(GetInt(args, "threshold_level", 128), 1, 254);
             defName = "阈值调整图层";
         } else if (kindStr == "exposure") {
             kind = PsAdjKind.Exposure();
-            p1 = Clamp(GetInt(args, "exposure_x100", 50), -500, 500);
-            p2 = Clamp(GetInt(args, "offset_x100", 0), -50, 50);
-            p3 = Clamp(GetInt(args, "gamma_x100", 100), 10, 400);
+            p1 = Math.Clamp(GetInt(args, "exposure_x100", 50), -500, 500);
+            p2 = Math.Clamp(GetInt(args, "offset_x100", 0), -50, 50);
+            p3 = Math.Clamp(GetInt(args, "gamma_x100", 100), 10, 400);
             defName = "曝光度调整图层";
         } else if (kindStr == "vibrance") {
             kind = PsAdjKind.Vibrance();
-            p1 = Clamp(GetInt(args, "vibrance", 35), -100, 100);
+            p1 = Math.Clamp(GetInt(args, "vibrance", 35), -100, 100);
             defName = "自然饱和度调整图层";
         } else if (kindStr == "color_balance" || kindStr == "colorbalance") {
             kind = PsAdjKind.ColorBalance();
-            p1 = Clamp(GetInt(args, "cyan_red", 0), -100, 100);
-            p2 = Clamp(GetInt(args, "magenta_green", 0), -100, 100);
-            p3 = Clamp(GetInt(args, "yellow_blue", 0), -100, 100);
+            p1 = Math.Clamp(GetInt(args, "cyan_red", 0), -100, 100);
+            p2 = Math.Clamp(GetInt(args, "magenta_green", 0), -100, 100);
+            p3 = Math.Clamp(GetInt(args, "yellow_blue", 0), -100, 100);
             p4 = 1;
             defName = "色彩平衡调整图层";
         } else if (kindStr == "posterize") {
             kind = PsAdjKind.Posterize();
-            p1 = Clamp(GetInt(args, "levels", 6), 2, 64);
+            p1 = Math.Clamp(GetInt(args, "levels", 6), 2, 64);
             defName = "色调分离调整图层";
         } else if (kindStr == "photo_filter" || kindStr == "photofilter") {
             kind = PsAdjKind.PhotoFilter();
             p1 = ParseHexArgb(GetStr(args, "tint_hex", "#ec8a00"));
-            p2 = Clamp(GetInt(args, "density", 30), 1, 100);
+            p2 = Math.Clamp(GetInt(args, "density", 30), 1, 100);
             p3 = 1;
             defName = "照片滤镜调整图层";
         } else if (kindStr == "gradient_map" || kindStr == "gradientmap") {
@@ -230,14 +231,14 @@ public partial class PsAiPlanner {
             p1 = ParseHexArgb(GetStr(args, "shadow_hex", "#0f1c3f"));
             p2 = ParseHexArgb(GetStr(args, "mid_hex", "#8c3b6b"));
             p3 = ParseHexArgb(GetStr(args, "highlight_hex", "#f7d99c"));
-            p4 = Clamp(GetInt(args, "midpoint_pct", 50), 10, 90);
+            p4 = Math.Clamp(GetInt(args, "midpoint_pct", 50), 10, 90);
             defName = "渐变映射调整图层";
         } else {
             kind = PsAdjKind.Color();
-            p1 = Clamp(GetInt(args, "brightness", 0), -100, 100);
-            p2 = Clamp(GetInt(args, "contrast", 0), -100, 100);
-            p3 = Clamp(GetInt(args, "saturation", 0), -100, 100);
-            p4 = Clamp(GetInt(args, "warmth", 0), -100, 100);
+            p1 = Math.Clamp(GetInt(args, "brightness", 0), -100, 100);
+            p2 = Math.Clamp(GetInt(args, "contrast", 0), -100, 100);
+            p3 = Math.Clamp(GetInt(args, "saturation", 0), -100, 100);
+            p4 = Math.Clamp(GetInt(args, "warmth", 0), -100, 100);
         }
         string lname = GetStr(args, "name", defName);
         PsAiOp op = new PsAiOp("add_adjustment_layer");
@@ -278,12 +279,12 @@ public partial class PsAiPlanner {
         string font = GetStr(args, "font_family", "Microsoft YaHei UI");
         int x = GetInt(args, "x", 12);
         int y = GetInt(args, "y", 12);
-        int fs = Clamp(GetInt(args, "font_size", 28), 8, 240);
+        int fs = Math.Clamp(GetInt(args, "font_size", 28), 8, 240);
         int col = ParseHexArgb(GetStr(args, "hex_color", "#ffffff"));
         int bold = GetFlag(args, "bold", 0);
         int italic = GetFlag(args, "italic", 0);
-        int align = Clamp(GetInt(args, "align", 0), 0, 2);
-        int sp = Clamp(GetInt(args, "letter_spacing", 0), -4, 32);
+        int align = Math.Clamp(GetInt(args, "align", 0), 0, 2);
+        int sp = Math.Clamp(GetInt(args, "letter_spacing", 0), -4, 32);
         PsAiOp op = new PsAiOp("add_text_layer");
         op.strArg = txt;
         op.strArg2 = font;
@@ -305,12 +306,12 @@ public partial class PsAiPlanner {
         string font = GetStr(args, "font_family", "");
         int x = GetInt(args, "x", 12);
         int y = GetInt(args, "y", 12);
-        int fs = Clamp(GetInt(args, "font_size", 28), 8, 240);
+        int fs = Math.Clamp(GetInt(args, "font_size", 28), 8, 240);
         int col = ParseHexArgb(GetStr(args, "hex_color", "#ffffff"));
         int bold = GetFlag(args, "bold", 0);
         int italic = GetFlag(args, "italic", 0);
-        int align = Clamp(GetInt(args, "align", 0), 0, 2);
-        int sp = Clamp(GetInt(args, "letter_spacing", 0), -4, 32);
+        int align = Math.Clamp(GetInt(args, "align", 0), 0, 2);
+        int sp = Math.Clamp(GetInt(args, "letter_spacing", 0), -4, 32);
         PsAiOp op = new PsAiOp("update_text_layer");
         op.strArg = txt;
         op.strArg2 = font;
@@ -334,10 +335,10 @@ public partial class PsAiPlanner {
     }
 
     string ToolAdjustColor(Dictionary<string, string> args) {
-        int bri = Clamp(GetInt(args, "brightness", 0), -100, 100);
-        int con = Clamp(GetInt(args, "contrast", 0), -100, 100);
-        int sat = Clamp(GetInt(args, "saturation", 0), -100, 100);
-        int wrm = Clamp(GetInt(args, "warmth", 0), -100, 100);
+        int bri = Math.Clamp(GetInt(args, "brightness", 0), -100, 100);
+        int con = Math.Clamp(GetInt(args, "contrast", 0), -100, 100);
+        int sat = Math.Clamp(GetInt(args, "saturation", 0), -100, 100);
+        int wrm = Math.Clamp(GetInt(args, "warmth", 0), -100, 100);
         PsAiOp op = new PsAiOp("adjust_color");
         op.intArg1 = bri;
         op.intArg2 = con;
@@ -350,7 +351,7 @@ public partial class PsAiPlanner {
     }
 
     string ToolGaussianBlur(Dictionary<string, string> args) {
-        int r = Clamp(GetInt(args, "radius", 4), 1, 32);
+        int r = Math.Clamp(GetInt(args, "radius", 4), 1, 32);
         PsAiOp op = new PsAiOp("gaussian_blur");
         op.intArg1 = r;
         this.ops.Add(op);
@@ -362,7 +363,7 @@ public partial class PsAiPlanner {
         int x = GetInt(args, "x", 0);
         int y = GetInt(args, "y", 0);
         string hex = GetStr(args, "hex_color", "#3b82f6");
-        int tol = Clamp(GetInt(args, "tolerance", 24), 0, 128);
+        int tol = Math.Clamp(GetInt(args, "tolerance", 24), 0, 128);
         int argb = ParseHexArgb(hex);
         PsAiOp op = new PsAiOp("flood_fill");
         op.strArg = hex;
@@ -378,8 +379,8 @@ public partial class PsAiPlanner {
     string ToolMagicWand(Dictionary<string, string> args) {
         int x = GetInt(args, "x", 0);
         int y = GetInt(args, "y", 0);
-        int tol = Clamp(GetInt(args, "tolerance", 28), 0, 128);
-        int feather = Clamp(GetInt(args, "feather_radius", 0), 0, 24);
+        int tol = Math.Clamp(GetInt(args, "tolerance", 28), 0, 128);
+        int feather = Math.Clamp(GetInt(args, "feather_radius", 0), 0, 24);
         PsAiOp op = new PsAiOp("magic_wand_select");
         op.intArg1 = x;
         op.intArg2 = y;
@@ -392,7 +393,7 @@ public partial class PsAiPlanner {
 
     string ToolSelectColorRange(Dictionary<string, string> args) {
         string hex = GetStr(args, "hex_color", "#3b82f6");
-        int fuzz = Clamp(GetInt(args, "fuzziness", 48), 1, 220);
+        int fuzz = Math.Clamp(GetInt(args, "fuzziness", 48), 1, 220);
         string modeStr = GetStr(args, "mode", "new").Trim().ToLower();
         int opMode = 0;
         if (modeStr == "add") { opMode = 1; }
@@ -419,12 +420,12 @@ public partial class PsAiPlanner {
         int y0 = GetInt(args, "y0", 0);
         int x1 = GetInt(args, "x1", 100);
         int y1 = GetInt(args, "y1", 100);
-        int cornerR = Clamp(GetInt(args, "corner_radius", 0), 0, 256);
+        int cornerR = Math.Clamp(GetInt(args, "corner_radius", 0), 0, 256);
         string fillHex = GetStr(args, "fill_color", "#3b82f6").Trim().ToLower();
         int fillArgb = (fillHex == "none" || fillHex == "transparent" || fillHex == "") ? 0 : ParseHexArgb(fillHex);
         string strokeHex = GetStr(args, "stroke_color", "#ffffff").Trim().ToLower();
         int strokeArgb = (strokeHex == "none" || strokeHex == "transparent" || strokeHex == "") ? 0 : ParseHexArgb(strokeHex);
-        int strokeW = Clamp(GetInt(args, "stroke_width", kind == 2 ? 4 : 0), 0, 64);
+        int strokeW = Math.Clamp(GetInt(args, "stroke_width", kind == 2 ? 4 : 0), 0, 64);
         int newLayer = GetFlag(args, "new_layer", 1);
 
         PsAiOp op = new PsAiOp("draw_shape");
@@ -454,7 +455,7 @@ public partial class PsAiPlanner {
         else if (actStr == "stroke") { actMode = 2; }
         string hex = GetStr(args, "hex_color", "#3b82f6");
         int argb = ParseHexArgb(hex);
-        int strokeW = Clamp(GetInt(args, "stroke_width", 4), 1, 64);
+        int strokeW = Math.Clamp(GetInt(args, "stroke_width", 4), 1, 64);
 
         PsAiOp op = new PsAiOp("draw_bezier_path");
         op.strArg = pts;
@@ -477,8 +478,8 @@ public partial class PsAiPlanner {
     }
 
     string ToolMotionBlur(Dictionary<string, string> args) {
-        int ang = Clamp(GetInt(args, "angle_deg", 0), -180, 180);
-        int dist = Clamp(GetInt(args, "distance_px", 16), 2, 64);
+        int ang = Math.Clamp(GetInt(args, "angle_deg", 0), -180, 180);
+        int dist = Math.Clamp(GetInt(args, "distance_px", 16), 2, 64);
         PsAiOp op = new PsAiOp("motion_blur");
         op.intArg1 = ang;
         op.intArg2 = dist;
@@ -488,7 +489,7 @@ public partial class PsAiPlanner {
     }
 
     string ToolHighPass(Dictionary<string, string> args) {
-        int r = Clamp(GetInt(args, "radius", 3), 1, 32);
+        int r = Math.Clamp(GetInt(args, "radius", 3), 1, 32);
         PsAiOp op = new PsAiOp("high_pass");
         op.intArg1 = r;
         this.ops.Add(op);
@@ -497,9 +498,9 @@ public partial class PsAiPlanner {
     }
 
     string ToolShadowsHighlights(Dictionary<string, string> args) {
-        int sh = Clamp(GetInt(args, "shadows_pct", 45), 0, 100);
-        int hi = Clamp(GetInt(args, "highlights_pct", 35), 0, 100);
-        int rad = Clamp(GetInt(args, "radius", 16), 4, 48);
+        int sh = Math.Clamp(GetInt(args, "shadows_pct", 45), 0, 100);
+        int hi = Math.Clamp(GetInt(args, "highlights_pct", 35), 0, 100);
+        int rad = Math.Clamp(GetInt(args, "radius", 16), 4, 48);
         PsAiOp op = new PsAiOp("shadows_highlights");
         op.intArg1 = sh;
         op.intArg2 = hi;
@@ -510,7 +511,7 @@ public partial class PsAiPlanner {
     }
 
     string ToolVibrance(Dictionary<string, string> args) {
-        int vib = Clamp(GetInt(args, "vibrance", 45), -100, 100);
+        int vib = Math.Clamp(GetInt(args, "vibrance", 45), -100, 100);
         PsAiOp op = new PsAiOp("vibrance");
         op.intArg1 = vib;
         this.ops.Add(op);
@@ -519,7 +520,7 @@ public partial class PsAiPlanner {
     }
 
     string ToolPosterize(Dictionary<string, string> args) {
-        int lv = Clamp(GetInt(args, "levels", 5), 2, 32);
+        int lv = Math.Clamp(GetInt(args, "levels", 5), 2, 32);
         PsAiOp op = new PsAiOp("posterize");
         op.intArg1 = lv;
         this.ops.Add(op);
@@ -530,9 +531,9 @@ public partial class PsAiPlanner {
     string ToolRadialBlur(Dictionary<string, string> args) {
         string md = GetStr(args, "mode", "zoom").ToLower();
         int modeInt = (md == "spin") ? 1 : 0;
-        int amt = Clamp(GetInt(args, "amount", 35), 1, 100);
-        int cxp = Clamp(GetInt(args, "cx_pct", 50), 0, 100);
-        int cyp = Clamp(GetInt(args, "cy_pct", 50), 0, 100);
+        int amt = Math.Clamp(GetInt(args, "amount", 35), 1, 100);
+        int cxp = Math.Clamp(GetInt(args, "cx_pct", 50), 0, 100);
+        int cyp = Math.Clamp(GetInt(args, "cy_pct", 50), 0, 100);
         PsAiOp op = new PsAiOp("radial_blur");
         op.intArg1 = modeInt;
         op.intArg2 = amt;
@@ -544,9 +545,9 @@ public partial class PsAiPlanner {
     }
 
     string ToolEmboss(Dictionary<string, string> args) {
-        int ang = Clamp(GetInt(args, "angle_deg", 135), -180, 180);
-        int ht = Clamp(GetInt(args, "height_px", 3), 1, 8);
-        int amt = Clamp(GetInt(args, "amount_pct", 120), 20, 300);
+        int ang = Math.Clamp(GetInt(args, "angle_deg", 135), -180, 180);
+        int ht = Math.Clamp(GetInt(args, "height_px", 3), 1, 8);
+        int amt = Math.Clamp(GetInt(args, "amount_pct", 120), 20, 300);
         PsAiOp op = new PsAiOp("emboss");
         op.intArg1 = ang;
         op.intArg2 = ht;
@@ -557,7 +558,7 @@ public partial class PsAiPlanner {
     }
 
     string ToolFindEdges(Dictionary<string, string> args) {
-        int str = Clamp(GetInt(args, "strength", 2), 1, 5);
+        int str = Math.Clamp(GetInt(args, "strength", 2), 1, 5);
         bool inv = GetFlag(args, "invert", 0) != 0;
         PsAiOp op = new PsAiOp("find_edges");
         op.intArg1 = str;
@@ -568,8 +569,8 @@ public partial class PsAiPlanner {
     }
 
     string ToolSurfaceBlur(Dictionary<string, string> args) {
-        int r = Clamp(GetInt(args, "radius", 5), 1, 12);
-        int th = Clamp(GetInt(args, "threshold", 24), 5, 80);
+        int r = Math.Clamp(GetInt(args, "radius", 5), 1, 12);
+        int th = Math.Clamp(GetInt(args, "threshold", 24), 5, 80);
         PsAiOp op = new PsAiOp("surface_blur");
         op.intArg1 = r;
         op.intArg2 = th;
@@ -579,7 +580,7 @@ public partial class PsAiPlanner {
     }
 
     string ToolDehaze(Dictionary<string, string> args) {
-        int amt = Clamp(GetInt(args, "amount", 55), -100, 100);
+        int amt = Math.Clamp(GetInt(args, "amount", 55), -100, 100);
         PsAiOp op = new PsAiOp("dehaze");
         op.intArg1 = amt;
         this.ops.Add(op);
@@ -588,11 +589,11 @@ public partial class PsAiPlanner {
     }
 
     string ToolSplitToning(Dictionary<string, string> args) {
-        int hh = Clamp(GetInt(args, "hi_hue", 40), 0, 360);
-        int hs = Clamp(GetInt(args, "hi_sat", 45), 0, 100);
-        int sh = Clamp(GetInt(args, "sh_hue", 205), 0, 360);
-        int ss = Clamp(GetInt(args, "sh_sat", 50), 0, 100);
-        int bal = Clamp(GetInt(args, "balance", 0), -100, 100);
+        int hh = Math.Clamp(GetInt(args, "hi_hue", 40), 0, 360);
+        int hs = Math.Clamp(GetInt(args, "hi_sat", 45), 0, 100);
+        int sh = Math.Clamp(GetInt(args, "sh_hue", 205), 0, 360);
+        int ss = Math.Clamp(GetInt(args, "sh_sat", 50), 0, 100);
+        int bal = Math.Clamp(GetInt(args, "balance", 0), -100, 100);
         PsAiOp op = new PsAiOp("split_toning");
         op.intArg1 = hh;
         op.intArg2 = hs;
@@ -605,10 +606,10 @@ public partial class PsAiPlanner {
     }
 
     string ToolRefineSelectionEdge(Dictionary<string, string> args) {
-        int sm = Clamp(GetInt(args, "smooth_px", 2), 0, 16);
-        int ft = Clamp(GetInt(args, "feather_px", 2), 0, 32);
-        int ct = Clamp(GetInt(args, "contrast_pct", 40), 0, 100);
-        int sh = Clamp(GetInt(args, "shift_px", 0), -16, 16);
+        int sm = Math.Clamp(GetInt(args, "smooth_px", 2), 0, 16);
+        int ft = Math.Clamp(GetInt(args, "feather_px", 2), 0, 32);
+        int ct = Math.Clamp(GetInt(args, "contrast_pct", 40), 0, 100);
+        int sh = Math.Clamp(GetInt(args, "shift_px", 0), -16, 16);
         PsAiOp op = new PsAiOp("refine_selection_edge");
         op.intArg1 = sm;
         op.intArg2 = ft;
@@ -620,12 +621,12 @@ public partial class PsAiPlanner {
     }
 
     string ToolBlackWhiteMix(Dictionary<string, string> args) {
-        int r = Clamp(GetInt(args, "reds", 40), -200, 300);
-        int y = Clamp(GetInt(args, "yellows", 60), -200, 300);
-        int g = Clamp(GetInt(args, "greens", 40), -200, 300);
-        int c = Clamp(GetInt(args, "cyans", 60), -200, 300);
-        int b = Clamp(GetInt(args, "blues", 20), -200, 300);
-        int m = Clamp(GetInt(args, "magentas", 80), -200, 300);
+        int r = Math.Clamp(GetInt(args, "reds", 40), -200, 300);
+        int y = Math.Clamp(GetInt(args, "yellows", 60), -200, 300);
+        int g = Math.Clamp(GetInt(args, "greens", 40), -200, 300);
+        int c = Math.Clamp(GetInt(args, "cyans", 60), -200, 300);
+        int b = Math.Clamp(GetInt(args, "blues", 20), -200, 300);
+        int m = Math.Clamp(GetInt(args, "magentas", 80), -200, 300);
         PsAiOp op = new PsAiOp("black_white_mix");
         op.intArg1 = r;
         op.intArg2 = y;
@@ -640,7 +641,7 @@ public partial class PsAiPlanner {
 
     string ToolPhotoFilter(Dictionary<string, string> args) {
         string hex = GetStr(args, "hex_color", "#ec8a00");
-        int dens = Clamp(GetInt(args, "density_pct", 35), 1, 100);
+        int dens = Math.Clamp(GetInt(args, "density_pct", 35), 1, 100);
         int pl = GetFlag(args, "preserve_luma", 1);
         PsAiOp op = new PsAiOp("photo_filter");
         op.strArg = hex;
@@ -653,15 +654,15 @@ public partial class PsAiPlanner {
     }
 
     string ToolChannelMixer(Dictionary<string, string> args) {
-        int rr = Clamp(GetInt(args, "rr", 100), -200, 200);
-        int rg = Clamp(GetInt(args, "rg", 0), -200, 200);
-        int rb = Clamp(GetInt(args, "rb", 0), -200, 200);
-        int gr = Clamp(GetInt(args, "gr", 0), -200, 200);
-        int gg = Clamp(GetInt(args, "gg", 100), -200, 200);
-        int gb = Clamp(GetInt(args, "gb", 0), -200, 200);
-        int br = Clamp(GetInt(args, "br", 0), -200, 200);
-        int bg = Clamp(GetInt(args, "bg", 0), -200, 200);
-        int bb = Clamp(GetInt(args, "bb", 100), -200, 200);
+        int rr = Math.Clamp(GetInt(args, "rr", 100), -200, 200);
+        int rg = Math.Clamp(GetInt(args, "rg", 0), -200, 200);
+        int rb = Math.Clamp(GetInt(args, "rb", 0), -200, 200);
+        int gr = Math.Clamp(GetInt(args, "gr", 0), -200, 200);
+        int gg = Math.Clamp(GetInt(args, "gg", 100), -200, 200);
+        int gb = Math.Clamp(GetInt(args, "gb", 0), -200, 200);
+        int br = Math.Clamp(GetInt(args, "br", 0), -200, 200);
+        int bg = Math.Clamp(GetInt(args, "bg", 0), -200, 200);
+        int bb = Math.Clamp(GetInt(args, "bb", 100), -200, 200);
         bool mono = GetFlag(args, "monochrome", 0) != 0;
         PsAiOp op = new PsAiOp("channel_mixer");
         op.strArg = mono ? "mono" : "";

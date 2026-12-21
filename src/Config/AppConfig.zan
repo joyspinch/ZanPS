@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using Zan.Json;
 
 namespace ZanPS.Config;
@@ -166,78 +167,48 @@ public class PsAppConfig {
     public static PsAppConfig LoadFromPath(string primaryPath) {
         PsAppConfig cfg = new PsAppConfig();
         string path = primaryPath != null && primaryPath != "" ? primaryPath : PsAppConfig.ConfigPath();
-        if (!File.Exists(path)) {
-            path = "config/app.example.json";
-        }
-        if (!File.Exists(path)) {
-            PsAppConfig.ApplyEnvFallbacks(cfg);
-            return cfg;
-        }
-        string text = "";
-        try {
-            text = File.ReadAllText(path);
-        } catch (Exception) {
-            PsAppConfig.ApplyEnvFallbacks(cfg);
-            return cfg;
-        }
-        if (text == null || text.Length == 0) {
-            PsAppConfig.ApplyEnvFallbacks(cfg);
-            return cfg;
-        }
-        JsonValue root = null;
-        try {
-            root = JsonValue.Parse(text);
-        } catch (Exception) {
-            PsAppConfig.ApplyEnvFallbacks(cfg);
-            return cfg;
-        }
-        if (root == null || !root.IsObject()) {
+        if (!File.Exists(path)) { path = "config/app.example.json"; }
+        JsonValue root = Json.LoadFile<JsonValue>(path, JsonValue.NullVal);
+        if (!root.IsObject()) {
             PsAppConfig.ApplyEnvFallbacks(cfg);
             return cfg;
         }
 
-        JsonValue ai = root.Get("ai");
-        if (ai != null && ai.IsObject()) {
-            string mode = PsAppConfig.ReadStr(ai, "mode", cfg.aiMode);
-            if (mode == "official" || mode == "custom") {
-                cfg.aiMode = mode;
+        JsonValue ai = root["ai"];
+        if (ai.IsObject()) {
+            string mode = ai.Str("mode", cfg.aiMode);
+            if (mode == "official" || mode == "custom") { cfg.aiMode = mode; }
+            JsonValue off = ai["official"];
+            if (off.IsObject()) {
+                cfg.official.authEndpoint = off.Str("authEndpoint", cfg.official.authEndpoint);
+                cfg.official.accountEmail = off.Str("accountEmail", cfg.official.accountEmail);
+                cfg.official.displayName = off.Str("displayName", cfg.official.displayName);
+                cfg.official.plan = off.Str("plan", cfg.official.plan);
+                cfg.official.accessToken = off.Str("accessToken", cfg.official.accessToken);
+                cfg.official.chatModel = off.Str("chatModel", cfg.official.chatModel);
+                cfg.official.imageModel = off.Str("imageModel", cfg.official.imageModel);
             }
-            JsonValue off = ai.Get("official");
-            if (off != null && off.IsObject()) {
-                cfg.official.authEndpoint = PsAppConfig.ReadStr(off, "authEndpoint", cfg.official.authEndpoint);
-                cfg.official.accountEmail = PsAppConfig.ReadStr(off, "accountEmail", cfg.official.accountEmail);
-                cfg.official.displayName = PsAppConfig.ReadStr(off, "displayName", cfg.official.displayName);
-                cfg.official.plan = PsAppConfig.ReadStr(off, "plan", cfg.official.plan);
-                cfg.official.accessToken = PsAppConfig.ReadStr(off, "accessToken", cfg.official.accessToken);
-                cfg.official.chatModel = PsAppConfig.ReadStr(off, "chatModel", cfg.official.chatModel);
-                cfg.official.imageModel = PsAppConfig.ReadStr(off, "imageModel", cfg.official.imageModel);
-            }
-            JsonValue cus = ai.Get("custom");
-            if (cus != null && cus.IsObject()) {
-                cfg.custom.chatEndpoint = PsAppConfig.ReadStr(cus, "chatEndpoint", cfg.custom.chatEndpoint);
-                cfg.custom.chatApiKey = PsAppConfig.ReadStr(cus, "chatApiKey", cfg.custom.chatApiKey);
-                cfg.custom.chatModel = PsAppConfig.ReadStr(cus, "chatModel", cfg.custom.chatModel);
-                cfg.custom.imageEndpoint = PsAppConfig.ReadStr(cus, "imageEndpoint", cfg.custom.imageEndpoint);
-                cfg.custom.imageApiKey = PsAppConfig.ReadStr(cus, "imageApiKey", cfg.custom.imageApiKey);
-                cfg.custom.imageModel = PsAppConfig.ReadStr(cus, "imageModel", cfg.custom.imageModel);
+            JsonValue cus = ai["custom"];
+            if (cus.IsObject()) {
+                cfg.custom.chatEndpoint = cus.Str("chatEndpoint", cfg.custom.chatEndpoint);
+                cfg.custom.chatApiKey = cus.Str("chatApiKey", cfg.custom.chatApiKey);
+                cfg.custom.chatModel = cus.Str("chatModel", cfg.custom.chatModel);
+                cfg.custom.imageEndpoint = cus.Str("imageEndpoint", cfg.custom.imageEndpoint);
+                cfg.custom.imageApiKey = cus.Str("imageApiKey", cfg.custom.imageApiKey);
+                cfg.custom.imageModel = cus.Str("imageModel", cfg.custom.imageModel);
             }
         }
 
-        JsonValue ws = root.Get("workspace");
-        if (ws != null && ws.IsObject()) {
-            cfg.workspace.defaultWidth = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "defaultWidth", cfg.workspace.defaultWidth), 16, 8192);
-            cfg.workspace.defaultHeight = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "defaultHeight", cfg.workspace.defaultHeight), 16, 8192);
-            cfg.workspace.tileSize = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "tileSize", cfg.workspace.tileSize), 64, 512);
-            cfg.workspace.maxHistorySteps = PsAppConfig.ClampInt(PsAppConfig.ReadInt(ws, "maxHistorySteps", cfg.workspace.maxHistorySteps), 5, 200);
-            JsonValue rf = ws.Get("recentFiles");
-            if (rf != null && rf.IsArray()) {
-                int rCount = rf.Count();
-                for (int ri = 0; ri < rCount && ri < 8; ri = ri + 1) {
-                    JsonValue item = rf.At(ri);
-                    if (item != null && item.IsString() && item.strVal != null && item.strVal != "") {
-                        cfg.workspace.recentFiles.Add(item.strVal);
-                    }
-                }
+        JsonValue ws = root["workspace"];
+        if (ws.IsObject()) {
+            cfg.workspace.defaultWidth = Math.Clamp(ws.Int("defaultWidth", cfg.workspace.defaultWidth), 16, 8192);
+            cfg.workspace.defaultHeight = Math.Clamp(ws.Int("defaultHeight", cfg.workspace.defaultHeight), 16, 8192);
+            cfg.workspace.tileSize = Math.Clamp(ws.Int("tileSize", cfg.workspace.tileSize), 64, 512);
+            cfg.workspace.maxHistorySteps = Math.Clamp(ws.Int("maxHistorySteps", cfg.workspace.maxHistorySteps), 5, 200);
+            foreach (JsonValue item in ws["recentFiles"]) {
+                if (cfg.workspace.recentFiles.Count >= 8) { break; }
+                string fp = item.Str();
+                if (fp != "") { cfg.workspace.recentFiles.Add(fp); }
             }
         }
         PsAppConfig.ApplyEnvFallbacks(cfg);
@@ -248,16 +219,8 @@ public class PsAppConfig {
         if (cfg == null || cfg.custom == null) { return; }
         if (cfg.custom.chatApiKey == null || cfg.custom.chatApiKey == "") {
             string envKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
-            if (envKey != null && envKey != "") {
-                cfg.custom.chatApiKey = envKey;
-            }
+            if (envKey != null && envKey != "") { cfg.custom.chatApiKey = envKey; }
         }
-    }
-
-    static int ClampInt(int v, int lo, int hi) {
-        if (v < lo) { return lo; }
-        if (v > hi) { return hi; }
-        return v;
     }
 
     public bool Save() {
@@ -267,64 +230,48 @@ public class PsAppConfig {
     public bool SaveToPath(string targetPath) {
         if (targetPath == null || targetPath == "") { return false; }
         try {
-            string dir = Path.GetDirectoryName(targetPath);
-            if (dir != null && dir != "" && !Directory.ExistsOnDisk(dir)) {
-                Directory.CreateDirectory(dir);
-            }
-            JsonValue root = JsonValue.NewObject();
-            JsonValue ai = JsonValue.NewObject();
-            ai.Set("mode", JsonValue.NewStr(this.aiMode));
-
             JsonValue off = JsonValue.NewObject();
-            off.Set("authEndpoint", JsonValue.NewStr(this.official.authEndpoint));
-            off.Set("accountEmail", JsonValue.NewStr(this.official.accountEmail));
-            off.Set("displayName", JsonValue.NewStr(this.official.displayName));
-            off.Set("plan", JsonValue.NewStr(this.official.plan));
-            off.Set("accessToken", JsonValue.NewStr(this.official.accessToken));
-            off.Set("chatModel", JsonValue.NewStr(this.official.chatModel));
-            off.Set("imageModel", JsonValue.NewStr(this.official.imageModel));
-            ai.Set("official", off);
+            off["authEndpoint"] = this.official.authEndpoint;
+            off["accountEmail"] = this.official.accountEmail;
+            off["displayName"] = this.official.displayName;
+            off["plan"] = this.official.plan;
+            off["accessToken"] = this.official.accessToken;
+            off["chatModel"] = this.official.chatModel;
+            off["imageModel"] = this.official.imageModel;
 
             JsonValue cus = JsonValue.NewObject();
-            cus.Set("chatEndpoint", JsonValue.NewStr(this.custom.chatEndpoint));
-            cus.Set("chatApiKey", JsonValue.NewStr(this.custom.chatApiKey));
-            cus.Set("chatModel", JsonValue.NewStr(this.custom.chatModel));
-            cus.Set("imageEndpoint", JsonValue.NewStr(this.custom.imageEndpoint));
-            cus.Set("imageApiKey", JsonValue.NewStr(this.custom.imageApiKey));
-            cus.Set("imageModel", JsonValue.NewStr(this.custom.imageModel));
-            ai.Set("custom", cus);
-            root.Set("ai", ai);
+            cus["chatEndpoint"] = this.custom.chatEndpoint;
+            cus["chatApiKey"] = this.custom.chatApiKey;
+            cus["chatModel"] = this.custom.chatModel;
+            cus["imageEndpoint"] = this.custom.imageEndpoint;
+            cus["imageApiKey"] = this.custom.imageApiKey;
+            cus["imageModel"] = this.custom.imageModel;
+
+            JsonValue ai = JsonValue.NewObject();
+            ai["mode"] = this.aiMode;
+            ai["official"] = off;
+            ai["custom"] = cus;
 
             JsonValue ws = JsonValue.NewObject();
-            ws.Set("defaultWidth", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.defaultWidth, 16, 8192)));
-            ws.Set("defaultHeight", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.defaultHeight, 16, 8192)));
-            ws.Set("tileSize", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.tileSize, 64, 512)));
-            ws.Set("maxHistorySteps", JsonValue.NewInt(PsAppConfig.ClampInt(this.workspace.maxHistorySteps, 5, 200)));
+            ws["defaultWidth"] = Math.Clamp(this.workspace.defaultWidth, 16, 8192);
+            ws["defaultHeight"] = Math.Clamp(this.workspace.defaultHeight, 16, 8192);
+            ws["tileSize"] = Math.Clamp(this.workspace.tileSize, 64, 512);
+            ws["maxHistorySteps"] = Math.Clamp(this.workspace.maxHistorySteps, 5, 200);
             JsonValue rfArr = JsonValue.NewArray();
             if (this.workspace.recentFiles != null) {
                 for (int ri = 0; ri < this.workspace.recentFiles.Count && ri < 8; ri = ri + 1) {
-                    rfArr.Append(JsonValue.NewStr(this.workspace.recentFiles[ri]));
+                    rfArr.AppendStr(this.workspace.recentFiles[ri]);
                 }
             }
-            ws.Set("recentFiles", rfArr);
-            root.Set("workspace", ws);
+            ws["recentFiles"] = rfArr;
 
-            File.WriteAllText(targetPath, root.PrettyToJson());
+            JsonValue root = JsonValue.NewObject();
+            root["ai"] = ai;
+            root["workspace"] = ws;
+            Json.SaveFile(targetPath, root, true);
             return true;
         } catch (Exception) {
             return false;
         }
-    }
-
-    static string ReadStr(JsonValue obj, string key, string fallback) {
-        JsonValue v = obj.Get(key);
-        if (v == null || !v.IsString()) { return fallback; }
-        return v.strVal != null ? v.strVal : fallback;
-    }
-
-    static int ReadInt(JsonValue obj, string key, int fallback) {
-        JsonValue v = obj.Get(key);
-        if (v == null || !v.IsNumber()) { return fallback; }
-        return (int)v.numI;
     }
 }

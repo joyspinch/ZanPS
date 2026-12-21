@@ -245,74 +245,39 @@ public class PsActionMacro {
 
     public string ToJson() {
         JsonValue root = JsonValue.NewObject();
-        root.Set("name", JsonValue.NewStr(this.name));
+        root["name"] = this.name;
         JsonValue arr = JsonValue.NewArray();
         for (int i = 0; i < this.steps.Count; i = i + 1) {
             PsAiOp s = this.steps[i];
             JsonValue o = JsonValue.NewObject();
-            o.Set("op", JsonValue.NewStr(s.op != null ? s.op : ""));
-            o.Set("strArg", JsonValue.NewStr(s.strArg != null ? s.strArg : ""));
-            o.Set("strArg2", JsonValue.NewStr(s.strArg2 != null ? s.strArg2 : ""));
-            o.Set("i1", JsonValue.NewInt(s.intArg1));
-            o.Set("i2", JsonValue.NewInt(s.intArg2));
-            o.Set("i3", JsonValue.NewInt(s.intArg3));
-            o.Set("i4", JsonValue.NewInt(s.intArg4));
-            o.Set("i5", JsonValue.NewInt(s.intArg5));
-            o.Set("i6", JsonValue.NewInt(s.intArg6));
-            o.Set("i7", JsonValue.NewInt(s.intArg7));
-            o.Set("i8", JsonValue.NewInt(s.intArg8));
-            o.Set("i9", JsonValue.NewInt(s.intArg9));
-            o.Set("i10", JsonValue.NewInt(s.intArg10));
-            o.Set("i11", JsonValue.NewInt(s.intArg11));
-            o.Set("i12", JsonValue.NewInt(s.intArg12));
+            o["op"] = s.op != null ? s.op : "";
+            o["strArg"] = s.strArg != null ? s.strArg : "";
+            o["strArg2"] = s.strArg2 != null ? s.strArg2 : "";
+            o["i1"] = s.intArg1; o["i2"] = s.intArg2; o["i3"] = s.intArg3; o["i4"] = s.intArg4;
+            o["i5"] = s.intArg5; o["i6"] = s.intArg6; o["i7"] = s.intArg7; o["i8"] = s.intArg8;
+            o["i9"] = s.intArg9; o["i10"] = s.intArg10; o["i11"] = s.intArg11; o["i12"] = s.intArg12;
             arr.Append(o);
         }
-        root.Set("steps", arr);
+        root["steps"] = arr;
         return root.PrettyToJson();
-    }
-
-    static string JStr(JsonValue obj, string k, string fb) {
-        JsonValue v = obj.Get(k);
-        if (v == null || !v.IsString()) { return fb; }
-        return v.strVal != null ? v.strVal : fb;
-    }
-
-    static int JInt(JsonValue obj, string k, int fb) {
-        JsonValue v = obj.Get(k);
-        if (v == null || !v.IsNumber()) { return fb; }
-        return (int)v.numI;
     }
 
     public static PsActionMacro FromJson(string jsonText) {
         if (jsonText == null || jsonText.Trim() == "") { return null; }
         JsonValue root = JsonValue.Parse(jsonText);
         if (root == null || !root.IsObject()) { return null; }
-        PsActionMacro m = new PsActionMacro(PsActionMacro.JStr(root, "name", "导入动作"));
-        JsonValue arr = root.Get("steps");
-        if (arr != null && arr.IsArray()) {
-            int n = arr.Count();
-            for (int i = 0; i < n; i = i + 1) {
-                JsonValue it = arr.At(i);
-                if (it == null || !it.IsObject()) { continue; }
-                string opName = PsActionMacro.JStr(it, "op", "");
-                if (opName == "") { continue; }
-                PsAiOp op = new PsAiOp(opName);
-                op.strArg = PsActionMacro.JStr(it, "strArg", "");
-                op.strArg2 = PsActionMacro.JStr(it, "strArg2", "");
-                op.intArg1 = PsActionMacro.JInt(it, "i1", 0);
-                op.intArg2 = PsActionMacro.JInt(it, "i2", 0);
-                op.intArg3 = PsActionMacro.JInt(it, "i3", 0);
-                op.intArg4 = PsActionMacro.JInt(it, "i4", 0);
-                op.intArg5 = PsActionMacro.JInt(it, "i5", 0);
-                op.intArg6 = PsActionMacro.JInt(it, "i6", 0);
-                op.intArg7 = PsActionMacro.JInt(it, "i7", 0);
-                op.intArg8 = PsActionMacro.JInt(it, "i8", 0);
-                op.intArg9 = PsActionMacro.JInt(it, "i9", 0);
-                op.intArg10 = PsActionMacro.JInt(it, "i10", 0);
-                op.intArg11 = PsActionMacro.JInt(it, "i11", 0);
-                op.intArg12 = PsActionMacro.JInt(it, "i12", 0);
-                m.steps.Add(op);
-            }
+        PsActionMacro m = new PsActionMacro(root.Str("name", "导入动作"));
+        foreach (JsonValue it in root["steps"]) {
+            if (!it.IsObject()) { continue; }
+            string opName = it.Str("op", "");
+            if (opName == "") { continue; }
+            PsAiOp op = new PsAiOp(opName);
+            op.strArg = it.Str("strArg", "");
+            op.strArg2 = it.Str("strArg2", "");
+            op.intArg1 = it.Int("i1", 0); op.intArg2 = it.Int("i2", 0); op.intArg3 = it.Int("i3", 0); op.intArg4 = it.Int("i4", 0);
+            op.intArg5 = it.Int("i5", 0); op.intArg6 = it.Int("i6", 0); op.intArg7 = it.Int("i7", 0); op.intArg8 = it.Int("i8", 0);
+            op.intArg9 = it.Int("i9", 0); op.intArg10 = it.Int("i10", 0); op.intArg11 = it.Int("i11", 0); op.intArg12 = it.Int("i12", 0);
+            m.steps.Add(op);
         }
         return m;
     }
