@@ -1,0 +1,91 @@
+using System;
+using System.Collections.Generic;
+using Zan.Account;
+using Zan.Account.UI;
+using Zan.Gui;
+using Zan.Gui.Widget;
+using ZanPS.AppLayer;
+
+namespace ZanPS;
+
+// ZanPS 商业自动更新、许可协议（EULA / 隐私政策）、系统诊断与关于对话框。
+partial class ZanPS {
+    public const string PsAppVersion = "1.0.0";
+
+    static void StartupPsAutoUpdateCheck(App app) {
+        if (app == null) { return; }
+        AccountUpdateDialog.CheckSilentlyOnStartup(
+            app, "Zan Photo Studio", PsAppVersion, PsAccountManager.ProductId, PsAccountDataDir(), "");
+    }
+
+    static void OnOpenPsUpdateDialog() {
+        if (ui == null) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        AccountUpdateDialog.Show(
+            app, "Zan Photo Studio", PsAppVersion, PsAccountManager.ProductId, PsAccountDataDir(), "");
+    }
+
+    static void OnOpenPsLegalDialog() {
+        if (ui == null) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        AccountLegalDialog.Show(
+            app, "Zan Photo Studio", PsAppVersion, PsAccountManager.ProductId, PsAccountDataDir());
+    }
+
+    static void OnOpenPsAboutDialog() {
+        if (ui == null) { return; }
+        App app = ui.GetApp();
+        if (app == null) { return; }
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        string appTitle = rel.ResolveAppTitle("Zan Photo Studio");
+        string brand = rel.ResolveBrandName("Zan 套件");
+        string vendor = rel.ResolveVendorName("Zan Software");
+        AccountEntitlement ent = PsAccountManager.LoadEntitlement(PsAccountDataDir());
+
+        Flex body = Flex.Column();
+        body.ClassName = "column gap-small";
+
+        Label titleLbl = new Label(appTitle + "  v" + PsAppVersion);
+        body.Add(titleLbl);
+
+        Label infoLbl = new Label("发行商：" + vendor + "（" + brand + "）\n"
+            + "授权状态：" + ent.SummaryLine() + "\n"
+            + "离线保障：核心多图层合成、修图工具、色彩滤镜与 PSD/ZPS 读写永久免登录离线可用。\n"
+            + "商业能力：多人实时 WebSocket 图层协同、云端 AI 生成式填充与企业私有化授权管控。");
+        infoLbl.ClassName = "text-secondary";
+        infoLbl.SetWrap(true);
+        body.Add(infoLbl);
+
+        Modal modal = new Modal("关于 " + appTitle);
+        modal.Width(520);
+        modal.Content(body);
+
+        Button btnUpdate = new Button("检查更新...");
+        btnUpdate.ClassName = "secondary small";
+        Button btnLegal = new Button("协议与诊断...");
+        btnLegal.ClassName = "secondary small";
+        Button btnAcc = new Button("账户与激活码...");
+        btnAcc.ClassName = "secondary small";
+        Button btnOk = new Button("确定");
+        btnOk.ClassName = "primary small";
+
+        btnUpdate.Click.Add(() => { modal.Hide(); OnOpenPsUpdateDialog(); });
+        btnLegal.Click.Add(() => { modal.Hide(); OnOpenPsLegalDialog(); });
+        btnAcc.Click.Add(() => { modal.Hide(); OnOpenSuiteAccountDialog(); });
+        btnOk.Click.Add(() => { modal.Hide(); });
+        modal.Close.Add(() => {
+            app.Post(() => {
+                btnUpdate.Click.Clear();
+                btnLegal.Click.Clear();
+                btnAcc.Click.Clear();
+                btnOk.Click.Clear();
+                modal.Close.Clear();
+            });
+        });
+
+        modal.Actions(new List<Control> { btnLegal, btnUpdate, btnAcc, btnOk });
+        modal.Show(app);
+    }
+}

@@ -13,5 +13,9 @@
   "allowExternalOverride": false,
   "iconIcns": "./icons/app.icns",
   "iconPng": "./icons/app.png",
-  "iconIco": "./icons/app.ico"
+  "iconIco": "./icons/app.ico",
+  "version": "1.0.0",
+  "releaseChannel": "stable",
+  "updateServerUrl": "https://update.customer.internal/ps",
+  "updatePublicKeyFile": ""
 }

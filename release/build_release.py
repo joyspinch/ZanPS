@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """
-ZanPS 商业化 / 私有化发布打包脚本（四端统一配置格式）。
+ZanPS 商业化 / 私有化发布打包脚本（四端统一配置格式，支持自动更新包生成与 macOS 代码签名）。
 
 用法：
   python3 release/build_release.py --list
-  python3 release/build_release.py --profile local-dev --bundle-app
+  python3 release/build_release.py --profile local-dev --bundle-app --codesign -
+  python3 release/build_release.py --profile example-private --pack-update --version 1.0.1
   python3 release/build_release.py --config /path/to/profile.json --bundle-app
-  python3 release/build_release.py               # 交互选择 release/profiles/ 下的配置
 """
 
 import argparse
+import datetime
+import hashlib
 import json
 import os
 import pathlib
@@ -18,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 APP_KEY = 'ps'
 DEFAULT_TITLE = 'Zan Photo Studio'
@@ -99,11 +102,11 @@ def resolve_rel(base_dir: pathlib.Path, val: str):
     return p if p.is_absolute() else (base_dir / p).resolve()
 
 
-def load_pubkey_pem(profile: dict, base_dir: pathlib.Path) -> str:
-    pem = (profile.get("entitlementPublicKeyPem") or "").strip()
+def load_pem_field(profile: dict, base_dir: pathlib.Path, inline_key: str, file_key: str) -> str:
+    pem = (profile.get(inline_key) or "").strip()
     if pem:
         return pem + "\n"
-    kf = profile.get("entitlementPublicKeyFile") or ""
+    kf = profile.get(file_key) or ""
     if kf:
         kp = resolve_rel(base_dir, kf)
         if kp and kp.is_file():
@@ -126,11 +129,21 @@ def convert_png_to_icns(png_path: pathlib.Path, out_icns: pathlib.Path):
                        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def copy_legal_docs(dest_dir: pathlib.Path):
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("EULA.md", "PRIVACY.md"):
+        src = APP_REPO / name
+        if src.is_file():
+            shutil.copy2(src, dest_dir / name)
+
+
 def write_macos_bundle(app_dir: pathlib.Path, app_title: str, exec_name: str, bundle_id: str,
-                       icon_icns: pathlib.Path, icon_png: pathlib.Path):
+                       version: str, icon_icns: pathlib.Path, icon_png: pathlib.Path):
     contents = app_dir / "Contents"
     res_dir = contents / "Resources"
     res_dir.mkdir(parents=True, exist_ok=True)
+    copy_legal_docs(res_dir)
+    copy_legal_docs(contents / "MacOS")
     icon_name = ""
     if icon_icns and icon_icns.is_file():
         icon_name = f"{exec_name}.icns"
@@ -151,8 +164,6 @@ def write_macos_bundle(app_dir: pathlib.Path, app_title: str, exec_name: str, bu
             "CFBundleDevelopmentRegion": "zh_CN",
             "CFBundleInfoDictionaryVersion": "6.0",
             "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.0.0",
-            "CFBundleVersion": "1.0.0",
             "LSMinimumSystemVersion": "11.0",
             "NSHighResolutionCapable": True,
             "NSSupportsAutomaticGraphicsSwitching": True,
@@ -161,10 +172,69 @@ def write_macos_bundle(app_dir: pathlib.Path, app_title: str, exec_name: str, bu
     plist["CFBundleIdentifier"] = bundle_id
     plist["CFBundleName"] = app_title
     plist["CFBundleDisplayName"] = app_title
+    plist["CFBundleShortVersionString"] = version
+    plist["CFBundleVersion"] = version
     if icon_name:
         plist["CFBundleIconFile"] = icon_name
     with plist_path.open("wb") as f:
         plistlib.dump(plist, f)
+
+
+def pack_appupdate_bundle(stage_dir: pathlib.Path, out_update_dir: pathlib.Path, app_name: str,
+                          version: str, changelog: str, package_url: str, signing_key_pem: pathlib.Path):
+    out_update_dir.mkdir(parents=True, exist_ok=True)
+    zip_path = out_update_dir / "release.zip"
+    manifest_path = out_update_dir / "manifest.json"
+
+    rel_files = []
+    for p in sorted(stage_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(stage_dir).as_posix()
+        if rel in ("manifest.json", "release.zip") or rel.startswith("update_pkg/"):
+            continue
+        rel_files.append((rel, p))
+
+    files_meta = []
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for rel, p in rel_files:
+            raw = p.read_bytes()
+            zf.writestr(rel, raw)
+            files_meta.append({
+                "path": rel,
+                "size": len(raw),
+                "md5": hashlib.md5(raw).hexdigest(),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "required": True,
+            })
+
+    zip_bytes = zip_path.read_bytes()
+    manifest_obj = {
+        "appName": app_name,
+        "version": version,
+        "releaseDate": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+        "packageUrl": package_url or "release.zip",
+        "packageSize": len(zip_bytes),
+        "packageMd5": hashlib.md5(zip_bytes).hexdigest(),
+        "packageSha256": hashlib.sha256(zip_bytes).hexdigest(),
+        "changelog": changelog or f"{app_name} v{version} 商业版更新",
+        "files": files_meta,
+        "signature": "",
+    }
+
+    if signing_key_pem and signing_key_pem.is_file():
+        canonical = json.dumps(manifest_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        proc = subprocess.run(
+            ["openssl", "dgst", "-sha256", "-sign", str(signing_key_pem)],
+            input=canonical,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=True,
+        )
+        manifest_obj["signature"] = proc.stdout.hex().lower()
+
+    manifest_path.write_text(json.dumps(manifest_obj, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+    return zip_path, manifest_path, bool(manifest_obj["signature"])
 
 
 def collect_sources_and_roots():
@@ -192,7 +262,12 @@ def main():
     parser.add_argument("--profile", help="使用 release/profiles/<name>/profile.json")
     parser.add_argument("--config", help="指定任意路径的 profile.json（同时兼容单应用配置与四端共享配置）")
     parser.add_argument("--out-dir", help="输出目录（默认 build/release/<profileName>）")
-    parser.add_argument("--bundle-app", action="store_true", help="打包为 macOS .app（写入标题、BundleID 与图标）")
+    parser.add_argument("--version", help="覆盖发布版本号（默认读取 profile.version 或 1.0.0）")
+    parser.add_argument("--changelog", default="", help="生成更新清单时的版本更新说明")
+    parser.add_argument("--bundle-app", action="store_true", help="打包为 macOS .app（写入标题、BundleID、协议与图标）")
+    parser.add_argument("--codesign", help="macOS 代码签名标识（例如 '-' 执行本地 ad-hoc 签名，或传 Developer ID）")
+    parser.add_argument("--pack-update", action="store_true", help="同时打包生成 Zan.AppUpdate 自动更新包 (release.zip + manifest.json)")
+    parser.add_argument("--update-signing-key", help="用于签名 manifest.json 的 RSA 私钥 PEM 路径（或通过 ZAN_UPDATE_SIGNING_KEY_FILE 指定）")
     parser.add_argument("--dry-run", action="store_true", help="仅预演配置解析结果，不执行编译")
     args = parser.parse_args()
 
@@ -204,15 +279,20 @@ def main():
     profile_path = resolve_profile_path(args)
     base_dir = profile_path.parent
     profile = json.loads(profile_path.read_text(encoding="utf-8"))
-    # 兼容两种格式：单应用扁平 profile.json，或包含 apps.<key> 的多应用共享 profile.json
     app_cfg = (profile.get("apps") or {}).get(APP_KEY) or profile
 
     profile_name = profile.get("profileName") or base_dir.name
     app_title = app_cfg.get("appTitle") or DEFAULT_TITLE
     exec_name = app_cfg.get("executableName") or DEFAULT_EXEC
     bundle_id = app_cfg.get("bundleId") or DEFAULT_BUNDLE_ID
+    version = args.version or app_cfg.get("version") or profile.get("version") or "1.0.0"
     icon_icns = resolve_rel(base_dir, app_cfg.get("iconIcns") or "")
     icon_png = resolve_rel(base_dir, app_cfg.get("iconPng") or "")
+
+    ent_pub = load_pem_field(profile, base_dir, "entitlementPublicKeyPem", "entitlementPublicKeyFile")
+    upd_pub = load_pem_field(profile, base_dir, "updatePublicKeyPem", "updatePublicKeyFile") or ent_pub
+    upd_url = app_cfg.get("updateServerUrl") or profile.get("updateServerUrl") or ""
+    rel_channel = (app_cfg.get("releaseChannel") or profile.get("releaseChannel") or "stable").strip().lower()
 
     rel_json = {
         "appTitle": app_title,
@@ -220,7 +300,10 @@ def main():
         "vendorName": profile.get("vendorName") or "Zan Software",
         "accountServerUrl": profile.get("accountServerUrl") or "",
         "collabServerUrl": profile.get("collabServerUrl") or "",
-        "entitlementPublicKeyPem": load_pubkey_pem(profile, base_dir),
+        "updateServerUrl": upd_url,
+        "releaseChannel": rel_channel,
+        "entitlementPublicKeyPem": ent_pub,
+        "updatePublicKeyPem": upd_pub,
         "allowCustomServer": bool(profile.get("allowCustomServer", False)),
         "allowExternalOverride": bool(profile.get("allowExternalOverride", False)),
     }
@@ -235,9 +318,9 @@ def main():
         out_bin = out_dir / exec_name
 
     roots, sources = collect_sources_and_roots()
-    print(f"==> [{APP_KEY}] 配置={profile_path} 标题='{app_title}' 授权='{rel_json['accountServerUrl']}' -> {out_bin}")
+    print(f"==> [{APP_KEY}] 配置={profile_path} 标题='{app_title}' 版本='v{version}' 授权='{rel_json['accountServerUrl']}' -> {out_bin}")
     if args.dry_run:
-        preview = {k: (v if k != "entitlementPublicKeyPem" else f"<{len(v)} chars>") for k, v in rel_json.items()}
+        preview = {k: (v if not k.endswith("Pem") else f"<{len(v)} chars>") for k, v in rel_json.items()}
         print(f"    [DRY-RUN] 源文件数={len(sources)}, 内嵌配置={json.dumps(preview, ensure_ascii=False)}")
         return
 
@@ -255,14 +338,36 @@ def main():
 
         env = os.environ.copy()
         env["DYLD_LIBRARY_PATH"] = f"{LLVM_LIB_DIR}:{env.get('DYLD_LIBRARY_PATH', '')}".rstrip(":")
+        if out_bin.exists():
+            out_bin.unlink()
         subprocess.run(cmd, cwd=str(APP_REPO), env=env, check=True)
 
         if args.bundle_app:
-            write_macos_bundle(out_dir / f"{exec_name}.app", app_title, exec_name, bundle_id, icon_icns, icon_png)
-            print(f"    [OK] 已生成 macOS 应用包: {out_dir / f'{exec_name}.app'}")
+            bundle_path = out_dir / f"{exec_name}.app"
+            write_macos_bundle(bundle_path, app_title, exec_name, bundle_id, version, icon_icns, icon_png)
+            if args.codesign and sys.platform == "darwin":
+                subprocess.run(["codesign", "--force", "--deep", "--sign", args.codesign, str(bundle_path)], check=True)
+                print(f"    [OK] 已完成 macOS 代码签名 (identity={args.codesign})")
+            print(f"    [OK] 已生成 macOS 应用包: {bundle_path}")
         else:
+            copy_legal_docs(out_dir)
+            if upd_pub:
+                (out_dir / "update_pubkey.pem").write_text(upd_pub, encoding="utf-8")
+            if args.codesign and sys.platform == "darwin":
+                subprocess.run(["codesign", "--force", "--sign", args.codesign, str(out_bin)], check=True)
             size_mb = out_bin.stat().st_size / (1024 * 1024)
             print(f"    [OK] 编译完成: {out_bin} ({size_mb:.1f} MB)")
+
+        if args.pack_update:
+            key_str = args.update_signing_key or os.environ.get("ZAN_UPDATE_SIGNING_KEY_FILE", "")
+            key_path = pathlib.Path(key_str).expanduser().resolve() if key_str else None
+            pkg_url = f"{upd_url.rstrip('/')}/release.zip" if upd_url else "release.zip"
+            stage_target = (out_dir / f"{exec_name}.app" / "Contents" / "MacOS") if args.bundle_app else out_dir
+            zp, mp, signed = pack_appupdate_bundle(
+                stage_target, out_dir / "update_pkg", exec_name, version, args.changelog, pkg_url, key_path
+            )
+            sig_label = "RSA-SHA256 已签名" if signed else "未签名(可通过 --update-signing-key 签名)"
+            print(f"    [OK] 已生成自动更新发布包: {zp} + {mp} ({sig_label})")
     finally:
         if tmp_json.exists():
             tmp_json.unlink()

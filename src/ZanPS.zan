@@ -127,6 +127,7 @@ partial class ZanPS : Form {
         app.OnUnhandledKey(OnGlobalKey);
         app.OnCloseGuard(ConfirmExit);
         form.OnExit(Cleanup);
+        StartupPsAutoUpdateCheck(app);
     }
 
     public static bool IsTextInputFocused(App app) {
@@ -356,6 +357,7 @@ partial class ZanPS : Form {
     }
 
     static void Cleanup() {
+        ShutdownPsLiveCollab();
         if (ui != null && ui.GetApp() != null) {
             ui.GetApp().OnUnhandledKey(null);
         }
@@ -396,6 +398,7 @@ partial class ZanPS : Form {
             shortcutsModal.DisposeResources();
             shortcutsModal = null;
         }
+        suiteCollabBtn = null;
         suiteAccountBtn = null;
         aiAccountTopBtn = null;
         focusModeBtn = null;
@@ -444,6 +447,7 @@ partial class ZanPS : Form {
             }
         }
         RefreshStatusAndUi();
+        NotifyPsDocumentMutatedForCollab();
     }
 
     static void ShowStatusNotice(string msg) {
@@ -707,6 +711,11 @@ partial class ZanPS : Form {
         }
         if (id == 9210) { OnToggleFocusMode(); return true; }
         if (id == 9211) { OnOpenShortcutsModal(); return true; }
+        if (id == 9220) { OnOpenPsUpdateDialog(); return true; }
+        if (id == 9221) { OnOpenPsCollabDialog(); return true; }
+        if (id == 9222) { OnOpenSuiteAccountDialog(); return true; }
+        if (id == 9223) { OnOpenPsLegalDialog(); return true; }
+        if (id == 9224) { OnOpenPsAboutDialog(); return true; }
         return false;
     }
 

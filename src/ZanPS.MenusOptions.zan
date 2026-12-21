@@ -32,8 +32,8 @@ partial class ZanPS : Form {
         menuBarButtons = new List<Button>();
         menuBarKeys = new List<string>();
 
-        string[] labels = new string[] { "文件(F)", "编辑(E)", "图像(I)", "图层(L)", "选择(S)", "滤镜(T)", "视图(V)", "窗口(W)" };
-        string[] keys = new string[] { "file", "edit", "image", "layer", "select", "filter", "view", "window" };
+        string[] labels = new string[] { "文件(F)", "编辑(E)", "图像(I)", "图层(L)", "选择(S)", "滤镜(T)", "视图(V)", "窗口(W)", "帮助(H)" };
+        string[] keys = new string[] { "file", "edit", "image", "layer", "select", "filter", "view", "window", "help" };
         for (int i = 0; i < labels.Length; i = i + 1) {
             PsMenuBarButton mb = new PsMenuBarButton(labels[i], keys[i]) { Class = "tiny ps-menu-btn" };
             mb.name = "menu-" + keys[i];

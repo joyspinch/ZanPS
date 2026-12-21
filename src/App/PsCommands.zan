@@ -29,6 +29,8 @@ public partial class PsWorkspaceController {
     private FilePicker savePicker;
     private PsDocumentTab saveTarget;
     private PsDocumentTab pendingCloseAfterSave;
+    private bool forceCloseApproved;
+    private bool exitPromptOpen;
     private int lastCopiedClipSeq;
 
     public PsCmdCallback onTabsChanged;
@@ -152,15 +154,79 @@ public partial class PsWorkspaceController {
         }
         return false;
         #else
-        if (this.onNotice != null) { this.onNotice("请先保存未保存的文档。"); }
+        this.ShowUnsavedPromptModal(idx, false);
         return false;
         #endif
     }
 
+    void ShowUnsavedPromptModal(int tabIdx, bool forExit) {
+        if (this.form == null || this.exitPromptOpen || this.tabs == null) { return; }
+        App app = this.form.GetApp();
+        if (app == null) { return; }
+        if (tabIdx < 0 || tabIdx >= this.tabs.Count) { return; }
+        PsDocumentTab tab = this.tabs[tabIdx];
+        this.exitPromptOpen = true;
+
+        Flex body = Flex.Column();
+        body.ClassName = "column gap-small";
+        Label msg = new Label("文档「" + tab.title + "」包含未保存的图层或画布修改，关闭前是否先保存？");
+        msg.SetWrap(true);
+        body.Add(msg);
+
+        Modal modal = new Modal(forExit ? "退出前保存确认" : "关闭文档确认");
+        modal.Width(460);
+        modal.Content(body);
+
+        Button btnSave = new Button("保存工程");
+        btnSave.ClassName = "primary small";
+        Button btnDiscard = new Button(forExit ? "不保存直接退出" : "不保存并关闭");
+        btnDiscard.ClassName = "secondary small";
+        Button btnCancel = new Button("取消");
+        btnCancel.ClassName = "secondary small";
+
+        btnSave.Click.Add(() => {
+            modal.Hide();
+            this.SwitchTab(tabIdx);
+            if (!forExit) { this.pendingCloseAfterSave = tab; }
+            this.SaveActiveProjectOrPrompt();
+        });
+        btnDiscard.Click.Add(() => {
+            modal.Hide();
+            if (forExit) {
+                this.forceCloseApproved = true;
+                app.RequestClose();
+            } else {
+                this.ForceCloseTabAt(tabIdx);
+            }
+        });
+        btnCancel.Click.Add(() => { modal.Hide(); });
+        modal.Close.Add(() => {
+            this.exitPromptOpen = false;
+            app.Post(() => {
+                btnSave.Click.Clear();
+                btnDiscard.Click.Clear();
+                btnCancel.Click.Clear();
+                modal.Close.Clear();
+            });
+        });
+        modal.Actions(new List<Control> { btnDiscard, btnCancel, btnSave });
+        modal.Show(app);
+    }
+
     public bool ConfirmExit() {
-        if (this.tabs == null) { return true; }
+        if (this.forceCloseApproved || this.tabs == null) { return true; }
         for (int i = 0; i < this.tabs.Count; i = i + 1) {
+            #if WINDOWS
             if (!this.ConfirmCloseTab(i)) { return false; }
+            #else
+            if (this.tabs[i].IsDirty()) {
+                int dirtyIdx = i;
+                if (this.form != null && this.form.GetApp() != null && !this.exitPromptOpen) {
+                    this.form.GetApp().Post(() => { this.ShowUnsavedPromptModal(dirtyIdx, true); });
+                }
+                return false;
+            }
+            #endif
         }
         return true;
     }
@@ -171,8 +237,13 @@ public partial class PsWorkspaceController {
             if (this.onNotice != null) { this.onNotice("至少保留一个打开的文档"); }
             return;
         }
-        PsDocumentTab closing = this.tabs[idx];
         if (!this.ConfirmCloseTab(idx)) { return; }
+        this.ForceCloseTabAt(idx);
+    }
+
+    void ForceCloseTabAt(int idx) {
+        if (this.tabs == null || idx < 0 || idx >= this.tabs.Count || this.canvas == null || this.tabs.Count <= 1) { return; }
+        PsDocumentTab closing = this.tabs[idx];
         bool closingActive = idx == this.activeTabIndex;
         if (closingActive) {
             this.canvas.DetachDocument();
@@ -366,6 +437,14 @@ public partial class PsWorkspaceController {
             items.Add(MenuItem.Separator());
             items.Add(MenuItem.Shortcut("专注画布模式 (隐藏/展开侧栏)", "maximize", "Tab", 9210));
             items.Add(MenuItem.Shortcut("快捷键与高阶手势速查...", "keyboard", "F1", 9211));
+        } else if (menuKey == "help") {
+            items.Add(MenuItem.Item("检查软件更新与版本回滚...", "download", 9220));
+            items.Add(MenuItem.Item("多人实时协同房间...", "users", 9221));
+            items.Add(MenuItem.Item("商业账户与激活码兑换...", "shield-check", 9222));
+            items.Add(MenuItem.Separator());
+            items.Add(MenuItem.Shortcut("快捷键与高阶手势速查...", "keyboard", "F1", 9211));
+            items.Add(MenuItem.Item("用户许可协议 (EULA) 与系统诊断...", "file-text", 9223));
+            items.Add(MenuItem.Item("关于 Zan Photo Studio...", "info-circle", 9224));
         }
         return items;
     }

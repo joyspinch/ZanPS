@@ -4,123 +4,247 @@ using Zan.Account;
 using Zan.Collab;
 using Zan.Gui;
 using Zan.Gui.Widget;
+using Zan.Json;
 using ZanPS.AppLayer;
+using ZanPS.Engine;
 
 namespace ZanPS;
 
-// ZanPS 实时 WebSocket 多人协同面板（基于 Zan.Collab.CollabLiveSession）：
-//   - 入口受 RequirePsCommercialFeature("collab", ...) 强校验保护；
-//   - 连接 AccountReleaseConfig.Current().ResolveCollabServerUrl(...)，携带产品级 collabJwt；
-//   - 支持房间加入/离开、广播图层协同操作（PsCollabBridge.EncodeOp）与拉取远端协作者变更。
+// ZanPS 全双工后台非阻塞 WebSocket 多人实时协同面板（基于 Zan.Collab.CollabLiveSession）：
+//   - 独立工作线程负责 WebSocket/WSS 握手、心跳探测、指数退避自动重连与离线出站队列重放；
+//   - 远端帧经 app.Post 自动唤醒主线程并刷新在线成员列表、协同日志、顶栏徽章与画布 HUD 通知，零 UI 卡顿；
+//   - 本地画布/图层修改自动在后台入队广播并同步当前活动工具/图层 Presence。
 partial class ZanPS {
     static Button suiteCollabBtn;
     static CollabLiveSession liveCollab;
     static string lastCollabLog = "";
+    static Label activePsCollabStatusLbl;
+    static Label activePsCollabMembersLbl;
+    static TextArea activePsCollabLogArea;
+    static long lastAutoBroadcastMs = 0L;
+
+    static void AppendPsCollabLog(string line) {
+        if (line == null || line == "") { return; }
+        lastCollabLog = lastCollabLog == "" ? line : (lastCollabLog + "\n" + line);
+        if (lastCollabLog.Length > 8000) {
+            lastCollabLog = lastCollabLog.Substring(lastCollabLog.Length - 6000);
+        }
+    }
 
     static string PsCollabStatusText() {
-        if (liveCollab != null && liveCollab.IsLive()) {
-            return "已连接 · 房间 " + liveCollab.roomId
-                + " · 在线 " + Convert.ToString(liveCollab.memberCount)
-                + " 人 · r" + Convert.ToString(liveCollab.revision);
+        if (liveCollab != null) {
+            return liveCollab.StatusSummary();
         }
-        if (liveCollab != null && liveCollab.lastError != null && liveCollab.lastError != "") {
-            return "未连接 · " + liveCollab.lastError;
-        }
-        return "未连接（本地修图与 PSD 保存 100% 离线可用）";
+        return "未连接（本地修图与 PSD/ZPS 保存 100% 离线免登录可用）";
     }
 
     static void SyncSuiteCollabButton() {
         if (suiteCollabBtn == null) { return; }
-        if (liveCollab != null && liveCollab.IsLive()) {
-            suiteCollabBtn.SetText("协同 · " + liveCollab.roomId);
-            suiteCollabBtn.Class = "tiny primary";
+        if (liveCollab != null && liveCollab.IsActiveOrReconnecting()) {
+            suiteCollabBtn.SetText(liveCollab.BadgeText("实时协同"));
+            suiteCollabBtn.Class = liveCollab.IsLive() ? "tiny primary" : "tiny secondary";
         } else {
             suiteCollabBtn.SetText("实时协同");
             suiteCollabBtn.Class = "tiny ghost";
         }
     }
 
-    static async void ConnectPsLiveCollabAsync(string wsUrl, string roomId, Label statusLabel, TextArea logArea) {
-        string jwt = PsAccountManager.ResolveCollabJwt(PsAccountDataDir());
-        if (liveCollab != null) {
-            await liveCollab.DisconnectAsync();
-            liveCollab = null;
+    static void RefreshPsCollabModalWidgets() {
+        if (activePsCollabStatusLbl != null) {
+            activePsCollabStatusLbl.Text = PsCollabStatusText();
         }
-        CollabLiveSession sess = new CollabLiveSession(PsCollabBridge.ProductId, roomId);
-        bool ok = await sess.ConnectAndJoinAsync(wsUrl, jwt, 0L);
-        liveCollab = sess;
-        if (ok && sess.pendingCatchupOps != null && sess.pendingCatchupOps.Count > 0) {
-            for (int i = 0; i < sess.pendingCatchupOps.Count; i = i + 1) {
-                CollabOp op = sess.pendingCatchupOps[i];
-                if (op != null) {
-                    PsCollabOp decoded = PsCollabBridge.DecodeOp(op.payloadJson);
-                    string line = decoded != null
-                        ? ("[追平 r" + Convert.ToString(op.revision) + "] " + decoded.opKind + " · " + decoded.layerName + " " + decoded.detail)
-                        : ("[追平 r" + Convert.ToString(op.revision) + "] " + op.opType);
-                    lastCollabLog = lastCollabLog == "" ? line : (lastCollabLog + "\n" + line);
-                }
-            }
+        if (activePsCollabMembersLbl != null) {
+            activePsCollabMembersLbl.Text = liveCollab != null ? liveCollab.FormatMembersLine() : "在线成员：暂无";
         }
-        string st = PsCollabStatusText();
-        if (statusLabel != null) { statusLabel.Text = st; }
-        if (logArea != null) { logArea.SetText(lastCollabLog); }
-        SyncSuiteCollabButton();
-        ShowStatusNotice(st);
+        if (activePsCollabLogArea != null) {
+            activePsCollabLogArea.SetText(lastCollabLog != "" ? lastCollabLog : "连接协同房间后，协作者的图层操作与在线状态将实时自动推送至此（无需手动拉取）。");
+        }
     }
 
-    static async void PushPsLayerOpAsync(string opKind, string layerName, string detail, Label statusLabel, TextArea logArea) {
-        if (liveCollab == null || !liveCollab.IsLive()) {
-            if (statusLabel != null) { statusLabel.Text = "请先连接协同房间"; }
-            return;
+    static void PublishPsPresence() {
+        if (liveCollab == null || !liveCollab.IsLive() || editorState == null) { return; }
+        string layerName = "画布";
+        if (canvasView != null && canvasView.doc != null) {
+            PsTileLayer actL = canvasView.doc.ActiveLayer();
+            if (actL != null && actL.name != null && actL.name != "") {
+                layerName = actL.name;
+            }
+        }
+        JsonValue selObj = JsonValue.NewObject();
+        selObj.PutStr("layer", layerName);
+        selObj.PutStr("tool", editorState.activeTool != null ? editorState.activeTool : "brush");
+        liveCollab.UpdateLocalPresence("{}", selObj.ToJson());
+    }
+
+    static void NotifyPsDocumentMutatedForCollab() {
+        if (liveCollab == null || !liveCollab.IsActiveOrReconnecting()) { return; }
+        PublishPsPresence();
+        long nowMs = DateTime.GetCurrentUnixMilliseconds();
+        if (nowMs - lastAutoBroadcastMs < 350L) { return; }
+        lastAutoBroadcastMs = nowMs;
+
+        string layerName = "当前图层";
+        int opacity = 100;
+        string histLabel = "画布编辑";
+        if (canvasView != null && canvasView.doc != null) {
+            PsTileLayer actL = canvasView.doc.ActiveLayer();
+            if (actL != null) {
+                if (actL.name != null && actL.name != "") { layerName = actL.name; }
+                opacity = actL.opacity;
+            }
+            if (canvasView.doc.CanUndo()) {
+                string uLbl = canvasView.doc.UndoLabel();
+                if (uLbl != null && uLbl != "") { histLabel = uLbl; }
+            }
         }
         PsCollabOp op = new PsCollabOp();
-        op.opKind = (opKind == null || opKind.Trim() == "") ? "layer.rename" : opKind.Trim();
+        op.opKind = "layer.edit";
         op.layerId = "active";
-        op.layerName = (layerName == null || layerName.Trim() == "") ? "图层 1" : layerName.Trim();
-        op.opacity = 100;
-        op.detail = detail == null ? "" : detail.Trim();
-        string payload = PsCollabBridge.EncodeOp(op);
-        long seq = await liveCollab.SendOpAsync(PsCollabBridge.PayloadKindOp, payload);
+        op.layerName = layerName;
+        op.opacity = opacity;
+        op.detail = histLabel;
+        long seq = liveCollab.EnqueueOp(PsCollabBridge.PayloadKindOp, PsCollabBridge.EncodeOp(op));
         if (seq > 0L) {
-            string line = "[本地发送 seq=" + Convert.ToString(seq) + "] " + op.opKind + " · " + op.layerName + " " + op.detail;
-            lastCollabLog = lastCollabLog == "" ? line : (lastCollabLog + "\n" + line);
+            AppendPsCollabLog("[自动同步 seq=" + Convert.ToString(seq) + "] " + layerName + " · " + histLabel);
+            RefreshPsCollabModalWidgets();
+            SyncSuiteCollabButton();
         }
-        await PollPsLiveCollabAsync(statusLabel, logArea);
     }
 
-    static async void PollPsLiveCollabAsync(Label statusLabel, TextArea logArea) {
-        if (liveCollab == null || !liveCollab.IsLive()) {
-            if (statusLabel != null) { statusLabel.Text = PsCollabStatusText(); }
-            return;
+    static void WakePsCollabFromBg() {
+        if (ui == null) { return; }
+        App app = ui.GetApp();
+        if (app != null) {
+            app.Post(DrainPsLiveCollabOnUi);
         }
-        List<CollabEnvelope> frames = await liveCollab.PollAsync(25, 16);
+    }
+
+    static void DrainPsLiveCollabOnUi() {
+        if (liveCollab == null) { return; }
+        List<CollabEnvelope> frames = liveCollab.DrainInbound();
         int recvCount = 0;
+        bool newlyJoined = false;
+        string latestPeerAction = "";
+
         for (int i = 0; i < frames.Count; i = i + 1) {
             CollabEnvelope f = frames[i];
-            if (f != null && f.type == "op" && f.op != null) {
+            if (f == null) { continue; }
+            if (f.type == "sync") {
+                newlyJoined = true;
+                int catchCount = 0;
+                if (f.ops != null) {
+                    for (int k = 0; k < f.ops.Count; k = k + 1) {
+                        CollabOp cop = f.ops[k];
+                        if (cop != null) {
+                            PsCollabOp dec = PsCollabBridge.DecodeOp(cop.payloadJson);
+                            string cLine = dec != null
+                                ? ("[追平 r" + Convert.ToString(cop.revision) + "] " + dec.layerName + " · " + dec.detail)
+                                : ("[追平 r" + Convert.ToString(cop.revision) + "] " + cop.opType);
+                            AppendPsCollabLog(cLine);
+                            catchCount = catchCount + 1;
+                        }
+                    }
+                }
+                AppendPsCollabLog("[已入房 r" + Convert.ToString(f.revision) + "] 在线 "
+                    + Convert.ToString(liveCollab.memberCount) + " 人"
+                    + (catchCount > 0 ? ("，追平 " + Convert.ToString(catchCount) + " 条历史图层记录") : ""));
+            } else if (f.type == "op" && f.op != null) {
                 PsCollabOp decoded = PsCollabBridge.DecodeOp(f.op.payloadJson);
+                string who = (f.op.authorName != null && f.op.authorName != "") ? f.op.authorName : "协作者";
                 string line = decoded != null
-                    ? ("[远端 r" + Convert.ToString(f.op.revision) + "] " + decoded.opKind + " · " + decoded.layerName + " " + decoded.detail)
-                    : ("[远端 r" + Convert.ToString(f.op.revision) + "] " + f.op.opType);
-                lastCollabLog = lastCollabLog == "" ? line : (lastCollabLog + "\n" + line);
+                    ? ("[r" + Convert.ToString(f.op.revision) + " · " + who + "] " + decoded.layerName + " · " + decoded.detail)
+                    : ("[r" + Convert.ToString(f.op.revision) + " · " + who + "] " + f.op.opType);
+                AppendPsCollabLog(line);
+                latestPeerAction = who + " 更新了 " + (decoded != null ? decoded.layerName : "画布");
                 recvCount = recvCount + 1;
+            } else if (f.type == "error") {
+                string err = (f.errorMessage != null && f.errorMessage != "") ? f.errorMessage : f.errorCode;
+                AppendPsCollabLog("[错误] " + err);
+                ShowStatusNotice("协同异常：" + err);
             }
         }
-        string st = PsCollabStatusText() + (recvCount > 0 ? (" · 收到 " + Convert.ToString(recvCount) + " 条远端变更") : "");
-        if (statusLabel != null) { statusLabel.Text = st; }
-        if (logArea != null) { logArea.SetText(lastCollabLog); }
+
+        if (newlyJoined) {
+            PublishPsPresence();
+            ShowStatusNotice("已连接实时协同房间「" + liveCollab.roomId + "」");
+        } else if (recvCount > 0 && latestPeerAction != "") {
+            ShowStatusNotice("协同同步：" + latestPeerAction);
+        }
+
+        RefreshPsCollabModalWidgets();
         SyncSuiteCollabButton();
-        ShowStatusNotice(st);
+        if (ui != null && ui.GetApp() != null) {
+            ui.GetApp().RequestRedraw();
+        }
     }
 
-    static async void DisconnectPsLiveCollabAsync(Label statusLabel) {
+    static void StartPsLiveCollabBg(string wsUrl, string roomId) {
+        string jwt = PsAccountManager.ResolveCollabJwt(PsAccountDataDir());
         if (liveCollab != null) {
-            await liveCollab.DisconnectAsync();
+            liveCollab.StopBackground();
             liveCollab = null;
         }
-        if (statusLabel != null) { statusLabel.Text = "已断开实时协同（本地修图继续离线可用）"; }
+        string rid = (roomId == null || roomId.Trim() == "") ? "ps-room-1" : roomId.Trim();
+        CollabLiveSession sess = new CollabLiveSession(PsCollabBridge.ProductId, rid);
+        liveCollab = sess;
+        bool ok = sess.StartBackground(wsUrl, jwt, 0L, WakePsCollabFromBg);
+        if (!ok) {
+            AppendPsCollabLog("[未启动] " + sess.lastError);
+            ShowStatusNotice(sess.lastError);
+        } else {
+            AppendPsCollabLog("[连接中] 正在连接 " + wsUrl + " · 房间 " + rid + " ...");
+        }
+        RefreshPsCollabModalWidgets();
         SyncSuiteCollabButton();
-        ShowStatusNotice("已断开实时协同");
+    }
+
+    static void BroadcastPsLayerNote(string detail) {
+        if (liveCollab == null || !liveCollab.IsActiveOrReconnecting()) {
+            ShowStatusNotice("请先连接实时协同房间");
+            return;
+        }
+        string layerName = "当前画布图层";
+        int opacity = 100;
+        if (canvasView != null && canvasView.doc != null) {
+            PsTileLayer actL = canvasView.doc.ActiveLayer();
+            if (actL != null) {
+                if (actL.name != null && actL.name != "") { layerName = actL.name; }
+                opacity = actL.opacity;
+            }
+        }
+        PsCollabOp op = new PsCollabOp();
+        op.opKind = "layer.note";
+        op.layerId = "active";
+        op.layerName = layerName;
+        op.opacity = opacity;
+        op.detail = (detail == null || detail.Trim() == "") ? "同步图层状态" : detail.Trim();
+        long seq = liveCollab.EnqueueOp(PsCollabBridge.PayloadKindOp, PsCollabBridge.EncodeOp(op));
+        if (seq > 0L) {
+            AppendPsCollabLog("[本地广播 seq=" + Convert.ToString(seq) + "] " + layerName + " · " + op.detail);
+        }
+        RefreshPsCollabModalWidgets();
+        SyncSuiteCollabButton();
+    }
+
+    static void ShutdownPsLiveCollab() {
+        if (liveCollab != null) {
+            liveCollab.StopBackground();
+            liveCollab = null;
+        }
+        activePsCollabStatusLbl = null;
+        activePsCollabMembersLbl = null;
+        activePsCollabLogArea = null;
+    }
+
+    static void DisconnectPsLiveCollabUi() {
+        if (liveCollab != null) {
+            liveCollab.StopBackground();
+            liveCollab = null;
+        }
+        AppendPsCollabLog("[已断开] 已返回纯本地离线修图模式");
+        RefreshPsCollabModalWidgets();
+        SyncSuiteCollabButton();
+        ShowStatusNotice("已断开实时协同（本地修图继续离线可用）");
     }
 
     static void OnOpenPsCollabDialog() {
@@ -140,7 +264,7 @@ partial class ZanPS {
         Flex body = Flex.Column();
         body.ClassName = "column gap-small";
 
-        Label hdr = new Label("实时 WebSocket 协同房间（Zan.Collab · " + defaultWsUrl + "）");
+        Label hdr = new Label("全双工 WebSocket 实时协同房间（自动重连 · 图层编辑自动广播 · " + defaultWsUrl + "）");
         hdr.SetWrap(true);
         body.Add(hdr);
 
@@ -151,15 +275,11 @@ partial class ZanPS {
         roomInput.InlineStyle("flex:1;min-width:160px");
         connRow.Add(roomInput);
 
-        Button btnJoin = new Button("连接房间");
+        Button btnJoin = new Button("连接 / 切换房间");
         btnJoin.ClassName = "primary small";
         connRow.Add(btnJoin);
 
-        Button btnPull = new Button("拉取同步");
-        btnPull.ClassName = "secondary small";
-        connRow.Add(btnPull);
-
-        Button btnLeave = new Button("断开");
+        Button btnLeave = new Button("断开协同");
         btnLeave.ClassName = "secondary small";
         connRow.Add(btnLeave);
         body.Add(connRow);
@@ -168,43 +288,65 @@ partial class ZanPS {
         statusLabel.SetWrap(true);
         body.Add(statusLabel);
 
+        Label membersLabel = new Label(liveCollab != null ? liveCollab.FormatMembersLine() : "在线成员：暂无");
+        membersLabel.ClassName = "text-secondary";
+        membersLabel.SetWrap(true);
+        body.Add(membersLabel);
+
         Flex opRow = Flex.Row();
         opRow.ClassName = "row gap-small";
-        Input opInput = new Input("图层备注或变更说明（广播给协作者）");
+        Input opInput = new Input("输入图层审阅批注或变更说明（回车/点击实时广播）");
         opInput.InlineStyle("flex:1;min-width:180px");
         opRow.Add(opInput);
-        Button btnPush = new Button("广播图层变更");
+        Button btnPush = new Button("发送批注");
         btnPush.ClassName = "secondary small";
         opRow.Add(btnPush);
         body.Add(opRow);
 
         TextArea logArea = new TextArea();
         logArea.ReadOnly(true);
-        logArea.InlineStyle("width:100%;height:140px");
-        logArea.SetText(lastCollabLog);
+        logArea.InlineStyle("width:100%;height:150px");
+        logArea.SetText(lastCollabLog != "" ? lastCollabLog : "连接协同房间后，协作者的图层操作与在线状态将实时自动推送至此（无需手动拉取）。");
         body.Add(logArea);
+
+        activePsCollabStatusLbl = statusLabel;
+        activePsCollabMembersLbl = membersLabel;
+        activePsCollabLogArea = logArea;
 
         btnJoin.Click.Add(() => {
             string rid = roomInput.GetText();
             if (rid == null || rid.Trim() == "") { rid = "ps-room-1"; }
-            ConnectPsLiveCollabAsync(defaultWsUrl, rid.Trim(), statusLabel, logArea);
-        });
-        btnPull.Click.Add(() => {
-            PollPsLiveCollabAsync(statusLabel, logArea);
+            StartPsLiveCollabBg(defaultWsUrl, rid.Trim());
         });
         btnLeave.Click.Add(() => {
-            DisconnectPsLiveCollabAsync(statusLabel);
+            DisconnectPsLiveCollabUi();
         });
-        btnPush.Click.Add(() => {
-            PushPsLayerOpAsync("layer.sync", "当前画布图层", opInput.GetText(), statusLabel, logArea);
-        });
+        Action sendNote = () => {
+            BroadcastPsLayerNote(opInput.GetText());
+            opInput.SetText("");
+        };
+        btnPush.Click.Add(sendNote);
+        opInput.Submit.Add(sendNote);
 
         Modal modal = new Modal(rel.ResolveAppTitle("Zan Photo Studio") + " · 多人实时协同");
-        modal.Width(640);
+        modal.Width(660);
         modal.Content(body);
         Button closeBtn = new Button("关闭");
         closeBtn.ClassName = "secondary small";
         closeBtn.Click.Add(() => { modal.Hide(); });
+        modal.Close.Add(() => {
+            activePsCollabStatusLbl = null;
+            activePsCollabMembersLbl = null;
+            activePsCollabLogArea = null;
+            app.Post(() => {
+                btnJoin.Click.Clear();
+                btnLeave.Click.Clear();
+                btnPush.Click.Clear();
+                opInput.Submit.Clear();
+                closeBtn.Click.Clear();
+                modal.Close.Clear();
+            });
+        });
         modal.Actions(new List<Control> { closeBtn });
         modal.Show(app);
     }
