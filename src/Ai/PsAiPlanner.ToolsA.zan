@@ -97,7 +97,7 @@ public partial class PsAiPlanner {
         op.intArg3 = fillOp;
         this.ops.Add(op);
         this.notes.Add("图层样式: " + bm + " " + Convert.ToString(opVal) + "%");
-        return "{\"ok\":true,\"blend_mode\":\"" + bm + "\",\"opacity\":" + Convert.ToString(opVal) + "}";
+        return new JsonWriter().WriteStartObject().WriteProperty("ok", true).WriteProperty("blend_mode", bm).WriteProperty("opacity", opVal).WriteEndObject().ToJson();
     }
 
     string ToolSetLayerBlendIf(Dictionary<string, string> args) {
@@ -116,7 +116,7 @@ public partial class PsAiPlanner {
         op.intArg6 = feather;
         this.ops.Add(op);
         this.notes.Add("高级混合 BlendIf: Fill=" + Convert.ToString(fillOp) + "%");
-        return "{\"ok\":true,\"fill_opacity\":" + Convert.ToString(fillOp) + "}";
+        return new JsonWriter().WriteStartObject().WriteProperty("ok", true).WriteProperty("fill_opacity", fillOp).WriteEndObject().ToJson();
     }
 
     string ToolSetLayerFxExtra(Dictionary<string, string> args) {
@@ -264,7 +264,7 @@ public partial class PsAiPlanner {
         op.intArg3 = botIdx;
         this.ops.Add(op);
         this.notes.Add("新建图层组: " + nm);
-        return "{\"ok\":true,\"group\":\"" + nm + "\"}";
+        return new JsonWriter().WriteStartObject().WriteProperty("ok", true).WriteProperty("group", nm).WriteEndObject().ToJson();
     }
 
     string ToolUngroupLayer(Dictionary<string, string> args) {
@@ -355,7 +355,7 @@ public partial class PsAiPlanner {
         op.intArg1 = r;
         this.ops.Add(op);
         this.notes.Add("高斯模糊: " + Convert.ToString(r) + "px");
-        return "{\"ok\":true,\"radius\":" + Convert.ToString(r) + "}";
+        return new JsonWriter().WriteStartObject().WriteProperty("ok", true).WriteProperty("radius", r).WriteEndObject().ToJson();
     }
 
     string ToolFloodFill(Dictionary<string, string> args) {
