@@ -242,17 +242,17 @@ public class PsKernelText {
 #if WINDOWS
         string win = Environment.GetEnvironmentVariable("WINDIR");
         if (win == null || win.Length == 0) { win = "C:\\Windows"; }
-        string dir = win + "\\Fonts\\";
+        string dir = Path.Combine(win, "Fonts");
         string fam = fontFamily.Trim().ToLower();
         int weight = bold ? 700 : 400;
 
         if (fam == "microsoft yahei ui" || fam == "microsoft yahei" || fam == "微软雅黑") {
             int defIdx = fam.Contains("ui") ? 1 : 0;
             if (bold) {
-                TrueTypeFont fb = PsKernelText.TryLoadTtcFamily(dir + "msyhbd.ttc", fontFamily, weight, italic, defIdx);
+                TrueTypeFont fb = PsKernelText.TryLoadTtcFamily(Path.Combine(dir, "msyhbd.ttc"), fontFamily, weight, italic, defIdx);
                 if (fb != null) { return fb; }
             }
-            return PsKernelText.TryLoadTtcFamily(dir + "msyh.ttc", fontFamily, weight, italic, defIdx);
+            return PsKernelText.TryLoadTtcFamily(Path.Combine(dir, "msyh.ttc"), fontFamily, weight, italic, defIdx);
         }
         if (fam == "segoe ui") {
             return PsKernelText.TryLoadStyledQuad(dir, "segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf", bold, italic);
@@ -282,16 +282,16 @@ public class PsKernelText {
             return PsKernelText.TryLoadStyledQuad(dir, "cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf", bold, italic);
         }
         if (fam == "simsun" || fam == "宋体") {
-            return PsKernelText.TryLoadTtcFamily(dir + "simsun.ttc", fontFamily, weight, italic, 0);
+            return PsKernelText.TryLoadTtcFamily(Path.Combine(dir, "simsun.ttc"), fontFamily, weight, italic, 0);
         }
         if (fam == "simhei" || fam == "黑体") {
-            return PsKernelText.TryLoadFace(dir + "simhei.ttf", 0);
+            return PsKernelText.TryLoadFace(Path.Combine(dir, "simhei.ttf"), 0);
         }
         if (fam == "kaiti" || fam == "楷体") {
-            return PsKernelText.TryLoadFace(dir + "simkai.ttf", 0);
+            return PsKernelText.TryLoadFace(Path.Combine(dir, "simkai.ttf"), 0);
         }
         if (fam == "fangsong" || fam == "仿宋") {
-            return PsKernelText.TryLoadFace(dir + "simfang.ttf", 0);
+            return PsKernelText.TryLoadFace(Path.Combine(dir, "simfang.ttf"), 0);
         }
         if (fam == "dengxian" || fam == "等线") {
             return PsKernelText.TryLoadStyledQuad(dir, "Deng.ttf", "Dengb.ttf", "", "", bold, italic);

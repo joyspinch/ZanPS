@@ -31,7 +31,7 @@ public class PsCancelToken {
     public void AttachClient(HttpClient client) {
         this.activeClient = client;
         if (this.cancelled && client != null) {
-            try { client.Close(); } catch (Exception ex) { }
+            try { client.Close(); } catch (Exception ex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + ex.Message); }
         }
     }
 
@@ -44,7 +44,7 @@ public class PsCancelToken {
         HttpClient c = this.activeClient;
         this.activeClient = null;
         if (c != null) {
-            try { c.Close(); } catch (Exception ex) { }
+            try { c.Close(); } catch (Exception ex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + ex.Message); }
         }
     }
 }
@@ -574,7 +574,7 @@ public class PsImageGenService {
         } catch (Exception ex) {
             if (cancelToken != null) { cancelToken.DetachClient(); }
             if (http != null) {
-                try { http.Close(); } catch (Exception cex) { }
+                try { http.Close(); } catch (Exception cex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + cex.Message); }
             }
             if (cancelToken != null && cancelToken.IsCancelled()) {
                 res.cancelled = true;
@@ -615,8 +615,7 @@ public class PsImageGenService {
                     string topMsg = root.Str("message", "");
                     if (topMsg != "") { return topMsg; }
                 }
-            } catch (Exception ex) {
-            }
+            } catch (Exception ex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + ex.Message); }
         }
         return trimmed.Length > 180 ? trimmed.Substring(0, 180) : trimmed;
     }

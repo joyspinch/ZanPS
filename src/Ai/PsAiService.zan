@@ -164,8 +164,7 @@ public partial class PsAiService {
                         int py = Convert.ToInt32(sy) * 256;
                         axQ8.Add(px);
                         ayQ8.Add(py);
-                    } catch (Exception ex) {
-                    }
+                    } catch (Exception ex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + ex.Message); }
                 }
             }
             if (semi < 0) { break; }

@@ -558,7 +558,7 @@ public partial class PsAiService {
                             try {
                                 pxs.Add(Convert.ToInt32(xy[0].Trim()));
                                 pys.Add(Convert.ToInt32(xy[1].Trim()));
-                            } catch (Exception) { }
+                            } catch (Exception ex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + ex.Message); }
                         }
                     }
                 }
