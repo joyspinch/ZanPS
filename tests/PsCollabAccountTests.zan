@@ -114,7 +114,7 @@ public class PsCollabAccountTests {
 
         string saveErr = "";
         Assert(AccountSessionStore.Save(sess, dir, false, out saveErr), "AES-256-GCM save ok");
-        AccountSession loaded = AccountSessionStore.Load(dir);
+        AccountSession? loaded = AccountSessionStore.Load(dir);
         Assert(loaded != null, "AES-256-GCM load ok");
         if (loaded != null) {
             Assert(loaded.username == "designer", "loaded username matches");
@@ -136,7 +136,7 @@ public class PsCollabAccountTests {
         op.opacity = 72;
         op.detail = "soft-light";
         string raw = PsCollabBridge.EncodeOp(op);
-        PsCollabOp dec = PsCollabBridge.DecodeOp(raw);
+        PsCollabOp? dec = PsCollabBridge.DecodeOp(raw);
         Assert(dec != null, "decode op ok");
         if (dec != null) {
             Assert(dec.opKind == "layer.opacity", "opKind roundtrip");
@@ -152,7 +152,7 @@ public class PsCollabAccountTests {
         cur.docY = 384;
         cur.activeTool = "brush";
         string cRaw = PsCollabBridge.EncodeCursor(cur);
-        PsCollabCursor cDec = PsCollabBridge.DecodeCursor(cRaw);
+        PsCollabCursor? cDec = PsCollabBridge.DecodeCursor(cRaw);
         Assert(cDec != null, "cursor decode ok");
         if (cDec != null) {
             Assert(cDec.docX == 512 && cDec.docY == 384 && cDec.activeTool == "brush", "cursor roundtrip");

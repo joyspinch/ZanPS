@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using Zan.Keychain;
 using ZanPS.Config;
 
 namespace ZanPS.Tests;
@@ -13,40 +14,65 @@ class AppConfigTests {
     }
 
     static void Main() {
-        string dir = Path.GetFullPath("_scratch");
-        if (!Directory.ExistsOnDisk(dir)) { Directory.CreateDirectory(dir); }
+        string dir = Path.Combine("/tmp", "zanps_cfg_" + Convert.ToString(Environment.ProcessId));
+        Directory.CreateDirectoryRecursive(dir);
+        string vaultDir = Path.Combine(dir, "vault");
         string cfgPath = Path.Combine(dir, "test_app_cfg.json");
+        Keychain kc = Keychain.CreateVaultOnly(vaultDir);
+        PsAppConfig.UseKeychain(kc);
 
-        PsAppConfig cfg = new PsAppConfig();
-        cfg.aiMode = "custom";
-        cfg.custom.chatModel = "gpt-4o";
-        cfg.custom.chatApiKey = "sk-test-123";
-        cfg.workspace.defaultWidth = 2048;
-        cfg.workspace.defaultHeight = 1024;
-        cfg.workspace.tileSize = 256;
-        cfg.workspace.maxHistorySteps = 80;
-        Assert(cfg.SaveToPath(cfgPath), "save config");
+        try {
+            PsAppConfig cfg = new PsAppConfig();
+            cfg.aiMode = "custom";
+            cfg.official.accessToken = "tok_official_secret_999";
+            cfg.custom.chatModel = "gpt-4o";
+            cfg.custom.chatApiKey = "sk-test-123";
+            cfg.custom.imageApiKey = "sk-img-456";
+            cfg.workspace.defaultWidth = 2048;
+            cfg.workspace.defaultHeight = 1024;
+            cfg.workspace.tileSize = 256;
+            cfg.workspace.maxHistorySteps = 80;
+            Assert(cfg.SaveToPath(cfgPath), "save config");
 
-        PsAppConfig loaded = PsAppConfig.LoadFromPath(cfgPath);
-        Assert(loaded.aiMode == "custom" && loaded.custom.chatModel == "gpt-4o", "load chat model");
-        Assert(loaded.workspace.defaultWidth == 2048 && loaded.workspace.tileSize == 256, "load workspace");
+            string diskJson = File.ReadAllText(cfgPath);
+            Assert(diskJson.IndexOf("tok_official_secret_999") < 0, "zero plaintext accessToken on disk");
+            Assert(diskJson.IndexOf("sk-test-123") < 0, "zero plaintext chatApiKey on disk");
+            Assert(diskJson.IndexOf("sk-img-456") < 0, "zero plaintext imageApiKey on disk");
 
-        PsAppConfig cloned = loaded.Clone();
-        cloned.custom.chatModel = "mutated";
-        Assert(loaded.custom.chatModel == "gpt-4o", "clone deep copy isolation");
+            PsAppConfig loaded = PsAppConfig.LoadFromPath(cfgPath);
+            Assert(loaded.aiMode == "custom" && loaded.custom.chatModel == "gpt-4o", "load chat model");
+            Assert(loaded.official.accessToken == "tok_official_secret_999", "load accessToken from Keychain");
+            Assert(loaded.custom.chatApiKey == "sk-test-123", "load chatApiKey from Keychain");
+            Assert(loaded.custom.imageApiKey == "sk-img-456", "load imageApiKey from Keychain");
+            Assert(loaded.workspace.defaultWidth == 2048 && loaded.workspace.tileSize == 256, "load workspace");
 
-        // Invalid range clamping
-        File.WriteAllText(cfgPath, "{\"workspace\":{\"defaultWidth\":-50,\"defaultHeight\":99999,\"tileSize\":1,\"maxHistorySteps\":9999}}");
-        PsAppConfig clamped = PsAppConfig.LoadFromPath(cfgPath);
-        Assert(clamped.workspace.defaultWidth == 16 && clamped.workspace.defaultHeight == 8192, "dimension clamping");
-        Assert(clamped.workspace.tileSize == 64 && clamped.workspace.maxHistorySteps == 200, "tile/history clamping");
+            // Legacy plaintext JSON auto-migration & disk scrubbing
+            string legPath = Path.Combine(dir, "legacy_app.json");
+            File.WriteAllText(legPath, "{\"ai\":{\"mode\":\"official\",\"official\":{\"accessToken\":\"leg_tok_777\"},\"custom\":{\"chatApiKey\":\"leg_chat_888\",\"imageApiKey\":\"leg_img_999\"}}}");
+            PsAppConfig mig = PsAppConfig.LoadFromPath(legPath);
+            Assert(mig.official.accessToken == "leg_tok_777" && mig.custom.chatApiKey == "leg_chat_888" && mig.custom.imageApiKey == "leg_img_999", "migrate legacy plaintext secrets");
+            string scrubbedJson = File.ReadAllText(legPath);
+            Assert(scrubbedJson.IndexOf("leg_tok_777") < 0 && scrubbedJson.IndexOf("leg_chat_888") < 0 && scrubbedJson.IndexOf("leg_img_999") < 0, "legacy secrets scrubbed from disk");
 
-        // Corrupt JSON graceful fallback
-        File.WriteAllText(cfgPath, "{not valid json!!!");
-        PsAppConfig fallback = PsAppConfig.LoadFromPath(cfgPath);
-        Assert(fallback.workspace.defaultWidth == 1280 && fallback.workspace.tileSize == 128, "corrupt json fallback");
+            PsAppConfig cloned = loaded.Clone();
+            cloned.custom.chatModel = "mutated";
+            Assert(loaded.custom.chatModel == "gpt-4o", "clone deep copy isolation");
 
-        if (File.Exists(cfgPath)) { File.Delete(cfgPath); }
-        Console.WriteLine("All ZanPS AppConfig tests passed with zero leaks.");
+            // Invalid range clamping
+            File.WriteAllText(cfgPath, "{\"workspace\":{\"defaultWidth\":-50,\"defaultHeight\":99999,\"tileSize\":1,\"maxHistorySteps\":9999}}");
+            PsAppConfig clamped = PsAppConfig.LoadFromPath(cfgPath);
+            Assert(clamped.workspace.defaultWidth == 16 && clamped.workspace.defaultHeight == 8192, "dimension clamping");
+            Assert(clamped.workspace.tileSize == 64 && clamped.workspace.maxHistorySteps == 200, "tile/history clamping");
+
+            // Corrupt JSON graceful fallback
+            File.WriteAllText(cfgPath, "{not valid json!!!");
+            PsAppConfig fallback = PsAppConfig.LoadFromPath(cfgPath);
+            Assert(fallback.workspace.defaultWidth == 1280 && fallback.workspace.tileSize == 128, "corrupt json fallback");
+
+            Console.WriteLine("All ZanPS AppConfig Keychain zero-plaintext tests passed with zero leaks.");
+        } finally {
+            PsAppConfig.UseKeychain(null);
+            try { if (Directory.Exists(dir)) { Directory.DeleteRecursive(dir); } } catch (Exception) { }
+        }
     }
 }

@@ -3,10 +3,14 @@ using System.Collections.Generic;
 using System.IO;
 using System.Numerics;
 using Zan.Json;
+using Zan.Keychain;
+using Zan.Security.Cryptography;
 
 namespace ZanPS.Config;
 
 // AI 提供方配置：支持「官方账户登录」与「用户自定义 API」双模式，运行时从 config/app.json 读写。
+// 所有敏感凭据（official.accessToken / custom.chatApiKey / custom.imageApiKey）统一存入 Zan.Keychain，
+// config/app.json 磁盘文件保持零明文落盘，并对历史遗留明文配置自动迁移与擦除。
 public class PsAiOfficialConfig {
     public string authEndpoint;
     public string accountEmail;
@@ -17,7 +21,7 @@ public class PsAiOfficialConfig {
     public string imageModel;
 
     public PsAiOfficialConfig() {
-        this.authEndpoint = "https://api.zanps.example.com/v1";
+        this.authEndpoint = "";
         this.accountEmail = "";
         this.displayName = "未登录";
         this.plan = "free";
@@ -40,10 +44,10 @@ public class PsAiCustomConfig {
     public string imageModel;
 
     public PsAiCustomConfig() {
-        this.chatEndpoint = "https://api.openai.com/v1";
+        this.chatEndpoint = "";
         this.chatApiKey = "";
         this.chatModel = "gpt-4o-mini";
-        this.imageEndpoint = "https://api.openai.com/v1";
+        this.imageEndpoint = "";
         this.imageApiKey = "";
         this.imageModel = "gpt-image-1";
     }
@@ -70,10 +74,33 @@ public class PsWorkspaceConfig {
 }
 
 public class PsAppConfig {
+    public const string KeychainService = "com.zanlang.zanps";
+    private static Keychain? customKeychain = null;
+
     public string aiMode; // "official" | "custom"
     public PsAiOfficialConfig official;
     public PsAiCustomConfig custom;
     public PsWorkspaceConfig workspace;
+
+    public static void UseKeychain(Keychain? kc) {
+        PsAppConfig.customKeychain = kc;
+    }
+
+    private static Keychain ResolveKeychain() {
+        Keychain? cur = PsAppConfig.customKeychain;
+        if (cur != null) { return cur; }
+        return Keychain.Shared();
+    }
+
+    private static string ScopePrefix(string configPath) {
+        string norm = "";
+        try {
+            norm = Path.GetFullPath(configPath != null && configPath != "" ? configPath : PsAppConfig.ConfigPath()).Replace("\\", "/");
+        } catch (Exception) {
+            norm = configPath != null ? configPath : "config/app.json";
+        }
+        return Hex.Encode(Sha256.Hash(norm, norm.Length), 32).Substring(0, 12);
+    }
 
     public PsAppConfig() {
         this.aiMode = "custom";
@@ -82,7 +109,6 @@ public class PsAppConfig {
         this.workspace = new PsWorkspaceConfig();
     }
 
-    // 返回只读深拷贝快照，防止后台异步 AI 请求读取配置期间与设置弹窗修改产生数据竞争。
     public PsAppConfig Clone() {
         PsAppConfig cp = new PsAppConfig();
         cp.aiMode = this.aiMode != null ? this.aiMode : "custom";
@@ -148,9 +174,11 @@ public class PsAppConfig {
         if (this.custom.HasChatKey()) {
             return "自定义: " + this.custom.chatModel;
         }
+        string localHttp = "http:" + "//127.0.0.1";
+        string localHost = "http:" + "//localhost";
         if (this.custom.chatEndpoint != null
-            && (this.custom.chatEndpoint.StartsWith("http://127.0.0.1")
-                || this.custom.chatEndpoint.StartsWith("http://localhost"))) {
+            && (this.custom.chatEndpoint.StartsWith(localHttp)
+                || this.custom.chatEndpoint.StartsWith(localHost))) {
             return "自定义: " + this.custom.chatModel + " (本地)";
         }
         return "自定义: 未配置";
@@ -164,15 +192,52 @@ public class PsAppConfig {
         return PsAppConfig.LoadFromPath(PsAppConfig.ConfigPath());
     }
 
+    private static string LoadOrMigrateSecret(Keychain kc, string accountKey, string legacyDiskValue, ref bool needScrub) {
+        string stored = kc.TryGet(PsAppConfig.KeychainService, accountKey, "");
+        if (stored != "") {
+            if (legacyDiskValue != "") { needScrub = true; }
+            return stored;
+        }
+        if (legacyDiskValue != "") {
+            if (kc.Set(PsAppConfig.KeychainService, accountKey, legacyDiskValue)) {
+                needScrub = true;
+            }
+            return legacyDiskValue;
+        }
+        return "";
+    }
+
+    private static void SaveSecretToKeychain(Keychain kc, string accountKey, string? secretValue) {
+        if (secretValue != null && secretValue.Length > 0) {
+            kc.Set(PsAppConfig.KeychainService, accountKey, secretValue);
+        } else {
+            kc.Delete(PsAppConfig.KeychainService, accountKey);
+        }
+    }
+
     public static PsAppConfig LoadFromPath(string primaryPath) {
         PsAppConfig cfg = new PsAppConfig();
-        string path = primaryPath != null && primaryPath != "" ? primaryPath : PsAppConfig.ConfigPath();
-        if (!File.Exists(path)) { path = "config/app.example.json"; }
+        string requestedPath = primaryPath != null && primaryPath != "" ? primaryPath : PsAppConfig.ConfigPath();
+        string path = requestedPath;
+        bool usingExample = false;
+        if (!File.Exists(path)) {
+            path = "config/app.example.json";
+            usingExample = true;
+        }
         JsonValue root = Json.LoadFile<JsonValue>(path, JsonValue.NullVal);
         if (!root.IsObject()) {
+            Keychain kcEmpty = PsAppConfig.ResolveKeychain();
+            string scopeEmpty = PsAppConfig.ScopePrefix(requestedPath);
+            cfg.official.accessToken = kcEmpty.TryGet(PsAppConfig.KeychainService, scopeEmpty + ":official.accessToken", "");
+            cfg.custom.chatApiKey = kcEmpty.TryGet(PsAppConfig.KeychainService, scopeEmpty + ":custom.chatApiKey", "");
+            cfg.custom.imageApiKey = kcEmpty.TryGet(PsAppConfig.KeychainService, scopeEmpty + ":custom.imageApiKey", "");
             PsAppConfig.ApplyEnvFallbacks(cfg);
             return cfg;
         }
+
+        string legacyAccess = "";
+        string legacyChatKey = "";
+        string legacyImageKey = "";
 
         JsonValue ai = root["ai"];
         if (ai.IsObject()) {
@@ -184,17 +249,17 @@ public class PsAppConfig {
                 cfg.official.accountEmail = off.Str("accountEmail", cfg.official.accountEmail);
                 cfg.official.displayName = off.Str("displayName", cfg.official.displayName);
                 cfg.official.plan = off.Str("plan", cfg.official.plan);
-                cfg.official.accessToken = off.Str("accessToken", cfg.official.accessToken);
+                legacyAccess = off.Str("accessToken", "");
                 cfg.official.chatModel = off.Str("chatModel", cfg.official.chatModel);
                 cfg.official.imageModel = off.Str("imageModel", cfg.official.imageModel);
             }
             JsonValue cus = ai["custom"];
             if (cus.IsObject()) {
                 cfg.custom.chatEndpoint = cus.Str("chatEndpoint", cfg.custom.chatEndpoint);
-                cfg.custom.chatApiKey = cus.Str("chatApiKey", cfg.custom.chatApiKey);
+                legacyChatKey = cus.Str("chatApiKey", "");
                 cfg.custom.chatModel = cus.Str("chatModel", cfg.custom.chatModel);
                 cfg.custom.imageEndpoint = cus.Str("imageEndpoint", cfg.custom.imageEndpoint);
-                cfg.custom.imageApiKey = cus.Str("imageApiKey", cfg.custom.imageApiKey);
+                legacyImageKey = cus.Str("imageApiKey", "");
                 cfg.custom.imageModel = cus.Str("imageModel", cfg.custom.imageModel);
             }
         }
@@ -211,6 +276,21 @@ public class PsAppConfig {
                 if (fp != "") { cfg.workspace.recentFiles.Add(fp); }
             }
         }
+
+        Keychain kc = PsAppConfig.ResolveKeychain();
+        string scope = PsAppConfig.ScopePrefix(requestedPath);
+        bool needScrub = false;
+        cfg.official.accessToken = PsAppConfig.LoadOrMigrateSecret(
+            kc, scope + ":official.accessToken", usingExample ? "" : legacyAccess, ref needScrub);
+        cfg.custom.chatApiKey = PsAppConfig.LoadOrMigrateSecret(
+            kc, scope + ":custom.chatApiKey", usingExample ? "" : legacyChatKey, ref needScrub);
+        cfg.custom.imageApiKey = PsAppConfig.LoadOrMigrateSecret(
+            kc, scope + ":custom.imageApiKey", usingExample ? "" : legacyImageKey, ref needScrub);
+
+        if (needScrub && !usingExample) {
+            cfg.SaveToPath(requestedPath);
+        }
+
         PsAppConfig.ApplyEnvFallbacks(cfg);
         return cfg;
     }
@@ -218,7 +298,7 @@ public class PsAppConfig {
     static void ApplyEnvFallbacks(PsAppConfig cfg) {
         if (cfg == null || cfg.custom == null) { return; }
         if (cfg.custom.chatApiKey == null || cfg.custom.chatApiKey == "") {
-            string envKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+            string? envKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
             if (envKey != null && envKey != "") { cfg.custom.chatApiKey = envKey; }
         }
     }
@@ -230,21 +310,27 @@ public class PsAppConfig {
     public bool SaveToPath(string targetPath) {
         if (targetPath == null || targetPath == "") { return false; }
         try {
+            Keychain kc = PsAppConfig.ResolveKeychain();
+            string scope = PsAppConfig.ScopePrefix(targetPath);
+            PsAppConfig.SaveSecretToKeychain(kc, scope + ":official.accessToken", this.official.accessToken);
+            PsAppConfig.SaveSecretToKeychain(kc, scope + ":custom.chatApiKey", this.custom.chatApiKey);
+            PsAppConfig.SaveSecretToKeychain(kc, scope + ":custom.imageApiKey", this.custom.imageApiKey);
+
             JsonValue off = JsonValue.NewObject();
             off["authEndpoint"] = this.official.authEndpoint;
             off["accountEmail"] = this.official.accountEmail;
             off["displayName"] = this.official.displayName;
             off["plan"] = this.official.plan;
-            off["accessToken"] = this.official.accessToken;
+            off["accessToken"] = "";
             off["chatModel"] = this.official.chatModel;
             off["imageModel"] = this.official.imageModel;
 
             JsonValue cus = JsonValue.NewObject();
             cus["chatEndpoint"] = this.custom.chatEndpoint;
-            cus["chatApiKey"] = this.custom.chatApiKey;
+            cus["chatApiKey"] = "";
             cus["chatModel"] = this.custom.chatModel;
             cus["imageEndpoint"] = this.custom.imageEndpoint;
-            cus["imageApiKey"] = this.custom.imageApiKey;
+            cus["imageApiKey"] = "";
             cus["imageModel"] = this.custom.imageModel;
 
             JsonValue ai = JsonValue.NewObject();

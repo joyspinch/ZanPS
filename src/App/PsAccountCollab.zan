@@ -2,55 +2,121 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using Zan.Account;
+using Zan.AppUpdate;
 using Zan.Collab;
+using Zan.Commercial;
 using Zan.Json;
+using Zan.Keychain;
 
 namespace ZanPS.AppLayer;
 
-// ZanPS 统一账户与商业权益管理器（本地修图/图层/滤镜/PSD读写免登录离线可用；商业 AI/协同走 RS256 验签 + 服务端强校验）。
+// ZanPS 统一账户、商业离线证书（Zan.Commercial RS256）与签名更新自检（Zan.AppUpdate）管理器。
+// 本地修图/图层/滤镜/PSD读写免登录离线可用；商业 AI/协同走 RS256 验签 + 服务端强校验。
 public class PsAccountManager {
     public static const string ProductId = "zan_ps";
 
     public static string ResolveDataDir() {
-        string cfgDir = Path.GetDirectoryName(Path.GetFullPath("config/app.json"));
+        string? cfgDir = Path.GetDirectoryName(Path.GetFullPath("config/app.json"));
         if (cfgDir != null && cfgDir != "") { return cfgDir; }
         return "";
     }
 
-    public static AccountSession LoadSession(string appDataDir = "") {
+    public static LicenseClient CreateOfflineLicenseClient(string appDataDir = "", Keychain? customKc = null) {
+        string dir = (appDataDir != null && appDataDir != "") ? appDataDir : ResolveDataDir();
+        AccountReleaseConfig rel = AccountReleaseConfig.Current();
+        LicenseClient cli = new LicenseClient();
+        cli.Server(rel.ResolveAccountServerUrl(""), rel.ResolveVendorName("Zan Software"));
+        cli.Product(ProductId);
+        if (dir != "") {
+            cli.WithStateDir(Path.Combine(dir, "commercial_license"));
+        }
+        if (customKc != null) {
+            cli.WithKeychain(customKc);
+        }
+        if (rel.entitlementPublicKeyPem != null && rel.entitlementPublicKeyPem.Trim() != "") {
+            cli.VendorPublicKeyPemBundle(rel.entitlementPublicKeyPem);
+        }
+        return cli;
+    }
+
+    public static AccountSession? LoadSession(string appDataDir = "") {
         string dir = (appDataDir != null && appDataDir != "") ? appDataDir : ResolveDataDir();
         return AccountSessionStore.Load(dir);
     }
 
     public static AccountEntitlement LoadEntitlement(string appDataDir = "") {
         long nowUnix = DateTime.GetCurrentUnixMilliseconds() / 1000L;
-        AccountSession sess = LoadSession(appDataDir);
-        if (sess == null || !sess.IsAuthenticated()) {
-            return AccountEntitlement.CommunityDefault(ProductId);
+        AccountSession? sess = LoadSession(appDataDir);
+        if (sess != null && sess.IsAuthenticated()) {
+            AccountEntitlement ent = sess.EffectiveEntitlementVerified(ProductId, nowUnix, null, false);
+            if (ent.IsCommercialPaid()) {
+                return ent;
+            }
         }
-        return sess.EffectiveEntitlementVerified(ProductId, nowUnix, null, false);
+        LicenseClient lic = CreateOfflineLicenseClient(appDataDir);
+        lic.EnsureLoaded();
+        LicenseState? st = lic.state;
+        if (st != null && st.mode == "signed" && st.product == ProductId
+            && (st.expiresAt == 0L || st.expiresAt > nowUnix)
+            && (st.deviceFp == "" || st.deviceFp == lic.DeviceFp())
+            && lic.StateAuthOk() && lic.SignedCertOk()) {
+            AccountEntitlement certEnt = new AccountEntitlement();
+            certEnt.productId = ProductId;
+            certEnt.edition = "pro";
+            certEnt.status = "active";
+            certEnt.expiresUnix = st.expiresAt;
+            return certEnt;
+        }
+        if (sess != null && sess.IsAuthenticated()) {
+            return sess.EffectiveEntitlementVerified(ProductId, nowUnix, null, false);
+        }
+        return AccountEntitlement.CommunityDefault(ProductId);
     }
 
     public static async AccountEntitlementVerifyResult VerifyCommercialFeatureAsync(
         string featureKey, bool requireOnline, string appDataDir = "") {
         string dir = (appDataDir != null && appDataDir != "") ? appDataDir : ResolveDataDir();
-        AccountSession sess = AccountSessionStore.Load(dir);
+        AccountSession? sess = AccountSessionStore.Load(dir);
+        if (!requireOnline && (sess == null || !sess.IsAuthenticated())) {
+            AccountEntitlement offlineCert = LoadEntitlement(dir);
+            if (offlineCert.AllowsFeature(featureKey)) {
+                return AccountEntitlementVerifyResult.AllowOfflineGrace(
+                    ProductId, featureKey, offlineCert.edition, "企业 RS256 离线授权证书已验签放行", offlineCert.expiresUnix);
+            }
+        }
         return await AccountEntitlementGuard.CheckCommercialFeatureAsync(
             sess, ProductId, featureKey, dir, null, requireOnline);
     }
 
+    public static bool VerifyInstalledManifest(string appDir, out string summary) {
+        string dir = (appDir != null && appDir != "") ? appDir : ".";
+        string mfPath = Path.Combine(dir, "manifest.json");
+        if (!File.Exists(mfPath)) {
+            summary = "no_manifest";
+            return true;
+        }
+        UpdateManifest? m = UpdateManifest.LoadFromFile(mfPath);
+        if (m == null) {
+            summary = "bad_manifest";
+            return false;
+        }
+        IntegrityReport rep = TamperDetector.Check(dir, m, null);
+        summary = rep.isClean ? "clean" : ("tampered:" + Convert.ToString(rep.tamperedCount) + ",missing:" + Convert.ToString(rep.missingCount));
+        return rep.isClean;
+    }
+
     public static string ResolveCollabJwt(string appDataDir = "") {
-        AccountSession sess = LoadSession(appDataDir);
+        AccountSession? sess = LoadSession(appDataDir);
         if (sess == null || !sess.IsAuthenticated()) { return ""; }
         return sess.ResolveCollabBearer();
     }
 
     public static string StatusBadge(string appDataDir = "") {
-        AccountSession sess = LoadSession(appDataDir);
-        if (sess == null || !sess.IsAuthenticated()) {
-            return "";
-        }
+        AccountSession? sess = LoadSession(appDataDir);
         AccountEntitlement ent = LoadEntitlement(appDataDir);
+        if (sess == null || !sess.IsAuthenticated()) {
+            return ent.IsCommercialPaid() ? ("离线证书 (" + ent.edition.ToUpper() + ")") : "";
+        }
         string who = (sess.displayName != null && sess.displayName.Trim() != "")
             ? sess.displayName.Trim()
             : (sess.username != null ? sess.username.Trim() : "");
@@ -104,7 +170,7 @@ public class PsCollabBridge {
         return new CollabClient(ProductId, roomId != null ? roomId : "");
     }
 
-    public static string EncodeOp(PsCollabOp op) {
+    public static string EncodeOp(PsCollabOp? op) {
         return Json.Obj(
             "kind", PayloadKindOp,
             "opKind", op != null && op.opKind != null ? op.opKind : "",
@@ -114,9 +180,9 @@ public class PsCollabBridge {
             "detail", op != null && op.detail != null ? op.detail : "");
     }
 
-    public static PsCollabOp DecodeOp(string json) {
+    public static PsCollabOp? DecodeOp(string? json) {
         if (json == null || json.Trim() == "") { return null; }
-        JsonValue root = null;
+        JsonValue? root = null;
         try { root = JsonValue.Parse(json); } catch (Exception) { return null; }
         if (root == null || !root.IsObject() || root["kind"].Str() != PayloadKindOp) { return null; }
         PsCollabOp op = new PsCollabOp();
@@ -128,7 +194,7 @@ public class PsCollabBridge {
         return op;
     }
 
-    public static string EncodeCursor(PsCollabCursor c) {
+    public static string EncodeCursor(PsCollabCursor? c) {
         return Json.Obj(
             "kind", PayloadKindCursor,
             "userId", c != null && c.userId != null ? c.userId : "",
@@ -138,9 +204,9 @@ public class PsCollabBridge {
             "activeTool", c != null && c.activeTool != null ? c.activeTool : "brush");
     }
 
-    public static PsCollabCursor DecodeCursor(string json) {
+    public static PsCollabCursor? DecodeCursor(string? json) {
         if (json == null || json.Trim() == "") { return null; }
-        JsonValue root = null;
+        JsonValue? root = null;
         try { root = JsonValue.Parse(json); } catch (Exception) { return null; }
         if (root == null || !root.IsObject() || root["kind"].Str() != PayloadKindCursor) { return null; }
         PsCollabCursor c = new PsCollabCursor();
