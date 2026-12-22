@@ -30,4 +30,9 @@ SPEC = AppReleaseSpec(
 )
 
 if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+    from verify_compliance import ensure_compliant  # noqa: E402
+
+    ensure_compliant(APP_REPO, quiet=True)
     raise SystemExit(run_profile_release_cli(SPEC))
