@@ -47,6 +47,8 @@ public class ZpsCodec {
     public static bool Save(PsTileDocument doc, string path) {
         if (doc == null || path == null || path == "") { return false; }
         ByteBuffer bb = ByteBuffer.Alloc(32768);
+        byte[] outBytes = null;
+        try {
         byte[] hdr = Encoding.UTF8.GetBytes("ZPS2");
         bb.EnsureCapacity(4);
         NativeMemory.Copy(bb.data, (nint)hdr, 4);
@@ -64,19 +66,22 @@ public class ZpsCodec {
             int selBytes = doc.width * doc.height;
             int cap = selBytes * 2 + 64;
             nint rle = NativeMemory.Alloc(cap);
-            int rlen = rle != 0 ? PsNativeKernel.PackBitsEncode(doc.selectionMask, selBytes, rle, cap) : -1;
-            if (rlen > 0 && rlen < selBytes) {
-                ZpsCodec.WriteI32LE(bb, rlen);
-                bb.EnsureCapacity(bb.length + rlen);
-                NativeMemory.Copy(bb.data + (nint)bb.length, rle, rlen);
-                bb.length = bb.length + rlen;
-            } else {
-                ZpsCodec.WriteI32LE(bb, 0 - selBytes);
-                bb.EnsureCapacity(bb.length + selBytes);
-                NativeMemory.Copy(bb.data + (nint)bb.length, doc.selectionMask, selBytes);
-                bb.length = bb.length + selBytes;
+            try {
+                int rlen = rle != 0 ? PsNativeKernel.PackBitsEncode(doc.selectionMask, selBytes, rle, cap) : -1;
+                if (rlen > 0 && rlen < selBytes) {
+                    ZpsCodec.WriteI32LE(bb, rlen);
+                    bb.EnsureCapacity(bb.length + rlen);
+                    NativeMemory.Copy(bb.data + (nint)bb.length, rle, rlen);
+                    bb.length = bb.length + rlen;
+                } else {
+                    ZpsCodec.WriteI32LE(bb, 0 - selBytes);
+                    bb.EnsureCapacity(bb.length + selBytes);
+                    NativeMemory.Copy(bb.data + (nint)bb.length, doc.selectionMask, selBytes);
+                    bb.length = bb.length + selBytes;
+                }
+            } finally {
+                if (rle != 0) { NativeMemory.Free(rle); }
             }
-            if (rle != 0) { NativeMemory.Free(rle); }
         }
 
         int ts = doc.tileSize;
@@ -87,6 +92,8 @@ public class ZpsCodec {
         nint pB = NativeMemory.Alloc(tilePix);
         nint pA = NativeMemory.Alloc(tilePix);
         nint rleTmp = NativeMemory.Alloc(planeCap);
+        try {
+        if (pR == 0 || pG == 0 || pB == 0 || pA == 0) { return false; }
 
         for (int li = 0; li < doc.layers.Count; li = li + 1) {
             PsTileLayer layer = doc.layers[li];
@@ -114,19 +121,22 @@ public class ZpsCodec {
             if (hasMask) {
                 int mCap = maskBytes * 2 + 64;
                 nint mRle = NativeMemory.Alloc(mCap);
-                int mlen = mRle != 0 ? PsNativeKernel.PackBitsEncode(layer.maskBuf.ptr, maskBytes, mRle, mCap) : -1;
-                if (mlen > 0 && mlen < maskBytes) {
-                    ZpsCodec.WriteI32LE(bb, mlen);
-                    bb.EnsureCapacity(bb.length + mlen);
-                    NativeMemory.Copy(bb.data + (nint)bb.length, mRle, mlen);
-                    bb.length = bb.length + mlen;
-                } else {
-                    ZpsCodec.WriteI32LE(bb, 0 - maskBytes);
-                    bb.EnsureCapacity(bb.length + maskBytes);
-                    NativeMemory.Copy(bb.data + (nint)bb.length, layer.maskBuf.ptr, maskBytes);
-                    bb.length = bb.length + maskBytes;
+                try {
+                    int mlen = mRle != 0 ? PsNativeKernel.PackBitsEncode(layer.maskBuf.ptr, maskBytes, mRle, mCap) : -1;
+                    if (mlen > 0 && mlen < maskBytes) {
+                        ZpsCodec.WriteI32LE(bb, mlen);
+                        bb.EnsureCapacity(bb.length + mlen);
+                        NativeMemory.Copy(bb.data + (nint)bb.length, mRle, mlen);
+                        bb.length = bb.length + mlen;
+                    } else {
+                        ZpsCodec.WriteI32LE(bb, 0 - maskBytes);
+                        bb.EnsureCapacity(bb.length + maskBytes);
+                        NativeMemory.Copy(bb.data + (nint)bb.length, layer.maskBuf.ptr, maskBytes);
+                        bb.length = bb.length + maskBytes;
+                    }
+                } finally {
+                    if (mRle != 0) { NativeMemory.Free(mRle); }
                 }
-                if (mRle != 0) { NativeMemory.Free(mRle); }
             }
 
             int nonNull = 0;
@@ -163,11 +173,13 @@ public class ZpsCodec {
             }
         }
 
-        if (pR != 0) { NativeMemory.Free(pR); }
-        if (pG != 0) { NativeMemory.Free(pG); }
-        if (pB != 0) { NativeMemory.Free(pB); }
-        if (pA != 0) { NativeMemory.Free(pA); }
-        if (rleTmp != 0) { NativeMemory.Free(rleTmp); }
+        } finally {
+            if (pR != 0) { NativeMemory.Free(pR); }
+            if (pG != 0) { NativeMemory.Free(pG); }
+            if (pB != 0) { NativeMemory.Free(pB); }
+            if (pA != 0) { NativeMemory.Free(pA); }
+            if (rleTmp != 0) { NativeMemory.Free(rleTmp); }
+        }
 
         bool anyFx = false;
         for (int li = 0; li < doc.layers.Count; li = li + 1) {
@@ -468,9 +480,11 @@ public class ZpsCodec {
             }
         }
 
-        byte[] outBytes = new byte[bb.length];
+        outBytes = new byte[bb.length];
         NativeMemory.Copy((nint)outBytes, bb.data, bb.length);
-        bb.Free();
+        } finally {
+            bb.Free();
+        }
         return PsProjectFile.Write(path, outBytes);
     }
 
@@ -493,36 +507,41 @@ public class ZpsCodec {
         }
 
         PsTileDocument doc = new PsTileDocument(w, h, ts, maxHistory);
+        nint pR = 0;
+        nint pG = 0;
+        nint pB = 0;
+        nint pA = 0;
+        bool docReady = false;
+        try {
         for (int i = 0; i < doc.layers.Count; i = i + 1) { doc.layers[i].Dispose(); }
         doc.layers.Clear();
 
         bool hasSel = (data[pos] & 255) != 0;
         pos = pos + 1;
         if (hasSel) {
-            if (pos + 4 > data.Length) { doc.Dispose(); return null; }
+            if (pos + 4 > data.Length) { return null; }
             int slen = ZpsCodec.ReadI32LE(data, pos);
             pos = pos + 4;
             int selBytes = w * h;
             doc.SelectAll();
             if (slen > 0 && slen <= selBytes * 2 + 64 && pos + slen <= data.Length) {
                 int gotSel = PsNativeKernel.PackBitsDecode((nint)data + (nint)pos, slen, doc.selectionMask, selBytes);
-                if (gotSel != selBytes) { doc.Dispose(); return null; }
+                if (gotSel != selBytes) { return null; }
                 pos = pos + slen;
             } else if (slen < 0 && slen >= (0 - selBytes) && pos + (0 - slen) <= data.Length) {
                 int rbytes = 0 - slen;
                 NativeMemory.Copy(doc.selectionMask, (nint)data + (nint)pos, rbytes);
                 pos = pos + rbytes;
             } else {
-                doc.Dispose();
                 return null;
             }
         }
 
         int tilePix = ts * ts;
-        nint pR = NativeMemory.Alloc(tilePix);
-        nint pG = NativeMemory.Alloc(tilePix);
-        nint pB = NativeMemory.Alloc(tilePix);
-        nint pA = NativeMemory.Alloc(tilePix);
+        pR = NativeMemory.Alloc(tilePix);
+        pG = NativeMemory.Alloc(tilePix);
+        pB = NativeMemory.Alloc(tilePix);
+        pA = NativeMemory.Alloc(tilePix);
         bool ok = pR != 0 && pG != 0 && pB != 0 && pA != 0;
 
         for (int li = 0; li < layerCnt && ok; li = li + 1) {
@@ -648,13 +667,12 @@ public class ZpsCodec {
             }
         }
 
-        if (pR != 0) { NativeMemory.Free(pR); }
-        if (pG != 0) { NativeMemory.Free(pG); }
-        if (pB != 0) { NativeMemory.Free(pB); }
-        if (pA != 0) { NativeMemory.Free(pA); }
+        if (pR != 0) { NativeMemory.Free(pR); pR = 0; }
+        if (pG != 0) { NativeMemory.Free(pG); pG = 0; }
+        if (pB != 0) { NativeMemory.Free(pB); pB = 0; }
+        if (pA != 0) { NativeMemory.Free(pA); pA = 0; }
 
         if (!ok || doc.layers.Count == 0) {
-            doc.Dispose();
             return null;
         }
         if (isV2 && pos + 4 <= data.Length && data[pos] == 70 && data[pos + 1] == 88 && data[pos + 2] == 48 && data[pos + 3] == 49) {
@@ -926,6 +944,14 @@ public class ZpsCodec {
         }
         doc.historyIndex = -1;
         doc.CommitHistory("打开工程 " + Path.GetFileName(path), false);
+        docReady = true;
         return doc;
+        } finally {
+            if (pR != 0) { NativeMemory.Free(pR); }
+            if (pG != 0) { NativeMemory.Free(pG); }
+            if (pB != 0) { NativeMemory.Free(pB); }
+            if (pA != 0) { NativeMemory.Free(pA); }
+            if (!docReady && doc != null) { doc.Dispose(); }
+        }
     }
 }

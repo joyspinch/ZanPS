@@ -252,21 +252,28 @@ public class PsDocumentIo {
             if (img != null) { img.Dispose(); }
             return null;
         }
-        PsTileDocument doc = new PsTileDocument(img.Width, img.Height, tileSize, maxHistory);
-        PsTileLayer bg = doc.ActiveLayer();
-        if (bg != null) {
-            string fname = Path.GetFileName(path);
-            if (fname != null && fname != "") { bg.name = fname; }
-            doc.CommitLayerFromBuffer(bg, img.Pixels);
+        PsTileDocument doc = null;
+        bool ok = false;
+        try {
+            doc = new PsTileDocument(img.Width, img.Height, tileSize, maxHistory);
+            PsTileLayer bg = doc.ActiveLayer();
+            if (bg != null) {
+                string fname = Path.GetFileName(path);
+                if (fname != null && fname != "") { bg.name = fname; }
+                doc.CommitLayerFromBuffer(bg, img.Pixels);
+            }
+            while (doc.history.Count > 0) {
+                doc.history[0].Dispose();
+                doc.history.RemoveAt(0);
+            }
+            doc.historyIndex = -1;
+            doc.CommitHistory("打开图片 " + Path.GetFileName(path), false);
+            ok = true;
+            return doc;
+        } finally {
+            img.Dispose();
+            if (!ok && doc != null) { doc.Dispose(); }
         }
-        img.Dispose();
-        while (doc.history.Count > 0) {
-            doc.history[0].Dispose();
-            doc.history.RemoveAt(0);
-        }
-        doc.historyIndex = -1;
-        doc.CommitHistory("打开图片 " + Path.GetFileName(path), false);
-        return doc;
     }
 
     public static bool ExportComposite(PsTileDocument doc, string path, int quality) {
@@ -280,19 +287,19 @@ public class PsDocumentIo {
             return ZpsCodec.Save(doc, path);
         }
         ImageBuffer buf = new ImageBuffer(doc.width, doc.height);
-        if (buf.IsEmpty) {
+        try {
+            if (buf.IsEmpty) {
+                return false;
+            }
+            doc.CompositeToBuffer(buf.Pixels);
+            if (lower == ".png") {
+                byte[] png = PsNativeKernel.EncodePngToBytes(buf.Pixels, doc.width, doc.height);
+                if (png == null || png.Length <= 0) { return false; }
+                return PsProjectFile.Write(path, png);
+            }
+            return buf.Save(path, quality);
+        } finally {
             buf.Dispose();
-            return false;
         }
-        doc.CompositeToBuffer(buf.Pixels);
-        if (lower == ".png") {
-            byte[] png = PsNativeKernel.EncodePngToBytes(buf.Pixels, doc.width, doc.height);
-            buf.Dispose();
-            if (png == null || png.Length <= 0) { return false; }
-            return PsProjectFile.Write(path, png);
-        }
-        bool ok = buf.Save(path, quality);
-        buf.Dispose();
-        return ok;
     }
 }

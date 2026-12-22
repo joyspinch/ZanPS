@@ -26,41 +26,46 @@ public partial class PsTileDocument {
         List<nint> croppedMasks = new List<nint>();
         nint oldTmp = NativeMemory.Alloc(oldBytes);
         if (oldTmp == 0) { return false; }
+        bool prepOk = false;
+        try {
+            for (int i = 0; i < nLayers; i = i + 1) {
+                nint dst = NativeMemory.Alloc(newBytes);
+                if (dst == 0) {
+                    return false;
+                }
+                croppedBufs.Add(dst);
+                NativeMemory.Fill(dst, 0, newBytes);
+                this.MaterializeLayer(this.layers[i], oldTmp);
+                for (int ny = 0; ny < nh; ny = ny + 1) {
+                    nint sPtr = oldTmp + ((y0 + ny) * oldW + x0) * 4;
+                    nint dPtr = dst + (ny * nw) * 4;
+                    NativeMemory.Copy(dPtr, sPtr, nw * 4);
+                }
 
-        for (int i = 0; i < nLayers; i = i + 1) {
-            nint dst = NativeMemory.Alloc(newBytes);
-            if (dst == 0) {
-                NativeMemory.Free(oldTmp);
+                PsTileLayer srcL = this.layers[i];
+                nint mDst = 0;
+                if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                    mDst = NativeMemory.Alloc(nw * nh);
+                    if (mDst != 0) {
+                        for (int ny = 0; ny < nh; ny = ny + 1) {
+                            NativeMemory.Copy(mDst + (nint)(ny * nw), srcL.maskBuf.ptr + (nint)((y0 + ny) * oldW + x0), nw);
+                        }
+                    }
+                }
+                croppedMasks.Add(mDst);
+            }
+            prepOk = true;
+        } finally {
+            NativeMemory.Free(oldTmp);
+            if (!prepOk) {
                 for (int j = 0; j < croppedBufs.Count; j = j + 1) {
-                    NativeMemory.Free(croppedBufs[j]);
+                    if (croppedBufs[j] != 0) { NativeMemory.Free(croppedBufs[j]); }
                 }
                 for (int j = 0; j < croppedMasks.Count; j = j + 1) {
                     if (croppedMasks[j] != 0) { NativeMemory.Free(croppedMasks[j]); }
                 }
-                return false;
             }
-            NativeMemory.Fill(dst, 0, newBytes);
-            this.MaterializeLayer(this.layers[i], oldTmp);
-            for (int ny = 0; ny < nh; ny = ny + 1) {
-                nint sPtr = oldTmp + ((y0 + ny) * oldW + x0) * 4;
-                nint dPtr = dst + (ny * nw) * 4;
-                NativeMemory.Copy(dPtr, sPtr, nw * 4);
-            }
-            croppedBufs.Add(dst);
-
-            PsTileLayer srcL = this.layers[i];
-            nint mDst = 0;
-            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
-                mDst = NativeMemory.Alloc(nw * nh);
-                if (mDst != 0) {
-                    for (int ny = 0; ny < nh; ny = ny + 1) {
-                        NativeMemory.Copy(mDst + (nint)(ny * nw), srcL.maskBuf.ptr + (nint)((y0 + ny) * oldW + x0), nw);
-                    }
-                }
-            }
-            croppedMasks.Add(mDst);
         }
-        NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
 
@@ -234,17 +239,20 @@ public partial class PsTileDocument {
                 int totalBytes = pixCount * 4;
                 nint belowBuf = NativeMemory.Alloc(totalBytes);
                 nint topBuf = NativeMemory.Alloc(totalBytes);
-                if (belowBuf != 0 && topBuf != 0) {
-                    this.MaterializeLayer(below, belowBuf);
-                    this.MaterializeLayer(top, topBuf);
-                    nint lmask = (top.maskEnabled && top.maskBuf != null && top.maskBuf.ptr != 0 && top.maskBuf.bytes == pixCount)
-                        ? top.maskBuf.ptr : 0;
-                    int pda = clipToBase ? 1 : 0;
-                    this.CompositeLayerPixelsWithFx(top, belowBuf, topBuf, lmask, op255, pda);
-                    this.CommitLayerFromBuffer(below, belowBuf);
+                try {
+                    if (belowBuf != 0 && topBuf != 0) {
+                        this.MaterializeLayer(below, belowBuf);
+                        this.MaterializeLayer(top, topBuf);
+                        nint lmask = (top.maskEnabled && top.maskBuf != null && top.maskBuf.ptr != 0 && top.maskBuf.bytes == pixCount)
+                            ? top.maskBuf.ptr : 0;
+                        int pda = clipToBase ? 1 : 0;
+                        this.CompositeLayerPixelsWithFx(top, belowBuf, topBuf, lmask, op255, pda);
+                        this.CommitLayerFromBuffer(below, belowBuf);
+                    }
+                } finally {
+                    if (belowBuf != 0) { NativeMemory.Free(belowBuf); }
+                    if (topBuf != 0) { NativeMemory.Free(topBuf); }
                 }
-                if (belowBuf != 0) { NativeMemory.Free(belowBuf); }
-                if (topBuf != 0) { NativeMemory.Free(topBuf); }
             } else {
                 for (int ty = 0; ty < this.rows; ty = ty + 1) {
                     for (int tx = 0; tx < this.cols; tx = tx + 1) {
@@ -377,49 +385,55 @@ public partial class PsTileDocument {
         int nLayers = this.layers.Count;
         List<nint> rotBufs = new List<nint>();
         List<nint> rotMasks = new List<nint>();
-        for (int i = 0; i < nLayers; i = i + 1) {
-            nint dst = NativeMemory.Alloc(totalBytes);
-            if (dst == 0) {
-                NativeMemory.Free(oldTmp);
+        bool rotPrepOk = false;
+        try {
+            for (int i = 0; i < nLayers; i = i + 1) {
+                nint dst = NativeMemory.Alloc(totalBytes);
+                if (dst == 0) {
+                    return false;
+                }
+                rotBufs.Add(dst);
+                PsTileLayer srcL = this.layers[i];
+                this.MaterializeLayer(srcL, oldTmp);
+                Span<int> srcSpan = new Span<int>(oldTmp, oldW * oldH);
+                Span<int> dstSpan = new Span<int>(dst, nw * nh);
+                for (int y = 0; y < oldH; y = y + 1) {
+                    int sRow = y * oldW;
+                    int nx = oldH - 1 - y;
+                    for (int x = 0; x < oldW; x = x + 1) {
+                        dstSpan[x * nw + nx] = srcSpan[sRow + x];
+                    }
+                }
+
+                nint mDst = 0;
+                if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                    mDst = NativeMemory.Alloc(nw * nh);
+                    if (mDst != 0) {
+                        Span<byte> ms = new Span<byte>(srcL.maskBuf.ptr, oldW * oldH);
+                        Span<byte> md = new Span<byte>(mDst, nw * nh);
+                        for (int y = 0; y < oldH; y = y + 1) {
+                            int sRow = y * oldW;
+                            int nx = oldH - 1 - y;
+                            for (int x = 0; x < oldW; x = x + 1) {
+                                md[x * nw + nx] = ms[sRow + x];
+                            }
+                        }
+                    }
+                }
+                rotMasks.Add(mDst);
+            }
+            rotPrepOk = true;
+        } finally {
+            NativeMemory.Free(oldTmp);
+            if (!rotPrepOk) {
                 for (int j = 0; j < rotBufs.Count; j = j + 1) {
-                    NativeMemory.Free(rotBufs[j]);
+                    if (rotBufs[j] != 0) { NativeMemory.Free(rotBufs[j]); }
                 }
                 for (int j = 0; j < rotMasks.Count; j = j + 1) {
                     if (rotMasks[j] != 0) { NativeMemory.Free(rotMasks[j]); }
                 }
-                return false;
             }
-            PsTileLayer srcL = this.layers[i];
-            this.MaterializeLayer(srcL, oldTmp);
-            Span<int> srcSpan = new Span<int>(oldTmp, oldW * oldH);
-            Span<int> dstSpan = new Span<int>(dst, nw * nh);
-            for (int y = 0; y < oldH; y = y + 1) {
-                int sRow = y * oldW;
-                int nx = oldH - 1 - y;
-                for (int x = 0; x < oldW; x = x + 1) {
-                    dstSpan[x * nw + nx] = srcSpan[sRow + x];
-                }
-            }
-            rotBufs.Add(dst);
-
-            nint mDst = 0;
-            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
-                mDst = NativeMemory.Alloc(nw * nh);
-                if (mDst != 0) {
-                    Span<byte> ms = new Span<byte>(srcL.maskBuf.ptr, oldW * oldH);
-                    Span<byte> md = new Span<byte>(mDst, nw * nh);
-                    for (int y = 0; y < oldH; y = y + 1) {
-                        int sRow = y * oldW;
-                        int nx = oldH - 1 - y;
-                        for (int x = 0; x < oldW; x = x + 1) {
-                            md[x * nw + nx] = ms[sRow + x];
-                        }
-                    }
-                }
-            }
-            rotMasks.Add(mDst);
         }
-        NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
 
@@ -497,49 +511,55 @@ public partial class PsTileDocument {
         int nLayers = this.layers.Count;
         List<nint> rotBufs = new List<nint>();
         List<nint> rotMasks = new List<nint>();
-        for (int i = 0; i < nLayers; i = i + 1) {
-            nint dst = NativeMemory.Alloc(totalBytes);
-            if (dst == 0) {
-                NativeMemory.Free(oldTmp);
+        bool rotPrepOk = false;
+        try {
+            for (int i = 0; i < nLayers; i = i + 1) {
+                nint dst = NativeMemory.Alloc(totalBytes);
+                if (dst == 0) {
+                    return false;
+                }
+                rotBufs.Add(dst);
+                PsTileLayer srcL = this.layers[i];
+                this.MaterializeLayer(srcL, oldTmp);
+                Span<int> srcSpan = new Span<int>(oldTmp, oldW * oldH);
+                Span<int> dstSpan = new Span<int>(dst, nw * nh);
+                for (int y = 0; y < oldH; y = y + 1) {
+                    int sRow = y * oldW;
+                    for (int x = 0; x < oldW; x = x + 1) {
+                        int ny = oldW - 1 - x;
+                        dstSpan[ny * nw + y] = srcSpan[sRow + x];
+                    }
+                }
+
+                nint mDst = 0;
+                if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                    mDst = NativeMemory.Alloc(nw * nh);
+                    if (mDst != 0) {
+                        Span<byte> ms = new Span<byte>(srcL.maskBuf.ptr, oldW * oldH);
+                        Span<byte> md = new Span<byte>(mDst, nw * nh);
+                        for (int y = 0; y < oldH; y = y + 1) {
+                            int sRow = y * oldW;
+                            for (int x = 0; x < oldW; x = x + 1) {
+                                int ny = oldW - 1 - x;
+                                md[ny * nw + y] = ms[sRow + x];
+                            }
+                        }
+                    }
+                }
+                rotMasks.Add(mDst);
+            }
+            rotPrepOk = true;
+        } finally {
+            NativeMemory.Free(oldTmp);
+            if (!rotPrepOk) {
                 for (int j = 0; j < rotBufs.Count; j = j + 1) {
-                    NativeMemory.Free(rotBufs[j]);
+                    if (rotBufs[j] != 0) { NativeMemory.Free(rotBufs[j]); }
                 }
                 for (int j = 0; j < rotMasks.Count; j = j + 1) {
                     if (rotMasks[j] != 0) { NativeMemory.Free(rotMasks[j]); }
                 }
-                return false;
             }
-            PsTileLayer srcL = this.layers[i];
-            this.MaterializeLayer(srcL, oldTmp);
-            Span<int> srcSpan = new Span<int>(oldTmp, oldW * oldH);
-            Span<int> dstSpan = new Span<int>(dst, nw * nh);
-            for (int y = 0; y < oldH; y = y + 1) {
-                int sRow = y * oldW;
-                for (int x = 0; x < oldW; x = x + 1) {
-                    int ny = oldW - 1 - x;
-                    dstSpan[ny * nw + y] = srcSpan[sRow + x];
-                }
-            }
-            rotBufs.Add(dst);
-
-            nint mDst = 0;
-            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
-                mDst = NativeMemory.Alloc(nw * nh);
-                if (mDst != 0) {
-                    Span<byte> ms = new Span<byte>(srcL.maskBuf.ptr, oldW * oldH);
-                    Span<byte> md = new Span<byte>(mDst, nw * nh);
-                    for (int y = 0; y < oldH; y = y + 1) {
-                        int sRow = y * oldW;
-                        for (int x = 0; x < oldW; x = x + 1) {
-                            int ny = oldW - 1 - x;
-                            md[ny * nw + y] = ms[sRow + x];
-                        }
-                    }
-                }
-            }
-            rotMasks.Add(mDst);
         }
-        NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
 
@@ -727,31 +747,37 @@ public partial class PsTileDocument {
         int nLayers = this.layers.Count;
         List<nint> scaledBufs = new List<nint>();
         List<nint> scaledMasks = new List<nint>();
-        for (int i = 0; i < nLayers; i = i + 1) {
-            nint dst = NativeMemory.Alloc(newBytes);
-            if (dst == 0) {
-                NativeMemory.Free(oldTmp);
+        bool scalePrepOk = false;
+        try {
+            for (int i = 0; i < nLayers; i = i + 1) {
+                nint dst = NativeMemory.Alloc(newBytes);
+                if (dst == 0) {
+                    return false;
+                }
+                scaledBufs.Add(dst);
+                PsTileLayer srcL = this.layers[i];
+                this.MaterializeLayer(srcL, oldTmp);
+                if (PsNativeKernel.ResizeLanczos3(dst, newW, newH, oldTmp, oldW, oldH) != 0) {
+                    PsNativeKernel.ResizeBilinear(dst, newW, newH, oldTmp, oldW, oldH);
+                }
+                nint mDst = 0;
+                if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
+                    mDst = PsTileDocument.ResizeGrayscaleMaskBilinear(srcL.maskBuf.ptr, oldW, oldH, newW, newH);
+                }
+                scaledMasks.Add(mDst);
+            }
+            scalePrepOk = true;
+        } finally {
+            NativeMemory.Free(oldTmp);
+            if (!scalePrepOk) {
                 for (int j = 0; j < scaledBufs.Count; j = j + 1) {
-                    NativeMemory.Free(scaledBufs[j]);
+                    if (scaledBufs[j] != 0) { NativeMemory.Free(scaledBufs[j]); }
                 }
                 for (int j = 0; j < scaledMasks.Count; j = j + 1) {
                     if (scaledMasks[j] != 0) { NativeMemory.Free(scaledMasks[j]); }
                 }
-                return false;
             }
-            PsTileLayer srcL = this.layers[i];
-            this.MaterializeLayer(srcL, oldTmp);
-            if (PsNativeKernel.ResizeLanczos3(dst, newW, newH, oldTmp, oldW, oldH) != 0) {
-                PsNativeKernel.ResizeBilinear(dst, newW, newH, oldTmp, oldW, oldH);
-            }
-            scaledBufs.Add(dst);
-            nint mDst = 0;
-            if (srcL.maskBuf != null && srcL.maskBuf.ptr != 0 && srcL.maskBuf.bytes == oldW * oldH) {
-                mDst = PsTileDocument.ResizeGrayscaleMaskBilinear(srcL.maskBuf.ptr, oldW, oldH, newW, newH);
-            }
-            scaledMasks.Add(mDst);
         }
-        NativeMemory.Free(oldTmp);
 
         this.ClearSelection();
 

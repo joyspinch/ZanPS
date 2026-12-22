@@ -616,13 +616,16 @@ public class PsAdjustmentsPanel {
         nint lr = NativeMemory.Alloc(256);
         nint lg = NativeMemory.Alloc(256);
         nint lb = NativeMemory.Alloc(256);
-        if (lr != 0 && lg != 0 && lb != 0) {
-            this.curveEditor.FillCompositeLuts(lr, lg, lb);
-            this.canvas.PreviewActiveLayerAdjustments(br, ct, st, wm, hu, hs, lt, bk, wh, gm, lr, lg, lb);
+        try {
+            if (lr != 0 && lg != 0 && lb != 0) {
+                this.curveEditor.FillCompositeLuts(lr, lg, lb);
+                this.canvas.PreviewActiveLayerAdjustments(br, ct, st, wm, hu, hs, lt, bk, wh, gm, lr, lg, lb);
+            }
+        } finally {
+            if (lr != 0) { NativeMemory.Free(lr); }
+            if (lg != 0) { NativeMemory.Free(lg); }
+            if (lb != 0) { NativeMemory.Free(lb); }
         }
-        if (lr != 0) { NativeMemory.Free(lr); }
-        if (lg != 0) { NativeMemory.Free(lg); }
-        if (lb != 0) { NativeMemory.Free(lb); }
     }
 
     void OnSliderValChanged() {
@@ -788,13 +791,16 @@ public class PsAdjustmentsPanel {
                 nint lr = NativeMemory.Alloc(256);
                 nint lg = NativeMemory.Alloc(256);
                 nint lb = NativeMemory.Alloc(256);
-                if (lr != 0 && lg != 0 && lb != 0) {
-                    this.curveEditor.FillCompositeLuts(lr, lg, lb);
-                    this.canvas.doc.ApplyCurveLutsActiveLayer(lr, lg, lb, "Tone Curve 曲线调整");
+                try {
+                    if (lr != 0 && lg != 0 && lb != 0) {
+                        this.curveEditor.FillCompositeLuts(lr, lg, lb);
+                        this.canvas.doc.ApplyCurveLutsActiveLayer(lr, lg, lb, "Tone Curve 曲线调整");
+                    }
+                } finally {
+                    if (lr != 0) { NativeMemory.Free(lr); }
+                    if (lg != 0) { NativeMemory.Free(lg); }
+                    if (lb != 0) { NativeMemory.Free(lb); }
                 }
-                if (lr != 0) { NativeMemory.Free(lr); }
-                if (lg != 0) { NativeMemory.Free(lg); }
-                if (lb != 0) { NativeMemory.Free(lb); }
             }
             this.canvas.CompositeRefresh();
         }

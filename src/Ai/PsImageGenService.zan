@@ -275,75 +275,87 @@ public class PsImageGenService {
         p.fitH = fitH;
 
         ImageBuffer fullComp = new ImageBuffer(doc.width, doc.height);
-        if (fullComp.IsEmpty) {
-            fullComp.Dispose();
-            return p;
-        }
-        doc.CompositeToBuffer(fullComp.Pixels);
-
-        ImageBuffer cropImg = new ImageBuffer(bw, bh);
-        ImageBuffer letterboxImg = new ImageBuffer(apiW, apiH);
-        if (!cropImg.IsEmpty && !letterboxImg.IsEmpty) {
-            NativeMemory.Copy2D(
-                cropImg.Pixels, cropImg.Stride,
-                fullComp.Pixels + (nint)((by * doc.width + bx) * 4), fullComp.Stride,
-                bw * 4, bh);
-            letterboxImg.Clear(0x00000000);
-            nint scaledFit = NativeMemory.Alloc(fitW * fitH * 4);
-            if (scaledFit != 0) {
-                if (bw == fitW && bh == fitH) {
-                    NativeMemory.Copy(scaledFit, cropImg.Pixels, fitW * fitH * 4);
-                } else {
-                    PsNativeKernel.ResizeBilinear(scaledFit, fitW, fitH, cropImg.Pixels, bw, bh);
-                }
-                NativeMemory.Copy2D(
-                    letterboxImg.Pixels + (nint)((fitY * apiW + fitX) * 4), apiW * 4,
-                    scaledFit, fitW * 4,
-                    fitW * 4, fitH);
-                NativeMemory.Free(scaledFit);
+        ImageBuffer cropImg = null;
+        ImageBuffer letterboxImg = null;
+        nint scaledFit = 0;
+        try {
+            if (fullComp.IsEmpty) {
+                return p;
             }
-            p.imagePng = PsNativeKernel.EncodePngToBytes(letterboxImg.Pixels, apiW, apiH);
+            doc.CompositeToBuffer(fullComp.Pixels);
+            cropImg = new ImageBuffer(bw, bh);
+            letterboxImg = new ImageBuffer(apiW, apiH);
+            if (!cropImg.IsEmpty && !letterboxImg.IsEmpty) {
+                NativeMemory.Copy2D(
+                    cropImg.Pixels, cropImg.Stride,
+                    fullComp.Pixels + (nint)((by * doc.width + bx) * 4), fullComp.Stride,
+                    bw * 4, bh);
+                letterboxImg.Clear(0x00000000);
+                scaledFit = NativeMemory.Alloc(fitW * fitH * 4);
+                if (scaledFit != 0) {
+                    if (bw == fitW && bh == fitH) {
+                        NativeMemory.Copy(scaledFit, cropImg.Pixels, fitW * fitH * 4);
+                    } else {
+                        PsNativeKernel.ResizeBilinear(scaledFit, fitW, fitH, cropImg.Pixels, bw, bh);
+                    }
+                    NativeMemory.Copy2D(
+                        letterboxImg.Pixels + (nint)((fitY * apiW + fitX) * 4), apiW * 4,
+                        scaledFit, fitW * 4,
+                        fitW * 4, fitH);
+                    NativeMemory.Free(scaledFit);
+                    scaledFit = 0;
+                }
+                p.imagePng = PsNativeKernel.EncodePngToBytes(letterboxImg.Pixels, apiW, apiH);
+            }
+        } finally {
+            if (scaledFit != 0) { NativeMemory.Free(scaledFit); }
+            if (letterboxImg != null) { letterboxImg.Dispose(); }
+            if (cropImg != null) { cropImg.Dispose(); }
+            fullComp.Dispose();
         }
-        letterboxImg.Dispose();
-        cropImg.Dispose();
-        fullComp.Dispose();
 
         if (hasMask && doc.selectionMask != 0) {
             ImageBuffer cropMask = new ImageBuffer(bw, bh);
             ImageBuffer letterboxMask = new ImageBuffer(apiW, apiH);
-            if (!cropMask.IsEmpty && !letterboxMask.IsEmpty) {
-                Span<byte> docMask = new Span<byte>(doc.selectionMask, doc.width * doc.height);
-                Span<int> mOut = new Span<int>(cropMask.Pixels, bw * bh);
-                for (int ry = 0; ry < bh; ry = ry + 1) {
-                    int gy = by + ry;
-                    int srcRow = gy * doc.width;
-                    int dstRow = ry * bw;
-                    for (int rx = 0; rx < bw; rx = rx + 1) {
-                        int mv = docMask[srcRow + bx + rx] & 255;
-                        // OpenAI /images/edits 约定：alpha=0 为可重绘区域，alpha=255 为保留区域
-                        int outAlpha = 255 - mv;
-                        mOut[dstRow + rx] = (outAlpha << 24) | 0x00FFFFFF;
+            nint scaledMask = 0;
+            try {
+                if (!cropMask.IsEmpty && !letterboxMask.IsEmpty) {
+                    Span<byte> docMask = new Span<byte>(doc.selectionMask, doc.width * doc.height);
+                    Span<int> mOut = new Span<int>(cropMask.Pixels, bw * bh);
+                    for (int ry = 0; ry < bh; ry = ry + 1) {
+                        int gy = by + ry;
+                        int srcRow = gy * doc.width;
+                        int dstRow = ry * bw;
+                        for (int rx = 0; rx < bw; rx = rx + 1) {
+                            int mv = docMask[srcRow + bx + rx] & 255;
+                            // OpenAI /images/edits 约定：alpha=0 为可重绘区域，alpha=255 为保留区域
+                            int outAlpha = 255 - mv;
+                            mOut[dstRow + rx] = (outAlpha << 24) | 0x00FFFFFF;
+                        }
                     }
-                }
-                // 信箱黑边区域 alpha=255（锁定保留），仅让模型重绘选区内部
-                letterboxMask.Clear(unchecked((int)0xFFFFFFFF));
-                nint scaledMask = NativeMemory.Alloc(fitW * fitH * 4);
-                if (scaledMask != 0) {
-                    if (bw == fitW && bh == fitH) {
-                        NativeMemory.Copy(scaledMask, cropMask.Pixels, fitW * fitH * 4);
-                    } else {
-                        PsNativeKernel.ResizeBilinear(scaledMask, fitW, fitH, cropMask.Pixels, bw, bh);
+                    // 信箱黑边区域 alpha=255（锁定保留），仅让模型重绘选区内部
+                    letterboxMask.Clear(unchecked((int)0xFFFFFFFF));
+                    scaledMask = NativeMemory.Alloc(fitW * fitH * 4);
+                    if (scaledMask != 0) {
+                        if (bw == fitW && bh == fitH) {
+                            NativeMemory.Copy(scaledMask, cropMask.Pixels, fitW * fitH * 4);
+                        } else {
+                            PsNativeKernel.ResizeBilinear(scaledMask, fitW, fitH, cropMask.Pixels, bw, bh);
+                        }
+                        NativeMemory.Copy2D(
+                            letterboxMask.Pixels + (nint)((fitY * apiW + fitX) * 4), apiW * 4,
+                            scaledMask, fitW * 4,
+                            fitW * 4, fitH);
+                        NativeMemory.Free(scaledMask);
+                        scaledMask = 0;
                     }
-                    NativeMemory.Copy2D(
-                        letterboxMask.Pixels + (nint)((fitY * apiW + fitX) * 4), apiW * 4,
-                        scaledMask, fitW * 4,
-                        fitW * 4, fitH);
-                    NativeMemory.Free(scaledMask);
+                    p.maskPng = PsNativeKernel.EncodePngToBytes(letterboxMask.Pixels, apiW, apiH);
                 }
-                p.maskPng = PsNativeKernel.EncodePngToBytes(letterboxMask.Pixels, apiW, apiH);
+            } finally {
+                if (scaledMask != 0) { NativeMemory.Free(scaledMask); }
+                letterboxMask.Dispose();
+                cropMask.Dispose();
             }
-            letterboxMask.Dispose();
-            cropMask.Dispose();
         }
         return p;
     }
@@ -494,6 +506,7 @@ public class PsImageGenService {
             }
             if (cancelToken != null) { cancelToken.DetachClient(); }
             http.Close();
+            http = null;
 
             if (cancelToken != null && cancelToken.IsCancelled()) {
                 res.cancelled = true;
@@ -572,10 +585,7 @@ public class PsImageGenService {
             res.ok = true;
             return res;
         } catch (Exception ex) {
-            if (cancelToken != null) { cancelToken.DetachClient(); }
-            if (http != null) {
-                try { http.Close(); } catch (Exception cex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + cex.Message); }
-            }
+            res.Dispose();
             if (cancelToken != null && cancelToken.IsCancelled()) {
                 res.cancelled = true;
                 res.errorText = "已取消生成";
@@ -583,6 +593,11 @@ public class PsImageGenService {
             }
             res.errorText = "请求图像生成服务失败: " + ex.Message;
             return res;
+        } finally {
+            if (cancelToken != null) { cancelToken.DetachClient(); }
+            if (http != null) {
+                try { http.Close(); } catch (Exception cex) { Console.ErrorWriteLine("[ZanPS] non-fatal: " + cex.Message); }
+            }
         }
     }
 
@@ -708,16 +723,15 @@ public class PsImageGenService {
         try {
             string path = ep.Path() == "" ? "/" : ep.Path();
             HttpResponse resp = await dl.SendBytesAsync("GET", path, "");
-            if (cancelToken != null) { cancelToken.DetachClient(); }
-            dl.Close();
-            if (resp.statusCode < 200 || resp.statusCode >= 300 || resp.bodyBytes == null) {
+            if (resp == null || resp.statusCode < 200 || resp.statusCode >= 300 || resp.bodyBytes == null) {
                 return null;
             }
             return ImageBuffer.FromBytes(resp.bodyBytes);
         } catch (Exception ex) {
-            if (cancelToken != null) { cancelToken.DetachClient(); }
-            dl.Close();
             return null;
+        } finally {
+            if (cancelToken != null) { cancelToken.DetachClient(); }
+            try { dl.Close(); } catch (Exception) { }
         }
     }
 

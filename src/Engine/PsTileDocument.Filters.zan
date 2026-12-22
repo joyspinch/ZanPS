@@ -397,29 +397,33 @@ public partial class PsTileDocument {
 
         nint lutPtr = NativeMemory.Alloc(needFloats * 4);
         if (lutPtr == 0) { return false; }
-        Span<float> lutSpan = new Span<float>(lutPtr, needFloats);
-        for (int i = 0; i < needFloats; i = i + 1) {
-            lutSpan[i] = (float)vals[i];
-        }
+        nint flat = 0;
+        try {
+            Span<float> lutSpan = new Span<float>(lutPtr, needFloats);
+            for (int i = 0; i < needFloats; i = i + 1) {
+                lutSpan[i] = (float)vals[i];
+            }
 
-        int total = this.width * this.height;
-        nint flat = NativeMemory.Alloc(total * 4);
-        if (flat == 0) {
-            NativeMemory.Free(lutPtr);
+            int total = this.width * this.height;
+            flat = NativeMemory.Alloc(total * 4);
+            if (flat == 0) {
+                return false;
+            }
+            this.MaterializeLayer(layer, flat);
+            nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
+            int rc = PsNativeKernel.ApplyLut3d(flat, total, lutPtr, lutSize, intensityPct, maskPtr);
+            if (rc == 0) {
+                this.CommitLayerFromBuffer(layer, flat);
+                NativeMemory.Free(flat);
+                flat = 0;
+                this.CommitHistory("3D LUT 电影调色 (.cube)", false);
+                return true;
+            }
             return false;
+        } finally {
+            if (flat != 0) { NativeMemory.Free(flat); }
+            if (lutPtr != 0) { NativeMemory.Free(lutPtr); }
         }
-        this.MaterializeLayer(layer, flat);
-        nint maskPtr = (this.hasSelection && this.selectionMask != 0) ? this.selectionMask : 0;
-        int rc = PsNativeKernel.ApplyLut3d(flat, total, lutPtr, lutSize, intensityPct, maskPtr);
-        NativeMemory.Free(lutPtr);
-        if (rc == 0) {
-            this.CommitLayerFromBuffer(layer, flat);
-            NativeMemory.Free(flat);
-            this.CommitHistory("3D LUT 电影调色 (.cube)", false);
-            return true;
-        }
-        NativeMemory.Free(flat);
-        return false;
     }
 
     public bool ApplyLut3dPresetActiveLayer(string presetName, int intensityPct) {

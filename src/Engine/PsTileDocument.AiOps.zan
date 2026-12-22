@@ -102,13 +102,7 @@ public partial class PsTileDocument {
         int roiPix = dstW * dstH;
         nint scaled = NativeMemory.Alloc(roiPix * 4);
         if (scaled == 0) { return false; }
-        if (srcW == dstW && srcH == dstH) {
-            NativeMemory.Copy(scaled, srcArgb, roiPix * 4);
-        } else {
-            PsNativeKernel.ResizeBilinear(scaled, dstW, dstH, srcArgb, srcW, srcH);
-        }
 
-        // 采样周围上下文背景 ROI，并稍微扩大采样框（最多 16px）以便 Reinhard 统计边界色彩
         int margin = Math.Min(16, Math.Max(4, featherPx + 4));
         int rx0 = Math.Max(0, x0 - margin);
         int ry0 = Math.Max(0, y0 - margin);
@@ -117,94 +111,115 @@ public partial class PsTileDocument {
         int rw = rx1 - rx0;
         int rh = ry1 - ry0;
         int fullBytes = this.width * this.height * 4;
-        nint compFull = NativeMemory.Alloc(fullBytes);
-        nint bgRoi = NativeMemory.Alloc(rw * rh * 4);
-        nint srcRoi = NativeMemory.Alloc(rw * rh * 4);
-        nint maskRoi = NativeMemory.Alloc(rw * rh);
-        nint fMaskRoi = NativeMemory.Alloc(rw * rh);
+        nint compFull = 0;
+        nint bgRoi = 0;
+        nint srcRoi = 0;
+        nint maskRoi = 0;
+        nint fMaskRoi = 0;
+        try {
+            if (srcW == dstW && srcH == dstH) {
+                NativeMemory.Copy(scaled, srcArgb, roiPix * 4);
+            } else {
+                PsNativeKernel.ResizeBilinear(scaled, dstW, dstH, srcArgb, srcW, srcH);
+            }
 
-        if (compFull == 0 || bgRoi == 0 || srcRoi == 0 || maskRoi == 0 || fMaskRoi == 0) {
-            NativeMemory.Free(scaled);
-            if (compFull != 0) { NativeMemory.Free(compFull); }
+            compFull = NativeMemory.Alloc(fullBytes);
+            bgRoi = NativeMemory.Alloc(rw * rh * 4);
+            srcRoi = NativeMemory.Alloc(rw * rh * 4);
+            maskRoi = NativeMemory.Alloc(rw * rh);
+            fMaskRoi = NativeMemory.Alloc(rw * rh);
+
+            if (compFull == 0 || bgRoi == 0 || srcRoi == 0 || maskRoi == 0 || fMaskRoi == 0) {
+                NativeMemory.Free(scaled);
+                scaled = 0;
+                if (compFull != 0) { NativeMemory.Free(compFull); compFull = 0; }
+                if (bgRoi != 0) { NativeMemory.Free(bgRoi); bgRoi = 0; }
+                if (srcRoi != 0) { NativeMemory.Free(srcRoi); srcRoi = 0; }
+                if (maskRoi != 0) { NativeMemory.Free(maskRoi); maskRoi = 0; }
+                if (fMaskRoi != 0) { NativeMemory.Free(fMaskRoi); fMaskRoi = 0; }
+                return this.PasteGeneratedRegionAsNewLayer(layerName, historyAction, srcArgb, srcW, srcH, boxX, boxY, boxW, boxH, useSelectionMask, isAi, replacement);
+            }
+
+            if (replacement != null) { this.CompositeExcludingActiveLayer(compFull); }
+            else { this.CompositeToBuffer(compFull); }
+            NativeMemory.Copy2D(bgRoi, rw * 4, compFull + (nint)((ry0 * this.width + rx0) * 4), this.width * 4, rw * 4, rh);
+            NativeMemory.Copy(srcRoi, bgRoi, rw * rh * 4);
+            NativeMemory.Fill(maskRoi, (byte)0, rw * rh);
+
+            int ox = x0 - rx0;
+            int oy = y0 - ry0;
+            NativeMemory.Copy2D(srcRoi + (nint)((oy * rw + ox) * 4), rw * 4, scaled, dstW * 4, dstW * 4, dstH);
+
+            bool applyMask = useSelectionMask && this.hasSelection && this.selectionMask != 0;
+            if (applyMask) {
+                NativeMemory.Copy2D(maskRoi + (nint)(oy * rw + ox), rw,
+                    this.selectionMask + (nint)(y0 * this.width + x0), this.width, dstW, dstH);
+            } else {
+                Span<byte> ms = new Span<byte>(maskRoi, rw * rh);
+                for (int ry = 0; ry < dstH; ry = ry + 1) {
+                    int row = (oy + ry) * rw + ox;
+                    for (int rx = 0; rx < dstW; rx = rx + 1) {
+                        ms[row + rx] = (byte)255;
+                    }
+                }
+            }
+
+            int fPx = Math.Max(0, Math.Min(32, featherPx));
+            NativeMemory.Copy(fMaskRoi, maskRoi, rw * rh);
+            if (fPx > 0) {
+                PsNativeKernel.FeatherMask(fMaskRoi, rw, rh, fPx);
+            }
+            // 在 bgRoi 上执行边界 Reinhard 色彩/方差统计匹配（feather=0 避免与下方非破坏性图层羽化掩码双重衰减）
+            PsNativeKernel.SeamlessBlend(bgRoi, srcRoi, rw, rh, maskRoi, 0, 75);
+
+            NativeMemory.Fill(compFull, 0, fullBytes);
+            Span<int> blendedSpan = new Span<int>(bgRoi, rw * rh);
+            Span<byte> fSpan = new Span<byte>(fMaskRoi, rw * rh);
+            Span<int> outFullSpan = new Span<int>(compFull, this.width * this.height);
+            for (int ry = 0; ry < rh; ry = ry + 1) {
+                int gy = ry0 + ry;
+                int outRow = gy * this.width;
+                int roiRow = ry * rw;
+                for (int rx = 0; rx < rw; rx = rx + 1) {
+                    int a = fSpan[roiRow + rx] & 255;
+                    if (a <= 0) { continue; }
+                    int px = blendedSpan[roiRow + rx];
+                    int ba = (px >> 24) & 255;
+                    int finalA = (ba * a + 127) / 255;
+                    if (finalA <= 0) { continue; }
+                    outFullSpan[outRow + rx0 + rx] = (finalA << 24) | (px & 0x00FFFFFF);
+                }
+            }
+
+            NativeMemory.Free(scaled); scaled = 0;
+            NativeMemory.Free(bgRoi); bgRoi = 0;
+            NativeMemory.Free(srcRoi); srcRoi = 0;
+            NativeMemory.Free(maskRoi); maskRoi = 0;
+            NativeMemory.Free(fMaskRoi); fMaskRoi = 0;
+
+            if (replacement == null) { this.AddLayer(layerName); }
+            PsTileLayer created = this.ActiveLayer();
+            if (created != null) {
+                created.name = layerName;
+                this.CommitLayerFromBuffer(created, compFull);
+            }
+            NativeMemory.Free(compFull); compFull = 0;
+
+            if (replacement == null && this.historyIndex >= 0 && this.historyIndex < this.history.Count) {
+                this.history[this.historyIndex].Dispose();
+                this.history.RemoveAt(this.historyIndex);
+                this.historyIndex = this.history.Count - 1;
+            }
+            this.CommitHistory(historyAction, isAi);
+            return true;
+        } finally {
+            if (scaled != 0) { NativeMemory.Free(scaled); }
             if (bgRoi != 0) { NativeMemory.Free(bgRoi); }
             if (srcRoi != 0) { NativeMemory.Free(srcRoi); }
             if (maskRoi != 0) { NativeMemory.Free(maskRoi); }
             if (fMaskRoi != 0) { NativeMemory.Free(fMaskRoi); }
-            return this.PasteGeneratedRegionAsNewLayer(layerName, historyAction, srcArgb, srcW, srcH, boxX, boxY, boxW, boxH, useSelectionMask, isAi, replacement);
+            if (compFull != 0) { NativeMemory.Free(compFull); }
         }
-
-        if (replacement != null) { this.CompositeExcludingActiveLayer(compFull); }
-        else { this.CompositeToBuffer(compFull); }
-        NativeMemory.Copy2D(bgRoi, rw * 4, compFull + (nint)((ry0 * this.width + rx0) * 4), this.width * 4, rw * 4, rh);
-        NativeMemory.Copy(srcRoi, bgRoi, rw * rh * 4);
-        NativeMemory.Fill(maskRoi, (byte)0, rw * rh);
-
-        int ox = x0 - rx0;
-        int oy = y0 - ry0;
-        NativeMemory.Copy2D(srcRoi + (nint)((oy * rw + ox) * 4), rw * 4, scaled, dstW * 4, dstW * 4, dstH);
-
-        bool applyMask = useSelectionMask && this.hasSelection && this.selectionMask != 0;
-        if (applyMask) {
-            NativeMemory.Copy2D(maskRoi + (nint)(oy * rw + ox), rw,
-                this.selectionMask + (nint)(y0 * this.width + x0), this.width, dstW, dstH);
-        } else {
-            Span<byte> ms = new Span<byte>(maskRoi, rw * rh);
-            for (int ry = 0; ry < dstH; ry = ry + 1) {
-                int row = (oy + ry) * rw + ox;
-                for (int rx = 0; rx < dstW; rx = rx + 1) {
-                    ms[row + rx] = (byte)255;
-                }
-            }
-        }
-
-        int fPx = Math.Max(0, Math.Min(32, featherPx));
-        NativeMemory.Copy(fMaskRoi, maskRoi, rw * rh);
-        if (fPx > 0) {
-            PsNativeKernel.FeatherMask(fMaskRoi, rw, rh, fPx);
-        }
-        // 在 bgRoi 上执行边界 Reinhard 色彩/方差统计匹配（feather=0 避免与下方非破坏性图层羽化掩码双重衰减）
-        PsNativeKernel.SeamlessBlend(bgRoi, srcRoi, rw, rh, maskRoi, 0, 75);
-
-        NativeMemory.Fill(compFull, 0, fullBytes);
-        Span<int> blendedSpan = new Span<int>(bgRoi, rw * rh);
-        Span<byte> fSpan = new Span<byte>(fMaskRoi, rw * rh);
-        Span<int> outFullSpan = new Span<int>(compFull, this.width * this.height);
-        for (int ry = 0; ry < rh; ry = ry + 1) {
-            int gy = ry0 + ry;
-            int outRow = gy * this.width;
-            int roiRow = ry * rw;
-            for (int rx = 0; rx < rw; rx = rx + 1) {
-                int a = fSpan[roiRow + rx] & 255;
-                if (a <= 0) { continue; }
-                int px = blendedSpan[roiRow + rx];
-                int ba = (px >> 24) & 255;
-                int finalA = (ba * a + 127) / 255;
-                if (finalA <= 0) { continue; }
-                outFullSpan[outRow + rx0 + rx] = (finalA << 24) | (px & 0x00FFFFFF);
-            }
-        }
-
-        NativeMemory.Free(scaled);
-        NativeMemory.Free(bgRoi);
-        NativeMemory.Free(srcRoi);
-        NativeMemory.Free(maskRoi);
-        NativeMemory.Free(fMaskRoi);
-
-        if (replacement == null) { this.AddLayer(layerName); }
-        PsTileLayer created = this.ActiveLayer();
-        if (created != null) {
-            created.name = layerName;
-            this.CommitLayerFromBuffer(created, compFull);
-        }
-        NativeMemory.Free(compFull);
-
-        if (replacement == null && this.historyIndex >= 0 && this.historyIndex < this.history.Count) {
-            this.history[this.historyIndex].Dispose();
-            this.history.RemoveAt(this.historyIndex);
-            this.historyIndex = this.history.Count - 1;
-        }
-        this.CommitHistory(historyAction, isAi);
-        return true;
     }
 
     // 32-bit 线性光 + TPDF 抖动防色带色阶/曝光调整（参数为 x100 定点数，直接作用于当前可写像素图层）。

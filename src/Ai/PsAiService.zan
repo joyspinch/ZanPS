@@ -96,22 +96,28 @@ public partial class PsAiService {
         aiCfg.totalTimeoutMs = 90000;
         AiClient client = new AiClient(aiCfg);
         PsAiPlanner planner = new PsAiPlanner();
-        ToolRegistry reg = planner.BuildRegistry();
-        ToolAgent agent = new ToolAgent(client, reg);
+        List<AiMessage> outMsgs = null;
+        string lastErr = "";
+        try {
+            ToolRegistry reg = planner.BuildRegistry();
+            ToolAgent agent = new ToolAgent(client, reg);
 
-        List<AiMessage> msgs = null;
-        if (conv != null) {
-            msgs = conv.BuildMessages(systemPrompt, userPrompt);
-        } else {
-            msgs = new List<AiMessage>();
-            if (systemPrompt != null && systemPrompt != "") {
-                msgs.Add(AiMessage.System(systemPrompt));
+            List<AiMessage> msgs = null;
+            if (conv != null) {
+                msgs = conv.BuildMessages(systemPrompt, userPrompt);
+            } else {
+                msgs = new List<AiMessage>();
+                if (systemPrompt != null && systemPrompt != "") {
+                    msgs.Add(AiMessage.System(systemPrompt));
+                }
+                msgs.Add(AiMessage.User(userPrompt));
             }
-            msgs.Add(AiMessage.User(userPrompt));
-        }
 
-        List<AiMessage> outMsgs = await agent.Run(msgs);
-        client.Close();
+            outMsgs = await agent.Run(msgs);
+            lastErr = agent.lastError != "" ? agent.lastError : client.LastError();
+        } finally {
+            client.Close();
+        }
 
         if (cancelToken != null && cancelToken.IsCancelled()) {
             res.cancelled = true;
@@ -121,7 +127,7 @@ public partial class PsAiService {
 
         if (outMsgs == null) {
             res.ok = false;
-            res.errorText = agent.lastError != "" ? agent.lastError : client.LastError();
+            res.errorText = lastErr;
             return res;
         }
 
@@ -213,21 +219,20 @@ public partial class PsAiService {
         HttpClient http = ep.Tls()
             ? HttpClient.CreateHttps(ep.Host(), ep.Port())
             : new HttpClient(ep.Host(), ep.Port());
-        ExternalCallPolicy policy = ExternalCallPolicy.Default()
-            .ConnectTimeout(8000)
-            .ReadTimeout(15000)
-            .TotalTimeout(20000)
-            .Redirects(0)
-            .RetryNetwork(false);
-        if (ep.Local()) { policy.AllowLocalHttp(); }
-        http.SetCallPolicy(policy);
-        http.SetHeader("Content-Type", "application/json");
-        http.SetHeader("Accept", "application/json");
-
-        string reqPath = ep.Path() + "/auth/login";
         try {
+            ExternalCallPolicy policy = ExternalCallPolicy.Default()
+                .ConnectTimeout(8000)
+                .ReadTimeout(15000)
+                .TotalTimeout(20000)
+                .Redirects(0)
+                .RetryNetwork(false);
+            if (ep.Local()) { policy.AllowLocalHttp(); }
+            http.SetCallPolicy(policy);
+            http.SetHeader("Content-Type", "application/json");
+            http.SetHeader("Accept", "application/json");
+
+            string reqPath = ep.Path() + "/auth/login";
             HttpResponse resp = await http.SendAsync("POST", reqPath, payload);
-            http.Close();
             if (resp.statusCode < 200 || resp.statusCode >= 300) {
                 res.errorText = "登录失败 (HTTP " + Convert.ToString(resp.statusCode) + ")";
                 return res;
@@ -251,9 +256,10 @@ public partial class PsAiService {
             res.imageModel = ReadJsonStr(root, "image_model", "");
             return res;
         } catch (Exception ex) {
-            http.Close();
             res.errorText = "连接官方认证服务失败: " + ex.Message;
             return res;
+        } finally {
+            http.Close();
         }
     }
 
@@ -263,9 +269,14 @@ public partial class PsAiService {
         aiCfg.readTimeoutMs = 15000;
         aiCfg.totalTimeoutMs = 18000;
         AiClient client = new AiClient(aiCfg);
-        string reply = await client.Complete("You are a connection probe.", "Reply with OK.");
-        string err = client.LastError();
-        client.Close();
+        string reply = null;
+        string err = "";
+        try {
+            reply = await client.Complete("You are a connection probe.", "Reply with OK.");
+            err = client.LastError();
+        } finally {
+            client.Close();
+        }
         if (reply == null) {
             return "ERR:" + (err != "" ? err : "连接失败");
         }

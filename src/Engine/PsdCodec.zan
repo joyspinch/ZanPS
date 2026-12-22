@@ -148,28 +148,30 @@ public class PsdCodec {
     static string DecodeUtf16BE(byte[] data, int off, int charCount) {
         if (charCount <= 0 || off + charCount * 2 > data.Length) { return ""; }
         ByteBuffer bb = ByteBuffer.Alloc(charCount * 3 + 4);
-        for (int i = 0; i < charCount; i = i + 1) {
-            int code = ((data[off + i * 2] & 255) << 8) | (data[off + i * 2 + 1] & 255);
-            if (code == 0) { break; }
-            if (code < 0x80) {
-                PsdCodec.WriteU8(bb, code);
-            } else if (code < 0x800) {
-                PsdCodec.WriteU8(bb, 0xC0 | (code >> 6));
-                PsdCodec.WriteU8(bb, 0x80 | (code & 0x3F));
-            } else {
-                PsdCodec.WriteU8(bb, 0xE0 | (code >> 12));
-                PsdCodec.WriteU8(bb, 0x80 | ((code >> 6) & 0x3F));
-                PsdCodec.WriteU8(bb, 0x80 | (code & 0x3F));
+        try {
+            for (int i = 0; i < charCount; i = i + 1) {
+                int code = ((data[off + i * 2] & 255) << 8) | (data[off + i * 2 + 1] & 255);
+                if (code == 0) { break; }
+                if (code < 0x80) {
+                    PsdCodec.WriteU8(bb, code);
+                } else if (code < 0x800) {
+                    PsdCodec.WriteU8(bb, 0xC0 | (code >> 6));
+                    PsdCodec.WriteU8(bb, 0x80 | (code & 0x3F));
+                } else {
+                    PsdCodec.WriteU8(bb, 0xE0 | (code >> 12));
+                    PsdCodec.WriteU8(bb, 0x80 | ((code >> 6) & 0x3F));
+                    PsdCodec.WriteU8(bb, 0x80 | (code & 0x3F));
+                }
             }
-        }
-        if (bb.length == 0) {
+            if (bb.length == 0) {
+                return "";
+            }
+            byte[] utf8 = new byte[bb.length];
+            NativeMemory.Copy((nint)utf8, bb.data, bb.length);
+            return Encoding.UTF8.GetString(utf8);
+        } finally {
             bb.Free();
-            return "";
         }
-        byte[] utf8 = new byte[bb.length];
-        NativeMemory.Copy((nint)utf8, bb.data, bb.length);
-        bb.Free();
-        return Encoding.UTF8.GetString(utf8);
     }
 
     static List<int> Utf8ToUtf16Units(byte[] utf8) {
@@ -213,35 +215,37 @@ public class PsdCodec {
         ByteBuffer rleBody = ByteBuffer.Alloc(w * h);
         nint rowCountsPtr = NativeMemory.Alloc(h * 2);
         nint rowTmp = NativeMemory.Alloc(rowCap);
-        bool rleOk = rleBody.data != 0 && rowCountsPtr != 0 && rowTmp != 0;
+        try {
+            bool rleOk = rleBody.data != 0 && rowCountsPtr != 0 && rowTmp != 0;
 
-        if (rleOk) {
-            Span<byte> countsSpan = new Span<byte>(rowCountsPtr, h * 2);
-            for (int y = 0; y < h; y = y + 1) {
-                nint rowSrc = planePtr + (nint)(y * w);
-                int clen = PsNativeKernel.PackBitsEncode(rowSrc, w, rowTmp, rowCap);
-                if (clen <= 0 || clen > 65535) {
-                    rleOk = false;
-                    break;
+            if (rleOk) {
+                Span<byte> countsSpan = new Span<byte>(rowCountsPtr, h * 2);
+                for (int y = 0; y < h; y = y + 1) {
+                    nint rowSrc = planePtr + (nint)(y * w);
+                    int clen = PsNativeKernel.PackBitsEncode(rowSrc, w, rowTmp, rowCap);
+                    if (clen <= 0 || clen > 65535) {
+                        rleOk = false;
+                        break;
+                    }
+                    countsSpan[y * 2] = (byte)((clen >> 8) & 255);
+                    countsSpan[y * 2 + 1] = (byte)(clen & 255);
+                    PsdCodec.WriteBytesRaw(rleBody, rowTmp, clen);
                 }
-                countsSpan[y * 2] = (byte)((clen >> 8) & 255);
-                countsSpan[y * 2 + 1] = (byte)(clen & 255);
-                PsdCodec.WriteBytesRaw(rleBody, rowTmp, clen);
             }
-        }
 
-        if (rleOk && (2 + h * 2 + rleBody.length) < (2 + w * h)) {
-            PsdCodec.WriteU16BE(bb, 1);
-            PsdCodec.WriteBytesRaw(bb, rowCountsPtr, h * 2);
-            PsdCodec.WriteBytesRaw(bb, rleBody.data, rleBody.length);
-        } else {
-            PsdCodec.WriteU16BE(bb, 0);
-            PsdCodec.WriteBytesRaw(bb, planePtr, w * h);
+            if (rleOk && (2 + h * 2 + rleBody.length) < (2 + w * h)) {
+                PsdCodec.WriteU16BE(bb, 1);
+                PsdCodec.WriteBytesRaw(bb, rowCountsPtr, h * 2);
+                PsdCodec.WriteBytesRaw(bb, rleBody.data, rleBody.length);
+            } else {
+                PsdCodec.WriteU16BE(bb, 0);
+                PsdCodec.WriteBytesRaw(bb, planePtr, w * h);
+            }
+        } finally {
+            if (rowTmp != 0) { NativeMemory.Free(rowTmp); }
+            if (rowCountsPtr != 0) { NativeMemory.Free(rowCountsPtr); }
+            rleBody.Free();
         }
-
-        if (rowTmp != 0) { NativeMemory.Free(rowTmp); }
-        if (rowCountsPtr != 0) { NativeMemory.Free(rowCountsPtr); }
-        rleBody.Free();
     }
 
     static bool DecodeChannelPlane(byte[] data, int off, int len, int w, int h, nint dstPlane) {
@@ -304,7 +308,10 @@ public class PsdCodec {
         if (nLayers <= 0) { return false; }
 
         ByteBuffer bb = ByteBuffer.Alloc(65536);
-
+        nint fullFlat = 0;
+        List<nint> layerBufs = new List<nint>();
+        byte[] outBytes = null;
+        try {
         // 1. File Header (26 bytes)
         PsdCodec.WriteAscii(bb, "8BPS");
         PsdCodec.WriteU16BE(bb, 1); // version 1
@@ -328,9 +335,8 @@ public class PsdCodec {
         PsdCodec.WriteI32BE(bb, 0);
         PsdCodec.WriteU16BE(bb, nLayers);
 
-        nint fullFlat = NativeMemory.Alloc(w * h * 4);
+        fullFlat = NativeMemory.Alloc(w * h * 4);
         if (fullFlat == 0) {
-            bb.Free();
             return false;
         }
 
@@ -340,7 +346,6 @@ public class PsdCodec {
         List<int> lBot = new List<int>();
         List<int> lRight = new List<int>();
         List<List<int>> chLenPatchPos = new List<List<int>>();
-        List<nint> layerBufs = new List<nint>();
         List<PsTileLayer> orderedLayers = new List<PsTileLayer>();
         List<bool> hasMaskList = new List<bool>();
 
@@ -507,20 +512,24 @@ public class PsdCodec {
                 nint pR = NativeMemory.Alloc(pixCnt);
                 nint pG = NativeMemory.Alloc(pixCnt);
                 nint pB = NativeMemory.Alloc(pixCnt);
-                PsNativeKernel.ArgbToPlanes(cropBuf, pixCnt, pR, pG, pB, pA);
+                try {
+                    if (pA == 0 || pR == 0 || pG == 0 || pB == 0) { return false; }
+                    PsNativeKernel.ArgbToPlanes(cropBuf, pixCnt, pR, pG, pB, pA);
 
-                nint[] planes = new nint[] { pA, pR, pG, pB };
-                for (int c = 0; c < 4; c = c + 1) {
-                    int cStart = bb.length;
-                    PsdCodec.WriteChannelPlaneRleOrRaw(bb, planes[c], lw, lh);
-                    PsdCodec.PatchI32BE(bb, patchList[c], bb.length - cStart);
+                    nint[] planes = new nint[] { pA, pR, pG, pB };
+                    for (int c = 0; c < 4; c = c + 1) {
+                        int cStart = bb.length;
+                        PsdCodec.WriteChannelPlaneRleOrRaw(bb, planes[c], lw, lh);
+                        PsdCodec.PatchI32BE(bb, patchList[c], bb.length - cStart);
+                    }
+                } finally {
+                    if (pA != 0) { NativeMemory.Free(pA); }
+                    if (pR != 0) { NativeMemory.Free(pR); }
+                    if (pG != 0) { NativeMemory.Free(pG); }
+                    if (pB != 0) { NativeMemory.Free(pB); }
+                    NativeMemory.Free(cropBuf);
+                    layerBufs[idx] = 0;
                 }
-
-                NativeMemory.Free(pA);
-                NativeMemory.Free(pR);
-                NativeMemory.Free(pG);
-                NativeMemory.Free(pB);
-                NativeMemory.Free(cropBuf);
             }
 
             if (hasMaskList[idx] && patchList.Count >= 5) {
@@ -548,56 +557,68 @@ public class PsdCodec {
         nint cG = NativeMemory.Alloc(docPix);
         nint cB = NativeMemory.Alloc(docPix);
         nint cA = NativeMemory.Alloc(docPix);
-        PsNativeKernel.ArgbToPlanes(fullFlat, docPix, cR, cG, cB, cA);
-        NativeMemory.Free(fullFlat);
-
-        int rowCapAll = w * 2 + 16;
-        nint rowTmpAll = NativeMemory.Alloc(rowCapAll);
-        nint rowCountsAll = NativeMemory.Alloc(4 * h * 2);
+        nint rowTmpAll = 0;
+        nint rowCountsAll = 0;
         ByteBuffer mergedRle = ByteBuffer.Alloc(docPix * 2);
-        bool mergedRleOk = rowTmpAll != 0 && rowCountsAll != 0 && mergedRle.data != 0;
+        try {
+            if (cR == 0 || cG == 0 || cB == 0 || cA == 0) { return false; }
+            PsNativeKernel.ArgbToPlanes(fullFlat, docPix, cR, cG, cB, cA);
+            NativeMemory.Free(fullFlat);
+            fullFlat = 0;
 
-        if (mergedRleOk) {
-            nint[] cPlanes = new nint[] { cR, cG, cB, cA };
-            Span<byte> countsView = new Span<byte>(rowCountsAll, 4 * h * 2);
-            for (int ch = 0; ch < 4 && mergedRleOk; ch = ch + 1) {
-                for (int y = 0; y < h; y = y + 1) {
-                    int clen = PsNativeKernel.PackBitsEncode(cPlanes[ch] + (nint)(y * w), w, rowTmpAll, rowCapAll);
-                    if (clen <= 0 || clen > 65535) {
-                        mergedRleOk = false;
-                        break;
+            int rowCapAll = w * 2 + 16;
+            rowTmpAll = NativeMemory.Alloc(rowCapAll);
+            rowCountsAll = NativeMemory.Alloc(4 * h * 2);
+            bool mergedRleOk = rowTmpAll != 0 && rowCountsAll != 0 && mergedRle.data != 0;
+
+            if (mergedRleOk) {
+                nint[] cPlanes = new nint[] { cR, cG, cB, cA };
+                Span<byte> countsView = new Span<byte>(rowCountsAll, 4 * h * 2);
+                for (int ch = 0; ch < 4 && mergedRleOk; ch = ch + 1) {
+                    for (int y = 0; y < h; y = y + 1) {
+                        int clen = PsNativeKernel.PackBitsEncode(cPlanes[ch] + (nint)(y * w), w, rowTmpAll, rowCapAll);
+                        if (clen <= 0 || clen > 65535) {
+                            mergedRleOk = false;
+                            break;
+                        }
+                        int rIdx = (ch * h + y) * 2;
+                        countsView[rIdx] = (byte)((clen >> 8) & 255);
+                        countsView[rIdx + 1] = (byte)(clen & 255);
+                        PsdCodec.WriteBytesRaw(mergedRle, rowTmpAll, clen);
                     }
-                    int rIdx = (ch * h + y) * 2;
-                    countsView[rIdx] = (byte)((clen >> 8) & 255);
-                    countsView[rIdx + 1] = (byte)(clen & 255);
-                    PsdCodec.WriteBytesRaw(mergedRle, rowTmpAll, clen);
                 }
             }
+
+            if (mergedRleOk) {
+                PsdCodec.WriteU16BE(bb, 1);
+                PsdCodec.WriteBytesRaw(bb, rowCountsAll, 4 * h * 2);
+                PsdCodec.WriteBytesRaw(bb, mergedRle.data, mergedRle.length);
+            } else {
+                PsdCodec.WriteU16BE(bb, 0);
+                PsdCodec.WriteBytesRaw(bb, cR, docPix);
+                PsdCodec.WriteBytesRaw(bb, cG, docPix);
+                PsdCodec.WriteBytesRaw(bb, cB, docPix);
+                PsdCodec.WriteBytesRaw(bb, cA, docPix);
+            }
+        } finally {
+            mergedRle.Free();
+            if (rowTmpAll != 0) { NativeMemory.Free(rowTmpAll); }
+            if (rowCountsAll != 0) { NativeMemory.Free(rowCountsAll); }
+            if (cR != 0) { NativeMemory.Free(cR); }
+            if (cG != 0) { NativeMemory.Free(cG); }
+            if (cB != 0) { NativeMemory.Free(cB); }
+            if (cA != 0) { NativeMemory.Free(cA); }
         }
 
-        if (mergedRleOk) {
-            PsdCodec.WriteU16BE(bb, 1);
-            PsdCodec.WriteBytesRaw(bb, rowCountsAll, 4 * h * 2);
-            PsdCodec.WriteBytesRaw(bb, mergedRle.data, mergedRle.length);
-        } else {
-            PsdCodec.WriteU16BE(bb, 0);
-            PsdCodec.WriteBytesRaw(bb, cR, docPix);
-            PsdCodec.WriteBytesRaw(bb, cG, docPix);
-            PsdCodec.WriteBytesRaw(bb, cB, docPix);
-            PsdCodec.WriteBytesRaw(bb, cA, docPix);
-        }
-
-        mergedRle.Free();
-        if (rowTmpAll != 0) { NativeMemory.Free(rowTmpAll); }
-        if (rowCountsAll != 0) { NativeMemory.Free(rowCountsAll); }
-        NativeMemory.Free(cR);
-        NativeMemory.Free(cG);
-        NativeMemory.Free(cB);
-        NativeMemory.Free(cA);
-
-        byte[] outBytes = new byte[bb.length];
+        outBytes = new byte[bb.length];
         NativeMemory.Copy((nint)outBytes, bb.data, bb.length);
-        bb.Free();
+        } finally {
+            for (int k = 0; k < layerBufs.Count; k = k + 1) {
+                if (layerBufs[k] != 0) { NativeMemory.Free(layerBufs[k]); }
+            }
+            if (fullFlat != 0) { NativeMemory.Free(fullFlat); }
+            bb.Free();
+        }
         return PsProjectFile.Write(path, outBytes);
     }
 
@@ -614,103 +635,104 @@ public class PsdCodec {
         nint pB = NativeMemory.Alloc(pixCount);
         nint pA = NativeMemory.Alloc(pixCount);
         nint fullBuf = NativeMemory.Alloc(pixCount * 4);
-        if (pR == 0 || pG == 0 || pB == 0 || pA == 0 || fullBuf == 0) {
+        nint scratch = 0;
+        PsTileDocument doc = null;
+        bool docReady = false;
+        try {
+            if (pR == 0 || pG == 0 || pB == 0 || pA == 0 || fullBuf == 0) {
+                return null;
+            }
+            NativeMemory.Fill(pR, 0, pixCount);
+            NativeMemory.Fill(pG, 0, pixCount);
+            NativeMemory.Fill(pB, 0, pixCount);
+            NativeMemory.Fill(pA, 255, pixCount);
+
+            bool decodeOk = true;
+            if (comp == 0) {
+                for (int c = 0; c < channels; c = c + 1) {
+                    if (cur + pixCount > data.Length) { decodeOk = false; break; }
+                    nint dst = 0;
+                    if (colorMode == 1) {
+                        if (c == 0) { dst = pR; }
+                        else if (c == 1) { dst = pA; }
+                    } else {
+                        if (c == 0) { dst = pR; }
+                        else if (c == 1) { dst = pG; }
+                        else if (c == 2) { dst = pB; }
+                        else if (c == 3) { dst = pA; }
+                    }
+                    if (dst != 0) {
+                        NativeMemory.Copy(dst, (nint)data + (nint)cur, pixCount);
+                    }
+                    cur = cur + pixCount;
+                }
+            } else {
+                int countsPos = cur;
+                int countsBytes = channels * h * 2;
+                if (countsPos + countsBytes > data.Length) {
+                    decodeOk = false;
+                } else {
+                    int rlePos = countsPos + countsBytes;
+                    nint dataBase = (nint)data;
+                    scratch = NativeMemory.Alloc(w);
+                    if (scratch == 0) {
+                        decodeOk = false;
+                    } else {
+                        for (int c = 0; c < channels && decodeOk; c = c + 1) {
+                            nint dst = 0;
+                            if (colorMode == 1) {
+                                if (c == 0) { dst = pR; }
+                                else if (c == 1) { dst = pA; }
+                            } else {
+                                if (c == 0) { dst = pR; }
+                                else if (c == 1) { dst = pG; }
+                                else if (c == 2) { dst = pB; }
+                                else if (c == 3) { dst = pA; }
+                            }
+                            for (int y = 0; y < h; y = y + 1) {
+                                int rlen = PsdCodec.ReadU16BE(data, countsPos + (c * h + y) * 2);
+                                if (rlePos + rlen > data.Length) { decodeOk = false; break; }
+                                nint rowDst = dst != 0 ? (dst + (nint)(y * w)) : scratch;
+                                int got = PsNativeKernel.PackBitsDecode(dataBase + (nint)rlePos, rlen, rowDst, w);
+                                if (got < 0) { decodeOk = false; break; }
+                                rlePos = rlePos + rlen;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (decodeOk && colorMode == 1) {
+                NativeMemory.Copy(pG, pR, pixCount);
+                NativeMemory.Copy(pB, pR, pixCount);
+            }
+
+            if (decodeOk) {
+                PsNativeKernel.PlanesToArgb(pR, pG, pB, pA, pixCount, fullBuf);
+                doc = new PsTileDocument(w, h, tileSize, maxHistory);
+                PsTileLayer bg = doc.ActiveLayer();
+                if (bg != null) {
+                    bg.name = "背景";
+                    doc.CommitLayerFromBuffer(bg, fullBuf);
+                }
+                while (doc.history.Count > 0) {
+                    doc.history[0].Dispose();
+                    doc.history.RemoveAt(0);
+                }
+                doc.historyIndex = -1;
+                doc.CommitHistory("打开 PSD " + Path.GetFileName(path), false);
+                docReady = true;
+            }
+            return doc;
+        } finally {
+            if (scratch != 0) { NativeMemory.Free(scratch); }
             if (pR != 0) { NativeMemory.Free(pR); }
             if (pG != 0) { NativeMemory.Free(pG); }
             if (pB != 0) { NativeMemory.Free(pB); }
             if (pA != 0) { NativeMemory.Free(pA); }
             if (fullBuf != 0) { NativeMemory.Free(fullBuf); }
-            return null;
+            if (!docReady && doc != null) { doc.Dispose(); }
         }
-        NativeMemory.Fill(pR, 0, pixCount);
-        NativeMemory.Fill(pG, 0, pixCount);
-        NativeMemory.Fill(pB, 0, pixCount);
-        NativeMemory.Fill(pA, 255, pixCount);
-
-        bool decodeOk = true;
-        if (comp == 0) {
-            for (int c = 0; c < channels; c = c + 1) {
-                if (cur + pixCount > data.Length) { decodeOk = false; break; }
-                nint dst = 0;
-                if (colorMode == 1) {
-                    if (c == 0) { dst = pR; }
-                    else if (c == 1) { dst = pA; }
-                } else {
-                    if (c == 0) { dst = pR; }
-                    else if (c == 1) { dst = pG; }
-                    else if (c == 2) { dst = pB; }
-                    else if (c == 3) { dst = pA; }
-                }
-                if (dst != 0) {
-                    NativeMemory.Copy(dst, (nint)data + (nint)cur, pixCount);
-                }
-                cur = cur + pixCount;
-            }
-        } else {
-            int countsPos = cur;
-            int countsBytes = channels * h * 2;
-            if (countsPos + countsBytes > data.Length) {
-                decodeOk = false;
-            } else {
-                int rlePos = countsPos + countsBytes;
-                nint dataBase = (nint)data;
-                nint scratch = NativeMemory.Alloc(w);
-                if (scratch == 0) {
-                    decodeOk = false;
-                } else {
-                    for (int c = 0; c < channels && decodeOk; c = c + 1) {
-                        nint dst = 0;
-                        if (colorMode == 1) {
-                            if (c == 0) { dst = pR; }
-                            else if (c == 1) { dst = pA; }
-                        } else {
-                            if (c == 0) { dst = pR; }
-                            else if (c == 1) { dst = pG; }
-                            else if (c == 2) { dst = pB; }
-                            else if (c == 3) { dst = pA; }
-                        }
-                        for (int y = 0; y < h; y = y + 1) {
-                            int rlen = PsdCodec.ReadU16BE(data, countsPos + (c * h + y) * 2);
-                            if (rlePos + rlen > data.Length) { decodeOk = false; break; }
-                            nint rowDst = dst != 0 ? (dst + (nint)(y * w)) : scratch;
-                            int got = PsNativeKernel.PackBitsDecode(dataBase + (nint)rlePos, rlen, rowDst, w);
-                            if (got < 0) { decodeOk = false; break; }
-                            rlePos = rlePos + rlen;
-                        }
-                    }
-                    NativeMemory.Free(scratch);
-                }
-            }
-        }
-
-        if (decodeOk && colorMode == 1) {
-            NativeMemory.Copy(pG, pR, pixCount);
-            NativeMemory.Copy(pB, pR, pixCount);
-        }
-
-        PsTileDocument doc = null;
-        if (decodeOk) {
-            PsNativeKernel.PlanesToArgb(pR, pG, pB, pA, pixCount, fullBuf);
-            doc = new PsTileDocument(w, h, tileSize, maxHistory);
-            PsTileLayer bg = doc.ActiveLayer();
-            if (bg != null) {
-                bg.name = "背景";
-                doc.CommitLayerFromBuffer(bg, fullBuf);
-            }
-            while (doc.history.Count > 0) {
-                doc.history[0].Dispose();
-                doc.history.RemoveAt(0);
-            }
-            doc.historyIndex = -1;
-            doc.CommitHistory("打开 PSD " + Path.GetFileName(path), false);
-        }
-
-        NativeMemory.Free(pR);
-        NativeMemory.Free(pG);
-        NativeMemory.Free(pB);
-        NativeMemory.Free(pA);
-        NativeMemory.Free(fullBuf);
-        return doc;
     }
 
     // 解析 Adobe Photoshop .psd 文件，还原全部分层、混合模式、不透明度与可见性（无图层或扁平 PSD 自动回退合并图像）。
@@ -922,145 +944,156 @@ public class PsdCodec {
 
                     if (headerOk) {
                         PsTileDocument doc = new PsTileDocument(w, h, tileSize, maxHistory);
-                        for (int i = 0; i < doc.layers.Count; i = i + 1) { doc.layers[i].Dispose(); }
-                        doc.layers.Clear();
-
                         nint fullBuf = NativeMemory.Alloc(w * h * 4);
                         List<PsTileLayer> parsed = new List<PsTileLayer>();
-                        bool pixelsOk = fullBuf != 0;
+                        bool docAdopted = false;
+                        try {
+                            for (int i = 0; i < doc.layers.Count; i = i + 1) { doc.layers[i].Dispose(); }
+                            doc.layers.Clear();
+                            bool pixelsOk = fullBuf != 0;
 
-                        for (int li = 0; li < layerCnt && pixelsOk; li = li + 1) {
-                            int top = tops[li]; int left = lefts[li];
-                            int bot = bots[li]; int right = rights[li];
-                            int lw = right - left;
-                            int lh = bot - top;
-                            int chCnt = chCounts[li];
-                            List<int> ids = chIdsList[li];
-                            List<int> lens = chLensList[li];
+                            for (int li = 0; li < layerCnt && pixelsOk; li = li + 1) {
+                                int top = tops[li]; int left = lefts[li];
+                                int bot = bots[li]; int right = rights[li];
+                                int lw = right - left;
+                                int lh = bot - top;
+                                int chCnt = chCounts[li];
+                                List<int> ids = chIdsList[li];
+                                List<int> lens = chLensList[li];
 
-                            PsTileLayer layer = new PsTileLayer("psd-" + Convert.ToString(li + 1), names[li], doc.tileSize, doc.cols, doc.rows);
-                            layer.visible = visibles[li];
-                            layer.alphaLocked = alphaLocks[li];
-                            layer.opacity = opacities[li];
-                            layer.fillOpacity = fillOpacities[li];
-                            layer.clippedToBelow = clippedFlags[li];
-                            layer.groupKind = groupKinds[li];
-                            layer.groupExpanded = groupExpandeds[li];
-                            layer.groupPassThrough = groupPassThroughs[li];
-                            layer.blendMode = blendModes[li];
-                            layer.maskEnabled = mEnableds[li];
+                                PsTileLayer layer = new PsTileLayer("psd-" + Convert.ToString(li + 1), names[li], doc.tileSize, doc.cols, doc.rows);
+                                parsed.Add(layer);
+                                layer.visible = visibles[li];
+                                layer.alphaLocked = alphaLocks[li];
+                                layer.opacity = opacities[li];
+                                layer.fillOpacity = fillOpacities[li];
+                                layer.clippedToBelow = clippedFlags[li];
+                                layer.groupKind = groupKinds[li];
+                                layer.groupExpanded = groupExpandeds[li];
+                                layer.groupPassThrough = groupPassThroughs[li];
+                                layer.blendMode = blendModes[li];
+                                layer.maskEnabled = mEnableds[li];
 
-                            bool hasImg = lw > 0 && lh > 0;
-                            int lp = hasImg ? (lw * lh) : 0;
-                            nint pR = hasImg ? NativeMemory.Alloc(lp) : 0;
-                            nint pG = hasImg ? NativeMemory.Alloc(lp) : 0;
-                            nint pB = hasImg ? NativeMemory.Alloc(lp) : 0;
-                            nint pA = hasImg ? NativeMemory.Alloc(lp) : 0;
-                            nint cropArgb = hasImg ? NativeMemory.Alloc(lp * 4) : 0;
-                            if (hasImg && (pR == 0 || pG == 0 || pB == 0 || pA == 0 || cropArgb == 0)) {
-                                pixelsOk = false;
-                            } else {
-                                if (hasImg) {
-                                    NativeMemory.Fill(pR, 0, lp);
-                                    NativeMemory.Fill(pG, 0, lp);
-                                    NativeMemory.Fill(pB, 0, lp);
-                                    NativeMemory.Fill(pA, 255, lp);
-                                }
-                                int mTop = mTops[li]; int mLeft = mLefts[li];
-                                int mBot = mBots[li]; int mRight = mRights[li];
-                                int mw = mRight - mLeft;
-                                int mh = mBot - mTop;
-                                for (int c = 0; c < chCnt; c = c + 1) {
-                                    int cid = ids[c];
-                                    int clen = lens[c];
-                                    if (clen < 0 || lpos + clen > layerSecEnd) {
+                                bool hasImg = lw > 0 && lh > 0;
+                                int lp = hasImg ? (lw * lh) : 0;
+                                nint pR = hasImg ? NativeMemory.Alloc(lp) : 0;
+                                nint pG = hasImg ? NativeMemory.Alloc(lp) : 0;
+                                nint pB = hasImg ? NativeMemory.Alloc(lp) : 0;
+                                nint pA = hasImg ? NativeMemory.Alloc(lp) : 0;
+                                nint cropArgb = hasImg ? NativeMemory.Alloc(lp * 4) : 0;
+                                try {
+                                    if (hasImg && (pR == 0 || pG == 0 || pB == 0 || pA == 0 || cropArgb == 0)) {
                                         pixelsOk = false;
-                                        break;
-                                    }
-                                    if (cid == -2 && hasMasks[li] && mw > 0 && mh > 0 && pixelsOk) {
-                                        nint pMask = NativeMemory.Alloc(mw * mh);
-                                        if (pMask != 0) {
-                                            if (PsdCodec.DecodeChannelPlane(data, lpos, clen, mw, mh, pMask)) {
-                                                PsMaskBuffer mb = layer.EnsureWritableMask(w, h);
-                                                if (mb != null && mb.ptr != 0) {
-                                                    NativeMemory.Fill(mb.ptr, (byte)mDefaults[li], w * h);
-                                                    int msx0 = mLeft < 0 ? (0 - mLeft) : 0;
-                                                    int msy0 = mTop < 0 ? (0 - mTop) : 0;
-                                                    int mdx0 = Math.Max(0, mLeft);
-                                                    int mdy0 = Math.Max(0, mTop);
-                                                    int mdx1 = Math.Min(w, mRight);
-                                                    int mdy1 = Math.Min(h, mBot);
-                                                    int mCopyW = mdx1 - mdx0;
-                                                    int mCopyH = mdy1 - mdy0;
-                                                    if (mCopyW > 0 && mCopyH > 0) {
-                                                        NativeMemory.Copy2D(
-                                                            mb.ptr + (nint)(mdy0 * w + mdx0), w,
-                                                            pMask + (nint)(msy0 * mw + msx0), mw,
-                                                            mCopyW, mCopyH);
+                                    } else {
+                                        if (hasImg) {
+                                            NativeMemory.Fill(pR, 0, lp);
+                                            NativeMemory.Fill(pG, 0, lp);
+                                            NativeMemory.Fill(pB, 0, lp);
+                                            NativeMemory.Fill(pA, 255, lp);
+                                        }
+                                        int mTop = mTops[li]; int mLeft = mLefts[li];
+                                        int mBot = mBots[li]; int mRight = mRights[li];
+                                        int mw = mRight - mLeft;
+                                        int mh = mBot - mTop;
+                                        for (int c = 0; c < chCnt; c = c + 1) {
+                                            int cid = ids[c];
+                                            int clen = lens[c];
+                                            if (clen < 0 || lpos + clen > layerSecEnd) {
+                                                pixelsOk = false;
+                                                break;
+                                            }
+                                            if (cid == -2 && hasMasks[li] && mw > 0 && mh > 0 && pixelsOk) {
+                                                nint pMask = NativeMemory.Alloc(mw * mh);
+                                                if (pMask != 0) {
+                                                    try {
+                                                        if (PsdCodec.DecodeChannelPlane(data, lpos, clen, mw, mh, pMask)) {
+                                                            PsMaskBuffer mb = layer.EnsureWritableMask(w, h);
+                                                            if (mb != null && mb.ptr != 0) {
+                                                                NativeMemory.Fill(mb.ptr, (byte)mDefaults[li], w * h);
+                                                                int msx0 = mLeft < 0 ? (0 - mLeft) : 0;
+                                                                int msy0 = mTop < 0 ? (0 - mTop) : 0;
+                                                                int mdx0 = Math.Max(0, mLeft);
+                                                                int mdy0 = Math.Max(0, mTop);
+                                                                int mdx1 = Math.Min(w, mRight);
+                                                                int mdy1 = Math.Min(h, mBot);
+                                                                int mCopyW = mdx1 - mdx0;
+                                                                int mCopyH = mdy1 - mdy0;
+                                                                if (mCopyW > 0 && mCopyH > 0) {
+                                                                    NativeMemory.Copy2D(
+                                                                        mb.ptr + (nint)(mdy0 * w + mdx0), w,
+                                                                        pMask + (nint)(msy0 * mw + msx0), mw,
+                                                                        mCopyW, mCopyH);
+                                                                }
+                                                            }
+                                                        }
+                                                    } finally {
+                                                        NativeMemory.Free(pMask);
+                                                    }
+                                                }
+                                            } else if (hasImg) {
+                                                nint targetPlane = 0;
+                                                if (cid == 0) { targetPlane = pR; }
+                                                else if (cid == 1) { targetPlane = pG; }
+                                                else if (cid == 2) { targetPlane = pB; }
+                                                else if (cid == -1) { targetPlane = pA; }
+                                                if (targetPlane != 0) {
+                                                    if (!PsdCodec.DecodeChannelPlane(data, lpos, clen, lw, lh, targetPlane)) {
+                                                        pixelsOk = false;
                                                     }
                                                 }
                                             }
-                                            NativeMemory.Free(pMask);
+                                            lpos = lpos + clen;
                                         }
-                                    } else if (hasImg) {
-                                        nint targetPlane = 0;
-                                        if (cid == 0) { targetPlane = pR; }
-                                        else if (cid == 1) { targetPlane = pG; }
-                                        else if (cid == 2) { targetPlane = pB; }
-                                        else if (cid == -1) { targetPlane = pA; }
-                                        if (targetPlane != 0) {
-                                            if (!PsdCodec.DecodeChannelPlane(data, lpos, clen, lw, lh, targetPlane)) {
-                                                pixelsOk = false;
+                                        if (hasImg && pixelsOk) {
+                                            PsNativeKernel.PlanesToArgb(pR, pG, pB, pA, lp, cropArgb);
+                                            NativeMemory.Fill(fullBuf, 0, w * h * 4);
+                                            int sx0 = left < 0 ? (0 - left) : 0;
+                                            int sy0 = top < 0 ? (0 - top) : 0;
+                                            int dx0 = Math.Max(0, left);
+                                            int dy0 = Math.Max(0, top);
+                                            int dx1 = Math.Min(w, right);
+                                            int dy1 = Math.Min(h, bot);
+                                            int copyW = dx1 - dx0;
+                                            int copyH = dy1 - dy0;
+                                            if (copyW > 0 && copyH > 0) {
+                                                NativeMemory.Copy2D(
+                                                    fullBuf + (nint)((dy0 * w + dx0) * 4), w * 4,
+                                                    cropArgb + (nint)((sy0 * lw + sx0) * 4), lw * 4,
+                                                    copyW * 4, copyH);
                                             }
+                                            doc.CommitLayerFromBuffer(layer, fullBuf);
                                         }
                                     }
-                                    lpos = lpos + clen;
-                                }
-                                if (hasImg && pixelsOk) {
-                                    PsNativeKernel.PlanesToArgb(pR, pG, pB, pA, lp, cropArgb);
-                                    NativeMemory.Fill(fullBuf, 0, w * h * 4);
-                                    int sx0 = left < 0 ? (0 - left) : 0;
-                                    int sy0 = top < 0 ? (0 - top) : 0;
-                                    int dx0 = Math.Max(0, left);
-                                    int dy0 = Math.Max(0, top);
-                                    int dx1 = Math.Min(w, right);
-                                    int dy1 = Math.Min(h, bot);
-                                    int copyW = dx1 - dx0;
-                                    int copyH = dy1 - dy0;
-                                    if (copyW > 0 && copyH > 0) {
-                                        NativeMemory.Copy2D(
-                                            fullBuf + (nint)((dy0 * w + dx0) * 4), w * 4,
-                                            cropArgb + (nint)((sy0 * lw + sx0) * 4), lw * 4,
-                                            copyW * 4, copyH);
-                                    }
-                                    doc.CommitLayerFromBuffer(layer, fullBuf);
+                                } finally {
+                                    if (pR != 0) { NativeMemory.Free(pR); }
+                                    if (pG != 0) { NativeMemory.Free(pG); }
+                                    if (pB != 0) { NativeMemory.Free(pB); }
+                                    if (pA != 0) { NativeMemory.Free(pA); }
+                                    if (cropArgb != 0) { NativeMemory.Free(cropArgb); }
                                 }
                             }
-                            if (pR != 0) { NativeMemory.Free(pR); }
-                            if (pG != 0) { NativeMemory.Free(pG); }
-                            if (pB != 0) { NativeMemory.Free(pB); }
-                            if (pA != 0) { NativeMemory.Free(pA); }
-                            if (cropArgb != 0) { NativeMemory.Free(cropArgb); }
-                            parsed.Add(layer);
-                        }
-                        if (fullBuf != 0) { NativeMemory.Free(fullBuf); }
 
-                        if (pixelsOk && parsed.Count > 0) {
-                            // 反转顺序：PSD 为自底向上，ZanPS 为自顶向下
-                            for (int i = parsed.Count - 1; i >= 0; i = i - 1) {
-                                doc.layers.Add(parsed[i]);
+                            if (pixelsOk && parsed.Count > 0) {
+                                // 反转顺序：PSD 为自底向上，ZanPS 为自顶向下
+                                for (int i = parsed.Count - 1; i >= 0; i = i - 1) {
+                                    doc.layers.Add(parsed[i]);
+                                }
+                                parsed.Clear();
+                                doc.activeLayerIndex = 0;
+                                while (doc.history.Count > 0) {
+                                    doc.history[0].Dispose();
+                                    doc.history.RemoveAt(0);
+                                }
+                                doc.historyIndex = -1;
+                                doc.CommitHistory("打开 PSD " + Path.GetFileName(path), false);
+                                docAdopted = true;
+                                return doc;
                             }
-                            doc.activeLayerIndex = 0;
-                            while (doc.history.Count > 0) {
-                                doc.history[0].Dispose();
-                                doc.history.RemoveAt(0);
-                            }
-                            doc.historyIndex = -1;
-                            doc.CommitHistory("打开 PSD " + Path.GetFileName(path), false);
-                            return doc;
+                        } finally {
+                            if (fullBuf != 0) { NativeMemory.Free(fullBuf); }
+                            for (int i = 0; i < parsed.Count; i = i + 1) { parsed[i].Dispose(); }
+                            if (!docAdopted && doc != null) { doc.Dispose(); }
                         }
-                        for (int i = 0; i < parsed.Count; i = i + 1) { parsed[i].Dispose(); }
-                        doc.Dispose();
                     }
                 }
             }

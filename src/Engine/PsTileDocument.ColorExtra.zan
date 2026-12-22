@@ -464,66 +464,64 @@ public partial class PsTileDocument {
         int total = this.width * this.height;
         nint flat = NativeMemory.Alloc(total * 4);
         if (flat == 0) { return false; }
-        this.MaterializeLayer(src, flat);
+        nint sub = 0;
+        try {
+            this.MaterializeLayer(src, flat);
 
-        if (this.hasSelection && this.selectionMask != 0) {
-            List<int> box = this.SelectionBounds();
-            int bx = box[0];
-            int by = box[1];
-            int bw = box[2];
-            int bh = box[3];
-            if (bw <= 0 || bh <= 0) {
-                NativeMemory.Free(flat);
-                return false;
-            }
-            nint sub = NativeMemory.Alloc(bw * bh * 4);
-            if (sub == 0) {
-                NativeMemory.Free(flat);
-                return false;
-            }
-            Span<int> srcSpan = new Span<int>(flat, total);
-            Span<int> dstSpan = new Span<int>(sub, bw * bh);
-            Span<byte> maskSpan = new Span<byte>(this.selectionMask, total);
-            int nonZero = 0;
-            for (int y = 0; y < bh; y = y + 1) {
-                int sy = by + y;
-                int sRow = sy * this.width;
-                int dRow = y * bw;
-                for (int x = 0; x < bw; x = x + 1) {
-                    int sx = bx + x;
-                    int mv = maskSpan[sRow + sx] & 255;
-                    if (mv <= 0) {
-                        dstSpan[dRow + x] = 0;
-                        continue;
-                    }
-                    int p = srcSpan[sRow + sx];
-                    int a = (p >> 24) & 255;
-                    if (a == 0) {
-                        dstSpan[dRow + x] = 0;
-                        continue;
-                    }
-                    nonZero = nonZero + 1;
-                    if (mv < 255) {
-                        int na = a * mv / 255;
-                        dstSpan[dRow + x] = na <= 0 ? 0 : ((na << 24) | (p & 0x00FFFFFF));
-                    } else {
-                        dstSpan[dRow + x] = p;
+            if (this.hasSelection && this.selectionMask != 0) {
+                List<int> box = this.SelectionBounds();
+                int bx = box[0];
+                int by = box[1];
+                int bw = box[2];
+                int bh = box[3];
+                if (bw <= 0 || bh <= 0) {
+                    return false;
+                }
+                sub = NativeMemory.Alloc(bw * bh * 4);
+                if (sub == 0) {
+                    return false;
+                }
+                Span<int> srcSpan = new Span<int>(flat, total);
+                Span<int> dstSpan = new Span<int>(sub, bw * bh);
+                Span<byte> maskSpan = new Span<byte>(this.selectionMask, total);
+                int nonZero = 0;
+                for (int y = 0; y < bh; y = y + 1) {
+                    int sy = by + y;
+                    int sRow = sy * this.width;
+                    int dRow = y * bw;
+                    for (int x = 0; x < bw; x = x + 1) {
+                        int sx = bx + x;
+                        int mv = maskSpan[sRow + sx] & 255;
+                        if (mv <= 0) {
+                            dstSpan[dRow + x] = 0;
+                            continue;
+                        }
+                        int p = srcSpan[sRow + sx];
+                        int a = (p >> 24) & 255;
+                        if (a == 0) {
+                            dstSpan[dRow + x] = 0;
+                            continue;
+                        }
+                        nonZero = nonZero + 1;
+                        if (mv < 255) {
+                            int na = a * mv / 255;
+                            dstSpan[dRow + x] = na <= 0 ? 0 : ((na << 24) | (p & 0x00FFFFFF));
+                        } else {
+                            dstSpan[dRow + x] = p;
+                        }
                     }
                 }
+                if (nonZero == 0) {
+                    return false;
+                }
+                return clip.SetPixels(sub, bw, bh, bx, by, src.name);
             }
-            NativeMemory.Free(flat);
-            if (nonZero == 0) {
-                NativeMemory.Free(sub);
-                return false;
-            }
-            bool ok = clip.SetPixels(sub, bw, bh, bx, by, src.name);
-            NativeMemory.Free(sub);
-            return ok;
-        }
 
-        bool okFull = clip.SetPixels(flat, this.width, this.height, 0, 0, src.name);
-        NativeMemory.Free(flat);
-        return okFull;
+            return clip.SetPixels(flat, this.width, this.height, 0, 0, src.name);
+        } finally {
+            if (sub != 0) { NativeMemory.Free(sub); }
+            if (flat != 0) { NativeMemory.Free(flat); }
+        }
     }
 
     public bool CutSelectionOrLayer(PsPixelClipboard clip) {
