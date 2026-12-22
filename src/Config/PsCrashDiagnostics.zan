@@ -1,0 +1,72 @@
+using System;
+using System.IO;
+using Zan.Diagnostics;
+
+namespace ZanPS.Config;
+
+// Zan Photo Studio 崩溃守护、异常堆栈采样与配置/日志自动脱敏诊断包导出服务。
+public static class PsCrashDiagnostics {
+    public const string ProductName = "ZanPS";
+    public const string ProductVersion = "1.0.0";
+
+    public static string ResolveDefaultDataDir() {
+        try {
+            string? cfgDir = Path.GetDirectoryName(Path.GetFullPath("config/app.json"));
+            if (cfgDir != null && cfgDir.Length > 0) {
+                return cfgDir;
+            }
+        } catch (Exception) { }
+        return "config";
+    }
+
+    public static CrashBootStatus Bootstrap(string? customDataDir = null) {
+        string dir = (customDataDir != null && customDataDir.Length > 0)
+            ? customDataDir
+            : PsCrashDiagnostics.ResolveDefaultDataDir();
+        CrashBootStatus status = CrashGuard.Install(
+            PsCrashDiagnostics.ProductName,
+            PsCrashDiagnostics.ProductVersion,
+            dir);
+        CrashGuard.RegisterConfigFile(Path.Combine(dir, "app.json"));
+        CrashGuard.RegisterConfigFile(Path.Combine(Path.Combine(dir, "commercial_license"), "license.json"));
+        CrashGuard.RegisterLogFile(Path.Combine(dir, "zanps.log"));
+        CrashGuard.RecordBreadcrumb("boot", "ZanPS diagnostics initialized");
+        return status;
+    }
+
+    public static bool TryHandleCli(out int exitCode) {
+        return CrashGuard.TryHandleCli(out exitCode);
+    }
+
+    public static bool TryHandleCliArgs(string[]? args, out int exitCode) {
+        return CrashGuard.TryHandleCliArgs(args, out exitCode);
+    }
+
+    public static string DefaultExportPath(string? baseDir = null) {
+        string dir = (baseDir != null && baseDir.Length > 0)
+            ? baseDir
+            : PsCrashDiagnostics.ResolveDefaultDataDir();
+        string stamp = Convert.ToString(DateTime.GetCurrentUnixMilliseconds() / 1000L);
+        return Path.Combine(dir, "ZanPS-diagnostics-" + stamp + ".zip");
+    }
+
+    public static bool ExportDiagnostics(string outPath, out string err) {
+        return CrashGuard.ExportDiagnostics(outPath, out err);
+    }
+
+    public static void RecordBreadcrumb(string category, string detail) {
+        CrashGuard.RecordBreadcrumb(category, detail);
+    }
+
+    public static string RecordException(string stage, Exception? ex, bool unhandled = true) {
+        return CrashGuard.RecordException(stage, ex, unhandled ? "unhandled" : "handled");
+    }
+
+    public static void MarkHealthy() {
+        CrashGuard.MarkHealthy();
+    }
+
+    public static void Shutdown() {
+        CrashGuard.Shutdown();
+    }
+}

@@ -17,10 +17,24 @@ namespace ZanPS;
 // Zan Photo Studio 主窗口外壳：菜单栏、工具感知选项栏、左侧工具箱、多标签画布、SplitPanel+Tabs 工作区与状态栏。
 partial class ZanPS : Form {
     static void Main() {
+        PsCrashDiagnostics.Bootstrap();
+        int diagExit = 0;
+        if (PsCrashDiagnostics.TryHandleCli(out diagExit)) {
+            PsCrashDiagnostics.Shutdown();
+            if (diagExit != 0) { Environment.Exit(diagExit); }
+            return;
+        }
         Html.Install();
         ZanPS window = new ZanPS();
-        window.ShowWith("ZanPS.html", ControlFactory.Create, null);
-        Cleanup();
+        try {
+            window.ShowWith("ZanPS.html", ControlFactory.Create, null);
+        } catch (Exception ex) {
+            PsCrashDiagnostics.RecordException("main_window", ex, true);
+            throw ex;
+        } finally {
+            Cleanup();
+            PsCrashDiagnostics.Shutdown();
+        }
     }
 
     static Form ui;
@@ -128,6 +142,7 @@ partial class ZanPS : Form {
         app.OnCloseGuard(ConfirmExit);
         form.OnExit(Cleanup);
         StartupPsAutoUpdateCheck(app);
+        PsCrashDiagnostics.MarkHealthy();
     }
 
     public static bool IsTextInputFocused(App app) {
@@ -716,7 +731,18 @@ partial class ZanPS : Form {
         if (id == 9222) { OnOpenSuiteAccountDialog(); return true; }
         if (id == 9223) { OnOpenPsLegalDialog(); return true; }
         if (id == 9224) { OnOpenPsAboutDialog(); return true; }
+        if (id == 9225) { OnExportPsDiagnostics(); return true; }
         return false;
+    }
+
+    static void OnExportPsDiagnostics() {
+        string outPath = PsCrashDiagnostics.DefaultExportPath();
+        string err = "";
+        if (PsCrashDiagnostics.ExportDiagnostics(outPath, out err)) {
+            ShowStatusNotice("已导出脱敏诊断包: " + outPath);
+        } else {
+            ShowStatusNotice("导出诊断包失败: " + err);
+        }
     }
 
     static void OnToggleFocusMode() {

@@ -1,0 +1,84 @@
+using System;
+using System.IO;
+using Zan.Diagnostics;
+using Zan.IO.Compression;
+using Zan.Json;
+using ZanPS.Config;
+
+namespace ZanPS.Tests;
+
+public class PsCrashDiagnosticsTests {
+    static void Check(bool cond, string label) {
+        if (!cond) {
+            Console.ErrorWriteLine("[FAIL] " + label);
+            Environment.Exit(1);
+        }
+    }
+
+    public static int Main() {
+        string root = Path.Combine(Directory.GetCurrentDirectory(), "_scratch_ps_diag_" + Convert.ToString(DateTime.GetCurrentUnixMilliseconds()));
+        Directory.CreateDirectoryRecursive(root);
+        try {
+            File.WriteAllText(Path.Combine(root, "app.json"),
+                "{\"official\":{\"accountEmail\":\"artist@zanps.cn\",\"accessToken\":\"PsAccessTok101\",\"chatModel\":\"zan-vision-pro\"},"
+                + "\"custom\":{\"chatApiKey\":\"sk-PsChatSecret102\",\"imageApiKey\":\"sk-PsImgSecret103\"},"
+                + "\"workspace\":{\"recentFiles\":[\"/Users/PsArtistName/photos/portrait.psd\"]}}");
+            string logUrl = "https" + "://ai.zanps.local/v1/fill?api_key=PsQueryKey104";
+            File.WriteAllText(Path.Combine(root, "zanps.log"),
+                "2026-12-22 INFO gen_fill " + logUrl + " Authorization: Bearer PsBearer105\n");
+
+            CrashBootStatus b1 = PsCrashDiagnostics.Bootstrap(root);
+            Check(!b1.enterSafeMode, "ZanPS initial boot healthy");
+
+            PsCrashDiagnostics.RecordBreadcrumb("ai_fill", "user=/Users/PsArtistName/mask.png");
+            string rep = PsCrashDiagnostics.RecordException("compositor", new Exception("Tile OOM ghp_PsPat106"), true);
+            Check(rep.Length > 0 && File.Exists(rep), "ZanPS crash report written");
+            string repText = File.ReadAllText(rep);
+            Check(repText.IndexOf("0x") >= 0 && repText.IndexOf("PsPat106") < 0, "ZanPS stack sampled & PAT redacted");
+
+            CrashGuard.SimulateAbnormalExitForTest();
+            PsCrashDiagnostics.Bootstrap(root);
+            CrashGuard.SimulateAbnormalExitForTest();
+            CrashBootStatus b3 = PsCrashDiagnostics.Bootstrap(root);
+            Check(b3.enterSafeMode, "ZanPS consecutive crashes enter safe mode");
+            PsCrashDiagnostics.MarkHealthy();
+            Check(!CrashGuard.IsSafeMode(), "ZanPS MarkHealthy clears safe mode");
+
+            string outZip = Path.Combine(root, "zanps_diag.zip");
+            string[] args = new string[2];
+            args[0] = "--export-diagnostics";
+            args[1] = outZip;
+            int exitCode = 99;
+            Check(PsCrashDiagnostics.TryHandleCliArgs(args, out exitCode) && exitCode == 0, "ZanPS CLI --export-diagnostics .zip");
+            using (FileStream fs = FileStream.Open(outZip, "rb")) {
+                ZipFileReader zr = new ZipFileReader(fs);
+                byte[] mfBytes = zr.Read("manifest.json", 262144);
+                JsonValue mf = JsonValue.Parse(mfBytes.ToStr(0, mfBytes.Length));
+                JsonValue? cfgs = mf.Get("includedConfigs");
+                Check(cfgs != null && cfgs.Count() == 1, "ZanPS app.json included in ZIP");
+                JsonValue? c0 = cfgs != null ? cfgs.At(0) : null;
+                string cfgName = (c0 != null && c0.strVal != null) ? c0.strVal : "";
+                byte[] cfgBytes = zr.Read("config/" + cfgName, 262144);
+                string cfgText = cfgBytes.ToStr(0, cfgBytes.Length);
+                Check(cfgText.IndexOf("zan-vision-pro") >= 0, "ZanPS non-sensitive chatModel preserved");
+                Check(cfgText.IndexOf("PsAccessTok101") < 0 && cfgText.IndexOf("PsChatSecret102") < 0
+                    && cfgText.IndexOf("PsImgSecret103") < 0 && cfgText.IndexOf("PsArtistName") < 0
+                    && cfgText.IndexOf("artist@zanps.cn") < 0, "ZanPS config secrets/PII redacted");
+
+                JsonValue? logs = mf.Get("includedLogs");
+                JsonValue? l0 = logs != null ? logs.At(0) : null;
+                string logName = (l0 != null && l0.strVal != null) ? l0.strVal : "";
+                byte[] logBytes = zr.Read("logs/" + logName, 262144);
+                string logText = logBytes.ToStr(0, logBytes.Length);
+                Check(logText.IndexOf("PsQueryKey104") < 0 && logText.IndexOf("PsBearer105") < 0, "ZanPS log tokens redacted");
+            }
+
+            PsCrashDiagnostics.Shutdown();
+            Console.WriteLine("[ZanPS Crash+Diagnostics] PASS");
+            return 0;
+        } finally {
+            PsCrashDiagnostics.Shutdown();
+            try { if (Directory.Exists(root)) { Directory.DeleteRecursive(root); } } catch (Exception) { }
+        }
+    }
+}

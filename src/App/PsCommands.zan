@@ -444,6 +444,7 @@ public partial class PsWorkspaceController {
             items.Add(MenuItem.Separator());
             items.Add(MenuItem.Shortcut("快捷键与高阶手势速查...", "keyboard", "F1", 9211));
             items.Add(MenuItem.Item("用户许可协议 (EULA) 与系统诊断...", "file-text", 9223));
+            items.Add(MenuItem.Item("一键导出脱敏诊断包 (.zip)...", "archive", 9225));
             items.Add(MenuItem.Item("关于 Zan Photo Studio...", "info-circle", 9224));
         }
         return items;
