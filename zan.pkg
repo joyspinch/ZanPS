@@ -1,0 +1,24 @@
+name = "ZanPS"
+version = "1.0.0"
+description = "Cross-platform layered photo editor and creative studio built on Zan"
+license = "LicenseRef-Zan-MIT-Custom"
+capabilities = ["Clipboard", "File", "Native", "Net", "Process"]
+
+[dependencies]
+Zan.Account = { version = "^1.0.0", source = "github:joyspinch/zan-account#main" }
+Zan.Account.UI = { version = "^1.0.0", source = "github:joyspinch/zan-account-ui#main" }
+Zan.Ai = { version = "^1.0.0", source = "github:joyspinch/zan-ai#main" }
+Zan.AppUpdate = { version = "^1.0.0", source = "github:joyspinch/zan-appupdate#main" }
+Zan.Collab = { version = "^1.0.0", source = "github:joyspinch/zan-collab#main" }
+Zan.Commercial = { version = "^1.1.0", source = "github:joyspinch/zan-commercial#main" }
+Zan.Diagnostics = { version = "^1.1.0", source = "github:joyspinch/zan-diagnostics#main" }
+Zan.Drawing = { version = "^1.0.0", source = "github:joyspinch/zan-drawing#main" }
+Zan.Gui = { version = "^1.0.0", source = "github:joyspinch/zan-gui#main" }
+Zan.Gui.Markup = { version = "^1.0.0", source = "github:joyspinch/zan-gui-markup#main" }
+Zan.Gui.Testing = { version = "^1.0.0", source = "github:joyspinch/zan-gui-testing#main" }
+Zan.Gui.Workplace = { version = "^1.0.0", source = "github:joyspinch/zan-gui-workplace#main" }
+Zan.IO = { version = "^1.0.0", source = "github:joyspinch/zan-io#main" }
+Zan.Json = { version = "^1.0.0", source = "github:joyspinch/zan-json#main" }
+Zan.Keychain = { version = "^0.1.0", source = "github:joyspinch/zan-keychain#main" }
+Zan.Net = { version = "^1.0.0", source = "github:joyspinch/zan-net#main" }
+Zan.Security = { version = "^1.0.0", source = "github:joyspinch/zan-security#main" }

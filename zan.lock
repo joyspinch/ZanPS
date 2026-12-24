@@ -1,0 +1,269 @@
+{
+  "lockfileVersion": 1,
+  "name": "ZanPS",
+  "version": "1.0.0",
+  "packages": [
+    {
+      "name": "Zan.Account",
+      "version": "1.0.0",
+      "integrity": "sha256:5f2147f6ad9e06a8b7bc0c1b200e723c3feb2f3b6e2aeb1746ec416a009737da",
+      "source": "github:joyspinch/zan-account#main",
+      "gitCommit": "8339ca21ddec4c3cdad52e3f300ae81c58c8fd2b",
+      "dependencies": [
+        "Zan.AppUpdate@1.0.0",
+        "Zan.Json@1.0.0",
+        "Zan.Keychain@0.1.0",
+        "Zan.Net@1.0.0",
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Account.UI",
+      "version": "1.0.0",
+      "integrity": "sha256:6f62b1ae8d91ab8654c20851233b38365df1e58ee453f49a91710ada0cc2cafc",
+      "source": "github:joyspinch/zan-account-ui#main",
+      "gitCommit": "84030c85b3b5774bbda893523c555f86a3940955",
+      "dependencies": [
+        "Zan.Account@1.0.0",
+        "Zan.AppUpdate@1.0.0",
+        "Zan.Gui@1.0.0",
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Ai",
+      "version": "1.0.0",
+      "integrity": "sha256:3816d55ff61ed8e66e9fe809fec1468524b7c488f8c8c86474f114a9b4bdfb76",
+      "source": "github:joyspinch/zan-ai#main",
+      "gitCommit": "537cccbb2d18ca21421bd4064c80c2048c63af48",
+      "dependencies": [
+        "Zan.Data@1.0.0",
+        "Zan.Json@1.0.0",
+        "Zan.Net@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.AppUpdate",
+      "version": "1.0.0",
+      "integrity": "sha256:d7095699f1aeaace8590f4e43c05b64e062f6737d77a37dd0d720f1afd8f7a67",
+      "source": "github:joyspinch/zan-appupdate#main",
+      "gitCommit": "1f39cc26941cf97379cc27ad864e8e52bae3cb02",
+      "dependencies": [
+        "Zan.IO@1.0.0",
+        "Zan.Json@1.0.0",
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Collab",
+      "version": "1.0.0",
+      "integrity": "sha256:80a9dbd34336c6fcd511b0471da5f8dea0dfc5fe9fdb4986a33729d3cf5aa945",
+      "source": "github:joyspinch/zan-collab#main",
+      "gitCommit": "089975ed1c604885a3fe9866d79cd724f5a02e4c",
+      "dependencies": [
+        "Zan.Account@1.0.0",
+        "Zan.IO@1.0.0",
+        "Zan.Json@1.0.0",
+        "Zan.Net@1.0.0",
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Commercial",
+      "version": "1.1.0",
+      "integrity": "sha256:c39a889447ea947df59083b1ae419153269bb812727a55849e7166ae75c19e6d",
+      "source": "github:joyspinch/zan-commercial#main",
+      "gitCommit": "4adc7ba1b2e104002352c5d5cb02200bf881d6a1",
+      "dependencies": [
+        "Zan.Desktop@1.0.0",
+        "Zan.IO@1.0.0",
+        "Zan.Json@1.0.0",
+        "Zan.Keychain@0.1.0",
+        "Zan.Net@1.0.0",
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Data",
+      "version": "1.0.0",
+      "integrity": "sha256:eaa0c4c2e95f5986fb5d3bda2562e77d49ee4dc37671d2d9bdc7b81b720c30b1",
+      "source": "github:joyspinch/zan-data#main",
+      "gitCommit": "da1f958e5158a993553966ba5c46817e4e05443d",
+      "dependencies": [
+        "Zan.IO@1.0.0",
+        "Zan.Json@1.0.0",
+        "Zan.Linq@1.0.0",
+        "Zan.Net@1.0.0",
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Desktop",
+      "version": "1.0.0",
+      "integrity": "sha256:9c9be901ac9ad2b077d13e667fce82cf067b2e03eaf7b617bd859e87752bc81c",
+      "source": "github:joyspinch/zan-desktop#main",
+      "gitCommit": "916a6062549bee5de80fc9d7ac7db18b0704e150",
+      "dependencies": [
+        "Zan.Drawing@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Diagnostics",
+      "version": "1.1.0",
+      "integrity": "sha256:6830533b289cacdae23ab69abd334dab1acdac678e06fd9ca53f3823017f84fb",
+      "source": "github:joyspinch/zan-diagnostics#main",
+      "gitCommit": "51972e45b385bc08b3534e73d94227551e79e392",
+      "dependencies": [
+        "Zan.IO@1.0.0",
+        "Zan.Json@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Drawing",
+      "version": "1.0.0",
+      "integrity": "sha256:4d9435783887d87630a3365244a0d7975fcb66f3e44b518c061ca26910a53ecb",
+      "source": "github:joyspinch/zan-drawing#main",
+      "gitCommit": "9fb69d8f5ac6edc3a7cf91e3311fb84da9758dda",
+      "dependencies": [
+        "Zan.IO@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Formats",
+      "version": "1.0.0",
+      "integrity": "sha256:2cce76ba68fbd3905bb7888afc52729fb5dc0ffeec45b442c4ee251749e0713e",
+      "source": "github:joyspinch/zan-formats#main",
+      "gitCommit": "fb72c16941850def30074aacaac58197e1faf3a0",
+      "dependencies": [
+        "Zan.Json@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Globalization",
+      "version": "1.0.0",
+      "integrity": "sha256:e8352747467d2c4876709d71ecf79bc18af30fc722ff3dad24a2338406cb130e",
+      "source": "github:joyspinch/zan-globalization#main",
+      "gitCommit": "2ef2bbe9f67065856579351eb0dd77cd3060be93",
+      "dependencies": [
+        "Zan.Json@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Gui",
+      "version": "1.0.0",
+      "integrity": "sha256:f8c1b61a6fb46f36cd6a04dfaa7a69dece4298e2e69478da4c5b0ba12eba1f2d",
+      "source": "github:joyspinch/zan-gui#main",
+      "gitCommit": "f6789fd0c729cee8b0d738e8c3f988a76a503275",
+      "dependencies": [
+        "Zan.Desktop@1.0.0",
+        "Zan.Drawing@1.0.0",
+        "Zan.Globalization@1.0.0",
+        "Zan.Json@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Gui.Markup",
+      "version": "1.0.0",
+      "integrity": "sha256:4848a7f30aae0d03ce79733b8c2bdc9df688788dd9e14aab000c81973e1679b8",
+      "source": "github:joyspinch/zan-gui-markup#main",
+      "gitCommit": "11d4a6b9f0848f7254923593e780a39981bcb66b",
+      "dependencies": [
+        "Zan.Formats@1.0.0",
+        "Zan.Gui@1.0.0",
+        "Zan.Json@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Gui.Testing",
+      "version": "1.0.0",
+      "integrity": "sha256:0e8cbdcda49089e5aa673f3b9ce24ec317b44286e583876337343cd9e942ed1d",
+      "source": "github:joyspinch/zan-gui-testing#main",
+      "gitCommit": "57078dc1c4a0f934cd33cac155f9b1b01c3c1ca2",
+      "dependencies": [
+        "Zan.Gui.Markup@1.0.0",
+        "Zan.Gui@1.0.0",
+        "Zan.Json@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Gui.Workplace",
+      "version": "1.0.0",
+      "integrity": "sha256:4fa7fad5666f45a351cd35376ef79bec700ab2a815c5487dc37e0b716374ff1c",
+      "source": "github:joyspinch/zan-gui-workplace#main",
+      "gitCommit": "00b2d68d4f61dc2bb07411d8519921426676ad45",
+      "dependencies": [
+        "Zan.Globalization@1.0.0",
+        "Zan.Gui@1.0.0",
+        "Zan.IO@1.0.0",
+        "Zan.Net@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.IO",
+      "version": "1.0.0",
+      "integrity": "sha256:2ee92ba93725bc20bc78b9096817e3a58360fdbf651b819d4903a64ab8138f09",
+      "source": "github:joyspinch/zan-io#main",
+      "gitCommit": "d257006c1abad8605053c39ed82960563579c49e",
+      "dependencies": []
+    },
+    {
+      "name": "Zan.Json",
+      "version": "1.0.0",
+      "integrity": "sha256:b09b5bdb81020c603206e5e056afb4fc7bc280c098d4cff82b2038f9169b1dc8",
+      "source": "github:joyspinch/zan-json#main",
+      "gitCommit": "19f8fe3b62df74065470cd1818d8c0ec0765481e",
+      "dependencies": [
+        "Zan.Text@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Keychain",
+      "version": "0.1.0",
+      "integrity": "sha256:4f5a50df204411bf585f0c382b1b5e17fd317cf3265666db96ee632831034978",
+      "source": "github:joyspinch/zan-keychain#main",
+      "gitCommit": "62a162990481a102936d8c158184fea896b958f1",
+      "dependencies": [
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Linq",
+      "version": "1.0.0",
+      "integrity": "sha256:726de7911f2a69fb15d3957352011bf9d77e0060217f3183d96d56f1052785f4",
+      "source": "github:joyspinch/zan-linq#main",
+      "gitCommit": "ea54d60e400ecaa62aaed4e311da4e238c71a1ad",
+      "dependencies": []
+    },
+    {
+      "name": "Zan.Net",
+      "version": "1.0.0",
+      "integrity": "sha256:8a1ca2f13841c148b86592c58b589e97ae5c322d407cd28b66f149bb63856d05",
+      "source": "github:joyspinch/zan-net#main",
+      "gitCommit": "e025d1b3abcbf15f9e98b3bff51b5bedaf3a7ea7",
+      "dependencies": [
+        "Zan.Diagnostics@1.1.0",
+        "Zan.IO@1.0.0",
+        "Zan.Json@1.0.0",
+        "Zan.Security@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Security",
+      "version": "1.0.0",
+      "integrity": "sha256:644f93957f40fd13e78182776b8908c937c7eeef714acf120cf63a3ce7b7d4d5",
+      "source": "github:joyspinch/zan-security#main",
+      "gitCommit": "855576188c56f0b2b5144bd1ee6b943194cb9e32",
+      "dependencies": [
+        "Zan.Json@1.0.0"
+      ]
+    },
+    {
+      "name": "Zan.Text",
+      "version": "1.0.0",
+      "integrity": "sha256:d174dc2d3730256f487afd0e25a788727ddf9ae3093081a2432a460bdb49741a",
+      "source": "github:joyspinch/zan-text#main",
+      "gitCommit": "4f6f20af065c8c56e49301ac4b763a5f0b81bf27",
+      "dependencies": []
+    }
+  ]
+}
